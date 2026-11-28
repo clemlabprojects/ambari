@@ -1,6 +1,6 @@
 {
   "capability": "ozone",
-  "label": "Apache Ozone (S3 gateway)",
+  "label": "Apache Ozone (S3 and HttpFS gateways)",
   "order": 44,
   "fields": [
     {
@@ -50,6 +50,16 @@
       "secret": true,
       "appliesTo": "EXTERNAL,CDP,REMOTE",
       "help": "Secret matching the access key id. For a MANAGED context KDPS reads polaris_ozone_principal_secret from the Polaris service on the server side; it never travels to the browser.",
+      "group": "Ozone"
+    },
+    {
+      "name": "httpfsUrl",
+      "label": "HttpFS gateway",
+      "type": "string",
+      "appliesTo": "EXTERNAL,CDP,REMOTE",
+      "placeholder": "https://ozone-httpfs.example.com:14000",
+      "help": "Ozone's WebHDFS API, for releases that read and write files with each person's own rights (Kerberos and doas). For a MANAGED context KDPS takes the first OZONE_HTTPFS_GATEWAY host, the port of ozone-httpfs-env (httpfs_http_port) and https when ozone-httpfs-site enables SSL.",
+      "managedResolver": "ozone.httpfsUrl",
       "group": "Ozone"
     },
     {

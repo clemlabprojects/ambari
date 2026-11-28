@@ -139,7 +139,9 @@ public class ManagedContextResolver {
                 case "ozone.s3Region":             return ozoneAvailable() ? firstNonBlank(t(cfg("polaris-env", "polaris_ozone_s3_region")), "us-east-1") : null;
                 case "ozone.s3PathStyleAccess":    return ozoneAvailable() ? firstNonBlank(t(cfg("polaris-env", "polaris_ozone_s3_path_style_access")), "true").toLowerCase() : null;
                 case "ozone.s3AccessKeyId":        return ozoneS3AccessKeyId();
-                case "ozone.omServiceId":          return ozoneAvailable() ? firstNonBlank(t(cfg("ozone-site", "ozone.om.internal.service.id")), firstOf(cfg("ozone-site", "ozone.om.service.ids"))) : null;
+                // ----- Apache Ozone HttpFS gateway: files read and written with each person's rights -----
+                case "ozone.httpfsUrl":            return ozoneHttpfsUrl();
+                case "ozone.omServiceId":         return ozoneAvailable() ? firstNonBlank(t(cfg("ozone-site", "ozone.om.internal.service.id")), firstOf(cfg("ozone-site", "ozone.om.service.ids"))) : null;
                 default:
                     return null;
             }
@@ -439,7 +441,26 @@ public class ManagedContextResolver {
     }
 
     /**
-     * The identity Polaris uses on the gateway: `ozone s3 getsecret` names the access id after the
+     * The HttpFS gateway of Ozone (its WebHDFS API), the way the OZONE service scripts start it (params_linux.py):
+     * the first OZONE_HTTPFS_GATEWAY host, the port of ozone-httpfs-env/httpfs_http_port (14000 when unset), https
+     * when ozone-httpfs-site/httpfs.ssl.enabled is true. Independent of the S3 gateway: a cluster may run either.
+     */
+    private String ozoneHttpfsUrl() throws Exception {
+        List<String> hosts;
+        try {
+            hosts = ambari.getComponentHosts(cluster, "OZONE", "OZONE_HTTPFS_GATEWAY");
+        } catch (Exception e) {
+            callFailed = true;
+            return null;
+        }
+        if (hosts == null || hosts.isEmpty() || blank(hosts.get(0))) return null;
+        String scheme = "true".equalsIgnoreCase(t(cfg("ozone-httpfs-site", "httpfs.ssl.enabled"))) ? "https" : "http";
+        String port = firstNonBlank(t(cfg("ozone-httpfs-env", "httpfs_http_port")), "14000");
+        return scheme + "://" + hosts.get(0).trim().toLowerCase() + ":" + port;
+    }
+
+    /**
+     * The identity Polaris uses on the gateway:`ozone s3 getsecret` names the access id after the
      * Kerberos principal, so it is polaris/<host>@REALM on a kerberized cluster and the polaris user
      * otherwise — the same rule params.py applies for the server's own AWS_ACCESS_KEY_ID.
      */
