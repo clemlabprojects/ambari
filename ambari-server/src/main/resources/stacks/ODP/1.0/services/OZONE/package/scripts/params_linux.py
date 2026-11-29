@@ -22,7 +22,7 @@ import functools
 import status_params
 import ambari_simplejson as json # simplejson is much faster comparing to Python 2.6 json module and has the same functions set.
 
-from functions import calc_xmn_from_xms, ensure_unit_for_memory, httpfs_site_with_port
+from functions import calc_xmn_from_xms, ensure_unit_for_memory, httpfs_site_with_port, httpfs_core_site
 
 from ambari_commons.constants import AMBARI_SUDO_BINARY
 from ambari_commons.os_check import OSCheck
@@ -889,8 +889,11 @@ if len(ozone_httpfs_hosts) > 0 :
 ozone_httpfs_max_threads = default("/configurations/ozone-httpfs-env/httpfs_max_threads", 1000)
 ozone_httpfs_max_header_size = default("/configurations/ozone-httpfs-env/httpfs_max_header_size", 65536)
 ozone_httpfs_http_port = default("/configurations/ozone-httpfs-env/httpfs_http_port", 14000)
+ozone_httpfs_core_site = {}
 if len(ozone_httpfs_hosts) > 0:
   ozone_httpfs_properties = httpfs_site_with_port(ozone_httpfs_properties, ozone_httpfs_http_port)
+  ozone_httpfs_core_site = httpfs_core_site(config['configurations']['core-site'] if is_hdfs_enabled else config['configurations']['ozone-core-site'],
+                                            config['configurations']['ozone-site'], om_hosts)
 
 # Ozone HTTPFS Gateway TLS related params #
 ozone_httpfs_credential_file_path = config['configurations']['ssl-server-httpfs']['hadoop.security.credential.provider.path']

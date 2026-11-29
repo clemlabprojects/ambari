@@ -63,3 +63,19 @@ def httpfs_site_with_port(site_properties, env_port):
   if not str(properties.get('httpfs.http.port') or '').strip() and str(env_port or '').strip():
     properties['httpfs.http.port'] = str(env_port).strip()
   return properties
+
+def httpfs_core_site(core_site, ozone_site, om_hosts):
+  """
+  The core-site.xml of the HttpFS gateway. Its file system is fs.defaultFS: on a cluster with HDFS the
+  core-site rendered for Ozone is HDFS's, whose fs.defaultFS (hdfs://<nameservice>) the gateway cannot
+  even resolve, as it has no hdfs-site.xml. The gateway serves Ozone: ofs:// with the Ozone Manager's
+  service id, else its address, else its host.
+  """
+  properties = dict(core_site)
+  ids = str(ozone_site.get('ozone.om.internal.service.id') or ozone_site.get('ozone.om.service.ids') or '').strip()
+  authority = ids.split(',')[0].strip() if ids else str(ozone_site.get('ozone.om.address') or '').strip()
+  if not authority and om_hosts:
+    authority = om_hosts[0]
+  if authority:
+    properties['fs.defaultFS'] = 'ofs://' + authority
+  return properties

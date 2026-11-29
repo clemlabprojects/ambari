@@ -254,10 +254,11 @@ def ozone(name=None):
       )
     ## Server Side Properties
     # always render core-site in /etc/hadoop/conf/{component_name}/core-site.xml
+    # (the HttpFS gateway's with Ozone as its file system, see functions.httpfs_core_site)
     if params.is_hdfs_enabled:
       XmlConfig("core-site.xml",
         conf_dir = ozone_env_dict['ozone_conf_dir'],
-        configurations = params.core_site,
+        configurations = params.ozone_httpfs_core_site if name == "ozone-httpfs" else params.core_site,
         configuration_attributes=params.config['configurationAttributes']['core-site'],
         owner = params.ozone_user,
         group = params.user_group
@@ -265,7 +266,7 @@ def ozone(name=None):
     else:
       XmlConfig("core-site.xml",
         conf_dir = ozone_env_dict['ozone_conf_dir'],
-        configurations = params.ozone_core_site,
+        configurations = params.ozone_httpfs_core_site if name == "ozone-httpfs" else params.ozone_core_site,
         configuration_attributes=params.config['configurationAttributes']['ozone-core-site'],
         owner = params.ozone_user,
         group = params.user_group
