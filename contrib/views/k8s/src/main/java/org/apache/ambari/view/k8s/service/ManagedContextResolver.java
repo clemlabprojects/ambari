@@ -442,8 +442,9 @@ public class ManagedContextResolver {
 
     /**
      * The HttpFS gateway of Ozone (its WebHDFS API), the way the OZONE service scripts start it (params_linux.py):
-     * the first OZONE_HTTPFS_GATEWAY host, the port of ozone-httpfs-env/httpfs_http_port (14000 when unset), https
-     * when ozone-httpfs-site/httpfs.ssl.enabled is true. Independent of the S3 gateway: a cluster may run either.
+     * the first OZONE_HTTPFS_GATEWAY host; the port of ozone-httpfs-site/httpfs.http.port, the one the gateway
+     * reads, else ozone-httpfs-env/httpfs_http_port, which the scripts write there, else 14000, Ozone's default;
+     * https when ozone-httpfs-site/httpfs.ssl.enabled is true. Independent of the S3 gateway: a cluster may run either.
      */
     private String ozoneHttpfsUrl() throws Exception {
         List<String> hosts;
@@ -455,7 +456,8 @@ public class ManagedContextResolver {
         }
         if (hosts == null || hosts.isEmpty() || blank(hosts.get(0))) return null;
         String scheme = "true".equalsIgnoreCase(t(cfg("ozone-httpfs-site", "httpfs.ssl.enabled"))) ? "https" : "http";
-        String port = firstNonBlank(t(cfg("ozone-httpfs-env", "httpfs_http_port")), "14000");
+        String port = firstNonBlank(t(cfg("ozone-httpfs-site", "httpfs.http.port")),
+                t(cfg("ozone-httpfs-env", "httpfs_http_port")), "14000");
         return scheme + "://" + hosts.get(0).trim().toLowerCase() + ":" + port;
     }
 

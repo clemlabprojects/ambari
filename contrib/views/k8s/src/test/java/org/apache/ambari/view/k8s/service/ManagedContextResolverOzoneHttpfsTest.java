@@ -81,6 +81,15 @@ class ManagedContextResolverOzoneHttpfsTest {
     }
 
     @Test
+    void aPortSetInTheGatewaySiteWinsOverTheEnvPort() throws Exception {
+        gatewayOn("gw01");
+        config("ozone-httpfs-site", "httpfs.ssl.enabled", "true");
+        config("ozone-httpfs-site", "httpfs.http.port", "14000");
+        config("ozone-httpfs-env", "httpfs_http_port", "14076");
+        assertEquals("https://gw01:14000", resolver().resolve("ozone.httpfsUrl"));
+    }
+
+    @Test
     void noGatewayResolvesToNothingEvenWithAnS3Gateway() throws Exception {
         gatewayOn();
         lenient().when(ambari.getComponentHosts(CLUSTER, "OZONE", "OZONE_S3_GATEWAY")).thenReturn(List.of("s3g01"));
