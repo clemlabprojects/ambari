@@ -52,3 +52,14 @@ def ensure_unit_for_memory(memory_size):
     return "%s%s" % (memory_size_values[0], unit)
   else:
     raise Exception('Memory size can not be calculated')
+
+def httpfs_site_with_port(site_properties, env_port):
+  """
+  The properties of the HttpFS gateway's httpfs-site.xml. Ozone's gateway takes its port from httpfs.http.port
+  in that file (14000 by default) and ignores the HTTPFS_HTTP_PORT that httpfs-env.sh exports, so the port of
+  ozone-httpfs-env (httpfs_http_port) is written there, unless ozone-httpfs-site already sets its own.
+  """
+  properties = dict(site_properties)
+  if not str(properties.get('httpfs.http.port') or '').strip() and str(env_port or '').strip():
+    properties['httpfs.http.port'] = str(env_port).strip()
+  return properties
