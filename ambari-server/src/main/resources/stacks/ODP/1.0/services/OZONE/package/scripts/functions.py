@@ -79,3 +79,22 @@ def httpfs_core_site(core_site, ozone_site, om_hosts):
   if authority:
     properties['fs.defaultFS'] = 'ofs://' + authority
   return properties
+
+def core_site_with_ozone_proxyusers(core_site, ozone_core_site, httpfs_hosts):
+  """
+  The core-site.xml of an Ozone server on a cluster with HDFS: HDFS's core-site, plus the proxy-user rules
+  of ozone-core-site (the HttpFS gateway's account acts for people on the Ozone Manager), which HDFS's
+  core-site does not carry. A rule value Ambari left as an unresolved ${...} variable is replaced by the
+  gateway hosts.
+  """
+  properties = dict(core_site)
+  for key, value in ozone_core_site.items():
+    if not key.startswith('hadoop.proxyuser.') or key in properties:
+      continue
+    value = str(value)
+    if '${' in value:
+      if not key.endswith('.hosts') or not httpfs_hosts:
+        continue
+      value = ','.join(httpfs_hosts)
+    properties[key] = value
+  return properties

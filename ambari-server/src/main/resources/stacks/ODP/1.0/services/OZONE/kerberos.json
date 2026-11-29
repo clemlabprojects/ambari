@@ -216,7 +216,7 @@
             {
               "ozone-core-site": {
                 "hadoop.proxyuser.${ozone-env/ozone_user}.groups": "*",
-                "hadoop.proxyuser.${ozone-env/ozone_user}.hosts": "${clusterHostInfo/ozone_ozone_httpfs_gateway_hosts}",
+                "hadoop.proxyuser.${ozone-env/ozone_user}.hosts": "${clusterHostInfo/ozone_httpfs_gateway_hosts}",
                 "httpfs.authentication.type": "kerberos"
               },
               "ozone-httpfs-site": {

@@ -22,7 +22,7 @@ import functools
 import status_params
 import ambari_simplejson as json # simplejson is much faster comparing to Python 2.6 json module and has the same functions set.
 
-from functions import calc_xmn_from_xms, ensure_unit_for_memory, httpfs_site_with_port, httpfs_core_site
+from functions import calc_xmn_from_xms, ensure_unit_for_memory, httpfs_site_with_port, httpfs_core_site, core_site_with_ozone_proxyusers
 
 from ambari_commons.constants import AMBARI_SUDO_BINARY
 from ambari_commons.os_check import OSCheck
@@ -533,6 +533,8 @@ ozone_recon_db_dir = config['configurations']['ozone-site']['ozone.recon.db.dir'
 
 core_site = config['configurations']['core-site']
 ozone_core_site = config['configurations']['ozone-core-site']
+# on a cluster with HDFS the Ozone servers render HDFS's core-site: add Ozone's proxy-user rules to it
+core_site = core_site_with_ozone_proxyusers(core_site, ozone_core_site, default('/clusterHostInfo/ozone_httpfs_gateway_hosts', []))
 #for now ozone datanode and manager use `ozone.metadata.dirs` as configuration key
 for prop in config['configurations']['ozone-site'].keys():
   ROLE_CONF_MAP['ozone-manager'][prop] = config['configurations']['ozone-site'][prop]
