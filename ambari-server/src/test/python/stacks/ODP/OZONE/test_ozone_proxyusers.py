@@ -24,6 +24,8 @@ import importlib.util
 from pathlib import Path
 import unittest
 
+from resource_management.libraries.script.config_dictionary import ConfigDictionary, UnknownConfiguration
+
 SCRIPTS = Path(__file__).resolve().parents[5] / "main/resources/stacks/ODP/1.0/services/OZONE/package/scripts"
 spec = importlib.util.spec_from_file_location("odp_ozone_functions_proxy", SCRIPTS / "functions.py")
 functions = importlib.util.module_from_spec(spec)
@@ -50,6 +52,20 @@ class TestOzoneProxyusers(unittest.TestCase):
   def test_an_unresolved_variable_without_gateway_is_left_out(self):
     ozone = {"hadoop.proxyuser.ozone.hosts": "${clusterHostInfo/ozone_httpfs_gateway_hosts}", "hadoop.proxyuser.x.groups": "${y}"}
     self.assertEqual({}, functions.core_site_with_ozone_proxyusers({}, ozone, []))
+
+  def test_a_cluster_without_hdfs_has_no_core_site_and_does_not_fail(self):
+    # what the agent gives params for a config type the cluster does not have: a value that fails when read
+    configurations = ConfigDictionary({"ozone-core-site": {"hadoop.proxyuser.ozone.hosts": "gw1"}})
+    core_site = configurations["core-site"]
+    self.assertIsInstance(core_site, UnknownConfiguration)
+    result = functions.core_site_with_ozone_proxyusers(core_site, configurations["ozone-core-site"], ["gw1"])
+    self.assertIs(core_site, result)
+
+  def test_the_agent_config_dictionary_is_read_as_a_dict(self):
+    configurations = ConfigDictionary({"core-site": {"fs.defaultFS": "hdfs://prod"},
+                                       "ozone-core-site": {"hadoop.proxyuser.ozone.groups": "*"}})
+    result = functions.core_site_with_ozone_proxyusers(configurations["core-site"], configurations["ozone-core-site"], [])
+    self.assertEqual({"fs.defaultFS": "hdfs://prod", "hadoop.proxyuser.ozone.groups": "*"}, result)
 
   def test_a_rule_hdfs_already_sets_is_kept(self):
     result = functions.core_site_with_ozone_proxyusers({"hadoop.proxyuser.ozone.hosts": "a"}, {"hadoop.proxyuser.ozone.hosts": "b"}, ["b"])

@@ -85,8 +85,11 @@ def core_site_with_ozone_proxyusers(core_site, ozone_core_site, httpfs_hosts):
   The core-site.xml of an Ozone server on a cluster with HDFS: HDFS's core-site, plus the proxy-user rules
   of ozone-core-site (the HttpFS gateway's account acts for people on the Ozone Manager), which HDFS's
   core-site does not carry. A rule value Ambari left as an unresolved ${...} variable is replaced by the
-  gateway hosts.
+  gateway hosts. On a cluster without HDFS there is no core-site: what was given (the lazy-failing value
+  of a missing config type) is returned as it is, never read.
   """
+  if not isinstance(core_site, dict) or not isinstance(ozone_core_site, dict):
+    return core_site
   properties = dict(core_site)
   for key, value in ozone_core_site.items():
     if not key.startswith('hadoop.proxyuser.') or key in properties:

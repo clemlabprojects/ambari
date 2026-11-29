@@ -534,7 +534,9 @@ ozone_recon_db_dir = config['configurations']['ozone-site']['ozone.recon.db.dir'
 core_site = config['configurations']['core-site']
 ozone_core_site = config['configurations']['ozone-core-site']
 # on a cluster with HDFS the Ozone servers render HDFS's core-site: add Ozone's proxy-user rules to it
-core_site = core_site_with_ozone_proxyusers(core_site, ozone_core_site, default('/clusterHostInfo/ozone_httpfs_gateway_hosts', []))
+# (without HDFS there is no core-site to read, and the servers render ozone-core-site instead)
+if is_hdfs_enabled:
+  core_site = core_site_with_ozone_proxyusers(core_site, ozone_core_site, default('/clusterHostInfo/ozone_httpfs_gateway_hosts', []))
 #for now ozone datanode and manager use `ozone.metadata.dirs` as configuration key
 for prop in config['configurations']['ozone-site'].keys():
   ROLE_CONF_MAP['ozone-manager'][prop] = config['configurations']['ozone-site'][prop]
