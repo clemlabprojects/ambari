@@ -51,6 +51,19 @@ class ContextServiceAmbariFieldsTest {
     }
 
     @Test
+    void aLoopbackAddressIsNotGivenToPods() {
+        // the local resolver falls back to localhost when the host name is not known: a pod would reach itself
+        for (String api : new String[] {"http://localhost:8080/api/v1", "https://LOCALHOST:8442/api/v1",
+                "http://127.0.0.1:8080/api/v1", "http://[::1]:8080/api/v1"}) {
+            assertEquals(Map.of("ambari.clusterName", "prod"), ContextService.ambariFields("MANAGED", "prod", api, null), api);
+        }
+        assertEquals(Map.of("ambari.clusterName", "lake"), ContextService.ambariFields("REMOTE", "lake", null, "http://127.0.0.1:8080"));
+        // a name that merely starts like one is kept
+        assertEquals(Map.of("ambari.clusterName", "prod", "ambari.apiUrl", "http://localhost-ambari.example.com:8080/api/v1"),
+                ContextService.ambariFields("MANAGED", "prod", "http://localhost-ambari.example.com:8080/api/v1", null));
+    }
+
+    @Test
     void aContextWithoutAmbariGivesNeither() {
         for (String kind : new String[] {"EXTERNAL", "CDP", "NONE", null}) {
             assertTrue(ContextService.ambariFields(kind, "cluster", "https://local.example.com:8442/api/v1",

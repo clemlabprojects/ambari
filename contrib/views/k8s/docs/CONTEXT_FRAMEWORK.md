@@ -68,7 +68,7 @@ like any other (`{"type": "context", "key": "ambari.apiUrl"}`, or a `context-res
 | field | value |
 |---|---|
 | `ambari.clusterName` | the cluster's name in Ambari |
-| `ambari.apiUrl` | the REST API base, ending in `/api/v1`: this Ambari for a **managed** context (the address `AmbariLoopbackUrlResolver` gives, see AMBARI_LOOPBACK.md), the Ambari it was given for a **remote** one |
+| `ambari.apiUrl` | the REST API base, ending in `/api/v1`: this Ambari for a **managed** context (the address `AmbariLoopbackUrlResolver` gives, see AMBARI_LOOPBACK.md), the Ambari it was given for a **remote** one; left out when its host is a loopback address, which a pod cannot use |
 
 They are for a chart whose pods call Ambari themselves; the built-in services do not need them, since the view
 calls Ambari for them. An EXTERNAL or CDP context has no Ambari and resolves neither. No credential is ever

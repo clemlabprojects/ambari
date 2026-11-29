@@ -1242,8 +1242,24 @@ public class ContextService {
             return fields;
         }
         if (!isBlank(clusterName)) fields.put("ambari.clusterName", clusterName.trim());
-        if (!isBlank(api)) fields.put("ambari.apiUrl", api.trim());
+        // A loopback address (the local resolver's fallback when the host name is not known) reaches the pod
+        // itself, not Ambari: it is left out, so the definition skips it or asks the operator.
+        if (!isBlank(api) && !hasLoopbackHost(api.trim())) fields.put("ambari.apiUrl", api.trim());
         return fields;
+    }
+
+    /** Whether a URL names a loopback host (localhost, 127.0.0.0/8, ::1); false when it cannot be parsed. */
+    static boolean hasLoopbackHost(String url) {
+        String host;
+        try {
+            host = java.net.URI.create(url).getHost();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        if (host == null) return false;
+        host = host.toLowerCase(java.util.Locale.ROOT).replaceAll("^\\[|\\]$", "");
+        return host.equals("localhost") || host.endsWith(".localhost") || host.startsWith("127.")
+                || host.equals("::1") || host.equals("0:0:0:0:0:0:0:1");
     }
 
     private ResolvedContext resolveManaged(KdpsContextEntity entity, AmbariActionClient ambari,
