@@ -514,8 +514,8 @@ ozone_s3g_log4j_content = config['configurations']['ozone-log4j-s3g']['content']
 ozone_env_sh_template = config['configurations']['ozone-env']['content']
 ozone_log4j_content = config['configurations']['ozone-log4j-properties']['content']
 
-scm_hosts = default("/clusterHostInfo/ozone_scm_hosts", [])
-om_hosts = default("/clusterHostInfo/ozone_om_hosts", [])
+scm_hosts = default("/clusterHostInfo/ozone_storage_container_manager_hosts", [])
+om_hosts = default("/clusterHostInfo/ozone_manager_hosts", [])
 ozone_scm_ha_is_enabled = len(scm_hosts) > 1
 ozone_om_ha_is_enabled = len(om_hosts) >1
 
