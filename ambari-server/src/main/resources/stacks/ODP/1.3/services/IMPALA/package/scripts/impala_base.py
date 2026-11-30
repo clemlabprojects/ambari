@@ -48,6 +48,19 @@ IMPALA_STACK_SELECT_PACKAGES = (
 )
 
 
+def _installed_on_this_host(params, component_hosts):
+    """
+    Whether this host is one of component_hosts, by its Ambari host name or its FQDN, long or short. Not by
+    params.current_host_name: on a host without an Impala daemon, catalog or statestore it falls back to the first
+    Impala host, and the links of the components that host runs would never be moved here.
+    """
+    names = set()
+    for name in (params.hostname, getattr(params, "socket_host_name", None)):
+        if name:
+            names.update((name.lower(), name.lower().split('.')[0]))
+    return any(host and names & {host.lower(), host.lower().split('.')[0]} for host in component_hosts)
+
+
 def select_impala_packages(version):
     """
     Moves the link of the component being restarted, plus the Impala links present on this host whose component is
@@ -58,8 +71,7 @@ def select_impala_packages(version):
     import params
     stack_select.select_packages(version)
     for package, hosts_attribute in IMPALA_STACK_SELECT_PACKAGES:
-        component_hosts = getattr(params, hosts_attribute, [])
-        if params.hostname in component_hosts or params.current_host_name in component_hosts:
+        if _installed_on_this_host(params, getattr(params, hosts_attribute, [])):
             continue
         if os.path.lexists(os.path.join(params.stack_root, "current", package)):
             Logger.info("Moving {0} to {1}: its component is not installed on this host".format(package, version))
