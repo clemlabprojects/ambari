@@ -134,6 +134,7 @@ socket_short_host_name = socket.gethostname()
 impala_catalog_hosts = sorted(default("/clusterHostInfo/impala_catalog_service_hosts", []))
 impala_state_store_hosts = sorted(default("/clusterHostInfo/impala_state_store_hosts", []))
 impala_daemon_hosts = sorted(default("/clusterHostInfo/impala_daemon_hosts", []))
+impala_client_hosts = sorted(default("/clusterHostInfo/impala_client_hosts", []))
 impala_catalog_host = impala_catalog_hosts[0] if impala_catalog_hosts else hostname
 impala_state_store_host = impala_state_store_hosts[0] if impala_state_store_hosts else hostname
 impala_secondary_state_store_host = impala_state_store_hosts[1] if len(impala_state_store_hosts) > 1 else impala_state_store_host

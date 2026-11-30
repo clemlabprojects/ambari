@@ -20,6 +20,7 @@ from resource_management.core.logger import Logger
 from resource_management.libraries.functions.check_process_status import check_process_status
 from resource_management.libraries.functions.format import format
 from resource_management.libraries.functions import stack_select
+from impala_base import select_impala_packages
 from resource_management.libraries.functions import StackFeature
 from resource_management.libraries.functions.stack_features import check_stack_feature
 from resource_management.libraries.functions.setup_atlas_hook import setup_atlas_hook
@@ -194,7 +195,7 @@ class ImpalaAtlasExtractor(Script):
 
         if params.version and check_stack_feature(StackFeature.ROLLING_UPGRADE, params.version):
             Logger.info("Executing Impala Atlas Extractor Stack Upgrade pre-restart")
-            stack_select.select_packages(params.version)
+            select_impala_packages(params.version)
 
     # ------------------------------------------------------------------
     # internals

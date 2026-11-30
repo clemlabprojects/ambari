@@ -531,9 +531,12 @@
       <supports-auto-skip-failure>false</supports-auto-skip-failure>
       <service-check>false</service-check>
       <service name="IMPALA">
+        <!-- The daemon goes first: every Impala process puts the impala-daemon link first on its classpath, and
+             /etc/impala/conf resolves through it, so it must already point to the new version when the statestore
+             and the catalog restart on a host that also runs a daemon. -->
+        <component>IMPALA_DAEMON</component>
         <component>IMPALA_STATE_STORE</component>
         <component>IMPALA_CATALOG_SERVICE</component>
-        <component>IMPALA_DAEMON</component>
         <component>IMPALA_ATLAS_EXTRACTOR</component>
         <component>IMPALA_CLIENT</component>
       </service>

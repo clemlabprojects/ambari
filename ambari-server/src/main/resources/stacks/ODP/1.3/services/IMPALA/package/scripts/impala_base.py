@@ -26,6 +26,7 @@ from resource_management.libraries.resources.xml_config import XmlConfig
 from resource_management.libraries.functions.format import format
 from resource_management.libraries.functions.get_config import get_config
 from resource_management.libraries.functions import conf_select
+from resource_management.libraries.functions import stack_select
 from ambari_commons.credential_store_helper import create_password_in_credential_store
 from resource_management.core.exceptions import Fail
 from resource_management.libraries.functions.check_process_status import check_process_status
@@ -34,6 +35,35 @@ from setup_ranger_impala import setup_ranger_impala
 import os
 import subprocess
 import time
+
+# odp-select links of the Impala components. They all point to the same versioned impala tree, every Impala JVM
+# puts the lib directories of the daemon, catalog and statestore links on its classpath, and /etc/impala/conf
+# resolves through the impala-daemon link.
+# Each link is mapped to the params attribute holding the hosts of the component that owns it.
+IMPALA_STACK_SELECT_PACKAGES = (
+    ("impala-daemon", "impala_daemon_hosts"),
+    ("impala-catalog-service", "impala_catalog_hosts"),
+    ("impala-state-store", "impala_state_store_hosts"),
+    ("impala-client", "impala_client_hosts"),
+)
+
+
+def select_impala_packages(version):
+    """
+    Moves the link of the component being restarted, plus the Impala links present on this host whose component is
+    not installed on this host. Otherwise, during a rolling upgrade, nothing ever moves those orphan links, and a
+    restarted Impala process loads the jars and the configuration of the previous version through them, then fails
+    once that version is removed. The links of the components installed on this host are left to their own restart.
+    """
+    import params
+    stack_select.select_packages(version)
+    for package, hosts_attribute in IMPALA_STACK_SELECT_PACKAGES:
+        component_hosts = getattr(params, hosts_attribute, [])
+        if params.hostname in component_hosts or params.current_host_name in component_hosts:
+            continue
+        if os.path.lexists(os.path.join(params.stack_root, "current", package)):
+            Logger.info("Moving {0} to {1}: its component is not installed on this host".format(package, version))
+            stack_select.select(package, version)
 
 
 class ImpalaBase(Script):

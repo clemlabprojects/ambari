@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
-from impala_base import ImpalaBase
+from impala_base import ImpalaBase, select_impala_packages
 from resource_management.core.exceptions import ClientComponentHasNoStatus
 from resource_management.libraries.functions.stack_features import check_stack_feature
 from resource_management.libraries.functions.constants import StackFeature
@@ -43,7 +43,7 @@ class ImpalaCLient(ImpalaBase):
 
         if params.version and check_stack_feature(StackFeature.ROLLING_UPGRADE, params.version):
             Logger.info("Executing Impala Client Stack Upgrade pre-restart")
-            stack_select.select_packages(params.version)
+            select_impala_packages(params.version)
 
 
 if __name__ == "__main__":
