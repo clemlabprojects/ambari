@@ -463,8 +463,10 @@ if has_namenode:
 hue_runtime_secret_key_script = format("{hue_home_dir}/bin/encrypt.sh decrypt cookie-secret-password")
 hue_cookie_password = config['configurations']['hue-ini-conf']['hue_bind_dn']
 loadbalancer = default("/configurations/hue-ini-conf/hue_runtime_load_balancer", None)
-if loadbalancer != None:
+if loadbalancer:
   hue_runtime_load_balancer = loadbalancer
+  # the template writes hue_load_balancer only when this name is defined
+  hue_load_balancer = loadbalancer
 
 hue_metrics_file = format("{hue_logs_dir}/metrics.log")
 hue_idle_session_timeout = config['configurations']['hue-ini-conf']['hue_idle_session_timeout']
@@ -493,7 +495,11 @@ if hue_db_engine != 'derby':
   hue_db_name = config['configurations']['hue-ini-conf']['hue_db_name']
   hue_db_password = config['configurations']['hue-ini-conf']['hue_db_password']
   hue_runtime_database_password_script = format("{hue_home_dir}/bin/encrypt.sh decrypt db-secret-password")
-# hue_generated_proxy_hosts =
+# Knox gateways allowed to authenticate users to Hue on their behalf ([[knox]] knox_proxyhosts); the section is
+# only written when the cluster has a Knox gateway
+knox_gateway_hosts = default("/clusterHostInfo/knox_gateway_hosts", [])
+if knox_gateway_hosts:
+  hue_generated_proxy_hosts = ','.join(sorted(knox_gateway_hosts))
 ## Hue Keytab Renewer
 if security_enabled:
   hue_kerberos_ccache_path = config['configurations']['hue-ini-conf']['hue_kerberos_ccache_path']
