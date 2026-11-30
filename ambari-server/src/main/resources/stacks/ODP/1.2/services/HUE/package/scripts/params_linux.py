@@ -357,7 +357,8 @@ else:
 
 atlas_metadata_hosts = default("/clusterHostInfo/atlas_server_hosts", None)
 if atlas_metadata_hosts != None:
-  atlas_tls_enabled = config['configurations']['application-properties']['atlas.enableTLS']
+  # a configuration value is a string: "false" must not select https
+  atlas_tls_enabled = str(config['configurations']['application-properties']['atlas.enableTLS']).lower() == 'true'
   if atlas_tls_enabled:
     atlas_scheme = "https"
   else:
@@ -499,7 +500,9 @@ if security_enabled:
   hue_principal = hue_principal_name
 
 ## Hue Atlas Settings
-if atlas_metadata_hosts != None:
+# renders the [metadata] [[catalog]] section; Hue tries the listed Atlas servers in turn
+atlas_is_enabled = bool(atlas_metadata_hosts)
+if atlas_is_enabled:
   catalog_urls = []
   for atlas_host in atlas_metadata_hosts:
     catalog_urls.append(format('{atlas_scheme}://{atlas_host}:{atlas_ui_port}/'))
