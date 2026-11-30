@@ -115,7 +115,7 @@ kerberos_enabled={{hue_catalog_kerberos_enabled}}
 [[[default]]]
 fs_defaultfs={{hue_fs_default}}
 webhdfs_url={{hue_webhdfs_url}}
-hadoop_hdfs_home=/usr/odp/current/hadoop-hdfs
+hadoop_hdfs_home=/usr/odp/current/hadoop-hdfs-client
 hadoop_bin=/usr/odp/current/hadoop-client/bin/hadoop
 hadoop_conf_dir=/etc/hadoop/conf
 security_enabled={{hue_hdfs_kerberos_enabled}}
@@ -133,7 +133,7 @@ temp_dir=/tmp
   history_server_api_url={{hue_history_server_api_url}}
   security_enabled={{hue_yarn_kerberos_enabled}}
   submit_to={{hue_submit_to}}
-  hadoop_mapred_home=/usr/odp/current/hadoop-mapreduce/
+  hadoop_mapred_home=/usr/odp/current/hadoop-mapreduce-client
   hadoop_bin=/usr/odp/current/hadoop-client/bin/hadoop
   hadoop_conf_dir=/etc/hadoop/conf
 {% if yarn_ha_enabled %}
@@ -146,7 +146,7 @@ temp_dir=/tmp
   history_server_api_url={{hue_yarnha_history_server_api_url}}
   security_enabled={{hue_yarnha_yarn_kerberos_enabled}}
   submit_to={{hue_yarnha_submit_to}}
-  hadoop_mapred_home=/usr/odp/current/hadoop-mapreduce/
+  hadoop_mapred_home=/usr/odp/current/hadoop-mapreduce-client
   hadoop_bin=/usr/odp/current/hadoop-client/bin/hadoop
   hadoop_conf_dir=/etc/hadoop/conf
   {% endif %}

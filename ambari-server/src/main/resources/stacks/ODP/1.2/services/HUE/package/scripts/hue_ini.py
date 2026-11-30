@@ -55,3 +55,16 @@ def without_obsolete_sections(template):
   [proxy] section that only repeats Hue's default whitelist. A [proxy] whitelist changed by hand is kept."""
   template = re.sub(SHELL_SECTION, "", template, flags=re.S | re.M)
   return re.sub(DEFAULT_PROXY_SECTION, "", template, flags=re.M)
+
+
+# Links the first templates named for the HDFS and MapReduce homes; odp-select only creates the -client ones
+CLIENT_HOMES = ((r"^([ \t]*hadoop_hdfs_home[ \t]*=[ \t]*/usr/odp/current/hadoop-hdfs)/?[ \t]*$", r"\1-client"),
+                (r"^([ \t]*hadoop_mapred_home[ \t]*=[ \t]*/usr/odp/current/hadoop-mapreduce)/?[ \t]*$", r"\1-client"))
+
+
+def with_client_homes(template):
+  """The hue.ini template with hadoop_hdfs_home and hadoop_mapred_home on the hadoop-hdfs-client and
+  hadoop-mapreduce-client links, instead of hadoop-hdfs and hadoop-mapreduce, which do not exist."""
+  for find, replace in CLIENT_HOMES:
+    template = re.sub(find, replace, template, flags=re.M)
+  return template

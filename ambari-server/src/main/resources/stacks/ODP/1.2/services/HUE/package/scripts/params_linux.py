@@ -634,6 +634,8 @@ if hue_db_options:
 hue_ini_content = hue_ini.with_kinit_path(hue_ini_content)
 # Templates installed before Hue 4 still carry its [shell] section and the default [proxy] whitelist
 hue_ini_content = hue_ini.without_obsolete_sections(hue_ini_content)
+# Templates naming the hadoop-hdfs and hadoop-mapreduce links, which odp-select does not create
+hue_ini_content = hue_ini.with_client_homes(hue_ini_content)
 hue_log_redaction_file = format('{hue_conf_dir}/redaction-rules.json')
 hue_runtime_http_host = _hostname_lowercase
 hue_admin_username =  config['configurations']['hue-env']['hue_admin_username']
