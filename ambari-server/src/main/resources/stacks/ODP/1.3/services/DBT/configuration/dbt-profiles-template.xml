@@ -106,6 +106,9 @@
 {% else %}
       auth_type: insecure
 {% endif %}
+{% if dbt_ssl_verify %}
+      ca_cert: {{dbt_ssl_verify}}
+{% endif %}
       {# The Cloudera adapters report usage to Cloudera unless this is false. The ODP package
          already ships them without that code; this keeps it off for any other build. #}
       usage_tracking: false
@@ -133,6 +136,9 @@
 {% else %}
       use_ssl: false
 {% endif %}
+{% if dbt_ssl_verify %}
+      ca_cert: {{dbt_ssl_verify}}
+{% endif %}
       {# See the impala branch. #}
       usage_tracking: false
 {% elif dbt_adapter_type == 'postgres' %}
@@ -154,7 +160,7 @@
       threads: {{dbt_threads}}
       user: {{dbt_connection_user}}
 {% endif %}
-{% if dbt_ssl_verify %}
+{% if dbt_ssl_verify and dbt_adapter_type not in ('hive', 'impala') %}
       cert: {{dbt_ssl_verify}}
 {% endif %}
 {% endif %}

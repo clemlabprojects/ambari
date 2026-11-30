@@ -239,8 +239,9 @@
     <name>dbt_ssl_verify</name>
     <value></value>
     <display-name>TLS certificate bundle</display-name>
-    <description>Path to the CA bundle used to verify the warehouse's certificate. Empty uses the
-      system trust store.</description>
+    <description>Path to the CA bundle used to verify the warehouse's certificate. When it is empty,
+      Trino is verified against the system trust store, while Hive and Impala connections are still
+      encrypted but their certificate is not verified: set it to verify them.</description>
     <value-attributes>
       <empty-value-valid>true</empty-value-valid>
     </value-attributes>
