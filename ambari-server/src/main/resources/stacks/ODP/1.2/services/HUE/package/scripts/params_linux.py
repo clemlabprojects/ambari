@@ -454,7 +454,8 @@ hue_django_debug_mode = default("/configurations/hue-ini-conf/hue_django_debug_m
 hue_http_500_debug_mode = default("/configurations/hue-ini-conf/hue_http_500_debug_mode", False)
 hue_cherrypy_server_threads = default("/configurations/hue-ini-conf/hue_cherrypy_server_threads", 50)
 hue_default_site_encoding = default("/configurations/hue-ini-conf/hue_default_site_encoding", "utf")
-hue_default_collect_usage = default("/configurations/hue-ini-conf/hue_default_collect_usage", True)
+# Collect Metric Usage (hue_collect_usage): Hue reports usage to its authors when true, so it is off unless set
+hue_default_collect_usage = str(default("/configurations/hue-ini-conf/hue_collect_usage", False)).lower() == 'true'
 hue_runtime_default_user = hue_user
 if has_namenode:
   hue_runtime_default_hdfs_superuser = hdfs_user
@@ -465,7 +466,7 @@ loadbalancer = default("/configurations/hue-ini-conf/hue_runtime_load_balancer",
 if loadbalancer != None:
   hue_runtime_load_balancer = loadbalancer
 
-hue_metrics_file = default("/configurations/hue-ini-conf/hue_default_collect_usage", format("{hue_logs_dir}/metrics.log"))
+hue_metrics_file = format("{hue_logs_dir}/metrics.log")
 hue_idle_session_timeout = config['configurations']['hue-ini-conf']['hue_idle_session_timeout']
 hue_user_augmentor = config['configurations']['hue-ini-conf']['hue_user_augmentor']
 hue_backend = config['configurations']['hue-ini-conf']['hue_backend']

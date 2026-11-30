@@ -99,7 +99,7 @@
       <value-attributes>
         <type>boolean</type>
       </value-attributes>
-      <description>Hue Configuration File Encoding</description>
+      <description>Whether Hue reports anonymous usage data to its authors (collect_usage). Off by default.</description>
       <on-ambari-upgrade add="false"/>
     </property>
     <property>
