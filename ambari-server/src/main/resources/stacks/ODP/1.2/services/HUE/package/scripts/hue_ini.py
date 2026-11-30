@@ -42,3 +42,16 @@ def with_kinit_path(template):
   if section is None or re.search(r"^[ \t]*kinit_path[ \t]*=", section.group(1), re.M):
     return template
   return template[:section.end(1)] + "\n" + KINIT_PATH_LINE + template[section.end(1):]
+
+
+# Hue's own default for [proxy] whitelist, which old templates repeated (Hadoop 1 ports)
+DEFAULT_PROXY_SECTION = r"^\[proxy\][ \t]*\r?\n[ \t]*whitelist[ \t]*=[ \t]*\(localhost\|127\\\.0\\\.0\\\.1\):\(50030\|50070\|50060\|50075\)[ \t]*\r?\n"
+# [shell] and everything under it, up to the next top-level section or template block
+SHELL_SECTION = r"^\[shell\][ \t]*\r?\n.*?(?=^[ \t]*(?:\[(?!\[)|\{%)|\Z)"
+
+
+def without_obsolete_sections(template):
+  """The hue.ini template without the sections Hue 4 ignores: [shell] (the shell app no longer exists) and a
+  [proxy] section that only repeats Hue's default whitelist. A [proxy] whitelist changed by hand is kept."""
+  template = re.sub(SHELL_SECTION, "", template, flags=re.S | re.M)
+  return re.sub(DEFAULT_PROXY_SECTION, "", template, flags=re.M)

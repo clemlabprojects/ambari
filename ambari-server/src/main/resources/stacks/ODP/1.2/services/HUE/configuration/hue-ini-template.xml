@@ -195,32 +195,6 @@ security_enabled={{hue_oozie_kerberos_enabled}}
 hbase_clusters={{hue_hbase_clusters}}
 hbase_conf_dir=/etc/hbase/conf
 {% endif %}
-[proxy]
-whitelist=(localhost|127\.0\.0\.1):(50030|50070|50060|50075)
-[shell]
-[[ shelltypes ]]
-[[[ pig ]]]
-nice_name="Pig Shell (Grunt)"
-command="/usr/lib/pig/../../bin/pig -l /dev/null"
-help="The command-line interpreter for Pig"
-
-[[[[ environment ]]]]
-[[[[[ JAVA_HOME ]]]]]
-value="{{java_jdk}}"
-[[[[[ HADOOP_CONF_DIR ]]]]]
-value="/etc/hadoop/conf"
-[[[ hbase ]]]
-nice_name="HBase Shell"
-command="/usr/{{stack_name}}/{{stack_version_formatted}}/hbase/bin/hbase shell"
-help="The command-line HBase client interface."
-[[[[ environment ]]]]
-[[[[[ JAVA_HOME ]]]]]
-value="{{java_jdk}}"
-[[[[[ HADOOP_CONF_DIR ]]]]]
-value="/etc/hadoop/conf"
-[[[[[ HBASE_CONF_DIR ]]]]]
-value="/etc/hbase/conf"
-
 {% if has_zookeeper %}
 [zookeeper]
 [[clusters]]
