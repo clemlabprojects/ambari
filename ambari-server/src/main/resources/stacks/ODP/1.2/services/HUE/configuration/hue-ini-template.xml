@@ -99,6 +99,7 @@ knox_proxyhosts={{hue_generated_proxy_hosts}}
 ccache_path={{hue_kerberos_ccache_path}}
 hue_keytab={{hue_keytab}}
 hue_principal={{hue_principal}}
+kinit_path={{kinit_path_local}}
 {% endif %}
 {% if atlas_is_enabled %}
 [metadata]

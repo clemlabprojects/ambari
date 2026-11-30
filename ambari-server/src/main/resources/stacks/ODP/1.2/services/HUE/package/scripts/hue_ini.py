@@ -19,6 +19,7 @@ limitations under the License.
 import re
 
 OPTIONS_LINE = "options='{{hue_db_options}}'"
+KINIT_PATH_LINE = "kinit_path={{kinit_path_local}}"
 
 
 def with_database_options(template):
@@ -31,3 +32,13 @@ def with_database_options(template):
   if section is None or re.search(r"^[ \t]*options[ \t]*=", section.group(1), re.M):
     return template
   return template[:section.end(1)] + "\n" + OPTIONS_LINE + template[section.end(1):]
+
+
+def with_kinit_path(template):
+  """The hue.ini template with kinit_path in its [[kerberos]] section. Without it Hue runs a bare 'kinit',
+  which its configuration check reports as a path that does not exist. A template already setting
+  kinit_path, or without a [[kerberos]] section, is left alone."""
+  section = re.search(r"\[\[kerberos\]\](.*?)(?=\n[ \t]*(?:\[|\{%[ \t]*endif)|\Z)", template, re.S)
+  if section is None or re.search(r"^[ \t]*kinit_path[ \t]*=", section.group(1), re.M):
+    return template
+  return template[:section.end(1)] + "\n" + KINIT_PATH_LINE + template[section.end(1):]

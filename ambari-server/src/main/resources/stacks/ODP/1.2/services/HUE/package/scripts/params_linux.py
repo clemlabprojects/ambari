@@ -624,6 +624,8 @@ hue_ini_content = config['configurations']['hue-ini-template']['content']
 hue_db_options = str(default('/configurations/hue-ini-conf/hue_db_options', '')).strip()
 if hue_db_options:
   hue_ini_content = hue_ini.with_database_options(hue_ini_content)
+# A template predating kinit_path gets it in its [[kerberos]] section
+hue_ini_content = hue_ini.with_kinit_path(hue_ini_content)
 hue_log_redaction_file = format('{hue_conf_dir}/redaction-rules.json')
 hue_runtime_http_host = _hostname_lowercase
 hue_admin_username =  config['configurations']['hue-env']['hue_admin_username']
