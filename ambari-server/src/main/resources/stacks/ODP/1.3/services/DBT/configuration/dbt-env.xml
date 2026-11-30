@@ -51,18 +51,17 @@
     <value>trino</value>
     <display-name>Warehouse type</display-name>
     <description>The kind of warehouse dbt connects to, which decides both the adapter it loads and
-      the shape of the profile. The package carries an adapter for each of trino, spark, impala,
-      postgres, oracle, snowflake, bigquery, redshift, databricks, duckdb, athena, sqlserver,
-      teradata and clickhouse. The four in the list below are rendered by the default profile
+      the shape of the profile. The package carries an adapter for each of trino, spark, hive,
+      impala, postgres, oracle, snowflake, bigquery, redshift, databricks, duckdb, athena, sqlserver,
+      teradata and clickhouse. The five in the list below are rendered by the default profile
       template; any other value is rendered from its generic branch, which you complete by editing
-      the template in the DBT profiles template configuration.
-
-      Hive is reached with spark: HiveServer2 speaks the same thrift protocol.</description>
+      the template in the DBT profiles template configuration.</description>
     <value-attributes>
       <type>value-list</type>
       <entries>
         <entry><value>trino</value><label>Trino</label></entry>
-        <entry><value>spark</value><label>Spark or Hive (thrift)</label></entry>
+        <entry><value>spark</value><label>Spark</label></entry>
+        <entry><value>hive</value><label>Hive</label></entry>
         <entry><value>impala</value><label>Impala</label></entry>
         <entry><value>postgres</value><label>PostgreSQL</label></entry>
       </entries>
@@ -91,8 +90,8 @@
     <name>dbt_port</name>
     <value>8443</value>
     <display-name>Warehouse port</display-name>
-    <description>Port that host listens on: 8443 for a TLS Trino, 10000 for HiveServer2 thrift,
-      21050 for Impala, 5432 for PostgreSQL.</description>
+    <description>Port that host listens on: 8443 for a TLS Trino, 10000 for HiveServer2 in binary
+      mode or 10001 in HTTP mode, 21050 for Impala, 5432 for PostgreSQL.</description>
     <on-ambari-upgrade add="true"/>
   </property>
 
@@ -207,19 +206,31 @@
   <property>
     <name>dbt_spark_method</name>
     <value>thrift</value>
-    <display-name>Spark and Hive connection method</display-name>
+    <display-name>Spark connection method</display-name>
     <description>How the Spark adapter reaches the server, when the warehouse type is spark. thrift
-      is HiveServer2 and Spark thrift server; http is a Spark cluster endpoint; odbc needs a driver
-      installed on these hosts.</description>
+      is the Spark thrift server; http is a Spark cluster endpoint; odbc needs a driver installed on
+      these hosts.</description>
     <value-attributes>
       <type>value-list</type>
       <entries>
-        <entry><value>thrift</value><label>thrift (HiveServer2)</label></entry>
+        <entry><value>thrift</value><label>thrift (Spark thrift server)</label></entry>
         <entry><value>http</value><label>http</label></entry>
         <entry><value>odbc</value><label>odbc</label></entry>
       </entries>
       <selection-cardinality>1</selection-cardinality>
       <overridable>false</overridable>
+    </value-attributes>
+    <on-ambari-upgrade add="true"/>
+  </property>
+
+  <property>
+    <name>dbt_hive_http_path</name>
+    <value>cliservice</value>
+    <display-name>HiveServer2 HTTP path</display-name>
+    <description>When the warehouse type is hive: the HTTP path of HiveServer2 in HTTP transport
+      mode (hive.server2.thrift.http.path). Empty connects in binary transport mode.</description>
+    <value-attributes>
+      <empty-value-valid>true</empty-value-valid>
     </value-attributes>
     <on-ambari-upgrade add="true"/>
   </property>

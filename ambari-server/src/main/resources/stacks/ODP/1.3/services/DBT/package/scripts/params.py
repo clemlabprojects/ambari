@@ -60,6 +60,7 @@ dbt_password = default("/configurations/dbt-env/dbt_password", "")
 dbt_jwt_token = default("/configurations/dbt-env/dbt_jwt_token", "")
 dbt_kerberos_service_name = str(default("/configurations/dbt-env/dbt_kerberos_service_name", "trino")).strip()
 dbt_spark_method = str(default("/configurations/dbt-env/dbt_spark_method", "thrift")).strip().lower()
+dbt_hive_http_path = str(default("/configurations/dbt-env/dbt_hive_http_path", "cliservice")).strip()
 dbt_ssl_verify = str(default("/configurations/dbt-env/dbt_ssl_verify", "")).strip()
 
 security_enabled = config['configurations']['cluster-env']['security_enabled']

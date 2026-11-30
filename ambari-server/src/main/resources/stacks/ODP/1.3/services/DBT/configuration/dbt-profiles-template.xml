@@ -25,7 +25,7 @@
       this file is the one place to change how dbt connects.
 
       The default covers the warehouses the package has adapters for and that a stack commonly runs:
-      Trino, Spark or Hive over thrift, Impala and PostgreSQL. Every other adapter in the package —
+      Trino, Spark, Hive, Impala and PostgreSQL. Every other adapter in the package —
       oracle, snowflake, bigquery, redshift, databricks, duckdb, athena, sqlserver, teradata,
       clickhouse — is reached by editing this template, which is why it is a template and not a
       fixed file.</description>
@@ -72,7 +72,6 @@
       mutual_authentication: false
 {% endif %}
 {% elif dbt_adapter_type == 'spark' %}
-      {# Hive is reached this way too: HiveServer2 speaks the same thrift protocol. #}
       type: spark
       method: {{dbt_spark_method}}
       host: {{dbt_host}}
@@ -109,6 +108,32 @@
 {% endif %}
       {# The Cloudera adapters report usage to Cloudera unless this is false. The ODP package
          already ships them without that code; this keeps it off for any other build. #}
+      usage_tracking: false
+{% elif dbt_adapter_type == 'hive' %}
+      type: hive
+      host: {{dbt_host}}
+      port: {{dbt_port}}
+      schema: {{dbt_schema}}
+      threads: {{dbt_threads}}
+{% if dbt_hive_http_path %}
+      use_http_transport: true
+      http_path: {{dbt_hive_http_path}}
+{% else %}
+      use_http_transport: false
+{% endif %}
+{% if dbt_auth_method == 'kerberos' %}
+      auth_type: kerberos
+      kerberos_service_name: {{dbt_kerberos_service_name}}
+      use_ssl: true
+{% elif dbt_auth_method == 'ldap' %}
+      auth_type: ldap
+      username: {{dbt_connection_user}}
+      password: {{dbt_password}}
+      use_ssl: true
+{% else %}
+      use_ssl: false
+{% endif %}
+      {# See the impala branch. #}
       usage_tracking: false
 {% elif dbt_adapter_type == 'postgres' %}
       type: postgres
