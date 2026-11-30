@@ -107,6 +107,9 @@
 {% else %}
       auth_type: insecure
 {% endif %}
+      {# The Cloudera adapters report usage to Cloudera unless this is false. The ODP package
+         already ships them without that code; this keeps it off for any other build. #}
+      usage_tracking: false
 {% elif dbt_adapter_type == 'postgres' %}
       type: postgres
       host: {{dbt_host}}
