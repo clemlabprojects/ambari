@@ -117,7 +117,9 @@
             {
               "ozone-site": {
                 "ozone.om.http.auth.type": "kerberos"
-              },
+              }
+            },
+            {
               "ozone-core-site": {
                 "hadoop.security.authentication": "kerberos"
               }
@@ -218,7 +220,9 @@
                 "hadoop.proxyuser.${ozone-env/ozone_user}.groups": "*",
                 "hadoop.proxyuser.${ozone-env/ozone_user}.hosts": "${clusterHostInfo/ozone_httpfs_gateway_hosts}",
                 "httpfs.authentication.type": "kerberos"
-              },
+              }
+            },
+            {
               "ozone-httpfs-site": {
                 "httpfs.authentication.type": "kerberos",
                 "httpfs.hadoop.authentication.type": "kerberos"

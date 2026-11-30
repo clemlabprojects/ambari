@@ -212,7 +212,9 @@
               "core-site": {
                 "hadoop.proxyuser.httpfs.groups": "*",
                 "hadoop.proxyuser.httpfs.hosts": "${clusterHostInfo/httpfs_gateway_hosts}"
-              },
+              }
+            },
+            {
               "httpfs-site": {
                 "httpfs.authentication.type": "kerberos",
                 "httpfs.hadoop.authentication.type": "kerberos"
