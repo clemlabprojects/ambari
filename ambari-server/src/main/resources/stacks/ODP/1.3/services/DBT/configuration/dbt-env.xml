@@ -258,6 +258,8 @@ export DBT_HOME={{dbt_home}}
 # A profile directory the user already chose is kept; this one is only the default.
 export DBT_PROFILES_DIR=${DBT_PROFILES_DIR:-{{dbt_conf_dir}}}
 export PATH={{dbt_home}}/bin:$PATH
+# dbt sends anonymous usage events to dbt Labs unless this is false; a value the user already set is kept.
+export DBT_SEND_ANONYMOUS_USAGE_STATS=${DBT_SEND_ANONYMOUS_USAGE_STATS:-false}
     </value>
     <value-attributes>
       <type>content</type>
