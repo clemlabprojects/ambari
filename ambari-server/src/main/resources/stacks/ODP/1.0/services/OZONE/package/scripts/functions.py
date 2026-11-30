@@ -101,17 +101,3 @@ def core_site_with_ozone_proxyusers(core_site, ozone_core_site, httpfs_hosts):
       value = ','.join(httpfs_hosts)
     properties[key] = value
   return properties
-
-def httpfs_site_with_security(site_properties, security_enabled):
-  """
-  On a kerberized cluster the HttpFS gateway signs in its callers and itself with Kerberos. Without
-  httpfs.authentication.type it uses Hadoop's simple sign-in, where a caller names the user it wants
-  (user.name=...) and the gateway acts as that user with its own Kerberos identity. Ambari's Kerberos
-  descriptor sets both types, but they do not reach ozone-httpfs-site when Ozone is added to a cluster
-  already kerberized, so they are enforced here.
-  """
-  properties = dict(site_properties)
-  if security_enabled:
-    properties['httpfs.authentication.type'] = 'kerberos'
-    properties['httpfs.hadoop.authentication.type'] = 'kerberos'
-  return properties
