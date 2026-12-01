@@ -656,7 +656,8 @@ const ServiceWizardPage: React.FC = () => {
   // override any toggle afterwards.
   const advisedCtxRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!def || advisorFields.length === 0) return;
+    // Not before the wizard's initial values are in place: they replace whatever was set earlier.
+    if (!def || loading || advisorFields.length === 0) return;
     if (advisedCtxRef.current === selectedCtxId) return;
     let cancelled = false;
     getContextAdvice(selectedCtxId, (def as any)?.name || '', advisorFields)
@@ -687,7 +688,7 @@ const ServiceWizardPage: React.FC = () => {
       })
       .catch(() => { /* advisory only — never block the wizard */ });
     return () => { cancelled = true; };
-  }, [def, selectedCtxId, advisorFields]);
+  }, [def, loading, selectedCtxId, advisorFields]);
 
   // Required context fields not satisfied by the selected (external) context.
   const unmetContextReqs: string[] = React.useMemo(() => {
@@ -766,7 +767,9 @@ const ServiceWizardPage: React.FC = () => {
   // seeds a sensible default without fighting a later manual toggle by the operator.
   const autoEnabledRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
-    if (!def || !resolvedSel) return;
+    // The definition is known several requests before the wizard's initial values are set, and those replace every
+    // value: a toggle switched on in between was lost, and never switched on again since it is done once per context.
+    if (!def || loading || !resolvedSel) return;
     const rf = resolvedSel.resolvedFields || {};
     // A single capability string OR an array (ALL must be provided — AND). The array form gates a
     // toggle on more than one context capability, e.g. Ranger TagSync only auto-enables when the
@@ -800,7 +803,7 @@ const ServiceWizardPage: React.FC = () => {
       }
       return next;
     });
-  }, [def, resolvedSel, selectedCtxId]);
+  }, [def, loading, resolvedSel, selectedCtxId]);
 
   // Auto-enable a toggle when the CLUSTER provides its capability — declared per-field via
   // `autoEnableWhenCapability: "ingress"`. Same contract as autoEnableWhenContext: applied once per
@@ -810,7 +813,8 @@ const ServiceWizardPage: React.FC = () => {
   // left with the toggle off instead of a dead Ingress object.
   const capAutoEnabledRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
-    if (!def || !caps) return;
+    // After the initial values, as for the context's toggles above.
+    if (!def || loading || !caps) return;
     const provides = (cap: string) => cap === 'ingress' ? !!caps.ingress?.available : fieldCapabilityAvailable(cap, caps);
     const collect = (fields: any[], out: any[] = []): any[] => {
       for (const f of fields || []) {
@@ -846,7 +850,7 @@ const ServiceWizardPage: React.FC = () => {
       }
       return next;
     });
-  }, [def, caps]);
+  }, [def, loading, caps]);
 
   // Actual deploy submit. `atlasRestartAuthorized` carries the operator's choice from the
   // pre-deploy restart-confirmation modal (true = let KDPS restart Atlas to activate the OM
