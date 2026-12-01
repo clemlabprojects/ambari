@@ -18,7 +18,10 @@
 
 package org.apache.ambari.view.k8s.model;
 
+import com.fasterxml.jackson.annotation.JsonAnyGetter;
+import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -28,6 +31,28 @@ import java.util.Map;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class FormField {
+    /**
+     * The keys of the entry this class does not declare, as the definition wrote them. The wizard reads keys the
+     * server never uses ({@code autoEnableWhenContext}, {@code advisor}, {@code collapsed}, {@code rows}...): they are
+     * kept here and returned with the entry ({@code ServiceDefinitionJson}). Dropped at load, as they were, every one
+     * of those behaviours was silently off in the wizard while the tests, which read the files, saw them.
+     */
+    private transient Map<String, Object> undeclared;
+
+    @JsonAnySetter
+    public void putUndeclared(String key, Object value) {
+        if (undeclared == null) {
+            undeclared = new LinkedHashMap<>();
+        }
+        undeclared.put(key, value);
+    }
+
+    /** The keys this class does not declare, in the definition's order; empty when there are none. */
+    @JsonAnyGetter
+    public Map<String, Object> undeclared() {
+        return undeclared == null ? Map.of() : undeclared;
+    }
+
     public String name;
     public String label;
     public String type; // string, boolean, number, select, group, k8s-discovery, etc.

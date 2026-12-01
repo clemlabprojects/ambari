@@ -36,6 +36,7 @@ import org.apache.ambari.view.k8s.service.cluster.ClusterRef;
 import org.apache.ambari.view.k8s.service.cluster.ClusterRegistry;
 import org.apache.ambari.view.k8s.service.cluster.KubernetesCluster;
 import org.apache.ambari.view.k8s.store.InstanceSettings;
+import org.apache.ambari.view.k8s.service.ServiceDefinitionJson;
 import org.apache.ambari.view.k8s.service.StackDefinitionService;
 import org.apache.ambari.view.k8s.service.GlobalConfigService;
 import org.apache.ambari.view.k8s.model.stack.StackServiceDef;
@@ -173,7 +174,7 @@ public class KubeService {
     @Path("/services")
     @Produces(MediaType.APPLICATION_JSON)
     public Response listStackServices() {
-        return Response.ok(getStackDefinitionService().listServiceDefinitions()).build();
+        return Response.ok(ServiceDefinitionJson.plain(getStackDefinitionService().listServiceDefinitions())).build();
     }
 
     @GET
@@ -181,7 +182,7 @@ public class KubeService {
     @Produces(MediaType.APPLICATION_JSON)
     public Response getStackService(@PathParam("name") String name) {
         try {
-            return Response.ok(getStackDefinitionService().getServiceDefinition(name)).build();
+            return Response.ok(ServiceDefinitionJson.plain(getStackDefinitionService().getServiceDefinition(name))).build();
         } catch (Exception e) {
             return Response.status(Response.Status.NOT_FOUND).entity(e.getMessage()).build();
         }

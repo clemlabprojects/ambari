@@ -18,6 +18,7 @@
 
 package org.apache.ambari.view.k8s.resources;
 
+import org.apache.ambari.view.k8s.service.ServiceDefinitionJson;
 import org.apache.ambari.view.k8s.service.StackDefinitionService;
 import javax.inject.Inject;
 import javax.ws.rs.*;
@@ -45,7 +46,7 @@ public class StackResource {
     public Response listServices() {
         try {
             
-            return Response.ok(stackService.listServiceDefinitions()).build();
+            return Response.ok(ServiceDefinitionJson.plain(stackService.listServiceDefinitions())).build();
         } catch (Exception e) {
             return Response.status(500).entity(e.getMessage()).build();
         }
@@ -56,7 +57,7 @@ public class StackResource {
     @Produces(MediaType.APPLICATION_JSON)
     public Response getService(@PathParam("name") String name) {
         try {
-            return Response.ok(stackService.getServiceDefinition(name)).build();
+            return Response.ok(ServiceDefinitionJson.plain(stackService.getServiceDefinition(name))).build();
         } catch (Exception e) {
             return Response.status(404).entity(e.getMessage()).build();
         }
