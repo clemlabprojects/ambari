@@ -24,6 +24,7 @@ from ambari_commons import OSConst
 from resource_management.core import shell
 from resource_management.core.shell import as_user, as_sudo
 from resource_management.core.logger import Logger
+from resource_management.core.exceptions import Fail
 from resource_management.libraries.functions.show_logs import show_logs
 from resource_management.libraries.functions.format import format
 from resource_management.core.resources.system import Execute, File
@@ -192,11 +193,43 @@ def service(componentName, action='start', serviceName='yarn'):
     if componentName == 'registrydns':
       checkAndStopRegistyDNS(cmd)
     else:
+      daemon_pid = None
+      try:
+        code, out, err = shell.checked_call(("cat", pid_file), sudo=True, stderr=subprocess.PIPE)
+        daemon_pid = (out or "").strip().splitlines()[0].strip()
+      except Exception:
+        daemon_pid = None
+
       try:
         Execute(daemon_cmd, user=usr, only_if=check_process)
       except:
         show_logs(log_dir, usr)
         raise
+
+      # The daemon script finds the process through the pid directory set in yarn-env.sh. During a
+      # rolling upgrade the configuration directory of the new version has no yarn-env.sh until the
+      # first YARN component of the host is configured: the script then looks in its default pid
+      # directory, stops nothing and returns 0. The start that follows is skipped because the process
+      # is alive, and the component keeps running the previous version. Stop the process recorded in
+      # the pid file ourselves when it survived.
+      if daemon_pid and daemon_pid.isdigit():
+        ps_cmd = ("ps", "-p", daemon_pid)
+        code, _ = shell.call(ps_cmd, sudo=True)
+        if code == 0:
+          Logger.info(format("{componentName} (pid {daemon_pid}) is still running after the daemon stop command, stopping it"))
+          Execute(("kill", daemon_pid), sudo=True, ignore_failures=True)
+          for _ in range(30):
+            code, _ = shell.call(ps_cmd, sudo=True)
+            if code != 0:
+              break
+            time.sleep(1)
+          else:
+            Execute(("kill", "-9", daemon_pid), sudo=True, ignore_failures=True)
+            time.sleep(2)
+          code, _ = shell.call(ps_cmd, sudo=True)
+          if code == 0:
+            raise Fail(format("{componentName} (pid {daemon_pid}) could not be stopped"))
+          File(pid_file, action="delete")
 
       # !!! yarn-daemon doesn't need us to delete PIDs
       if delete_pid_file is True:
