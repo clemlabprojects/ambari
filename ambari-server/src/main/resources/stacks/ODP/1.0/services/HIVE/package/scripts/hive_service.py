@@ -85,10 +85,13 @@ def hive_service(name, action='start', upgrade_type=None):
     if upgrade_type == UPGRADE_TYPE_ROLLING:
       process_id_exists_command = None
 
-      if params.version and params.stack_root:
-        hadoop_home = format("{stack_root}/{version}/hadoop")
-        hive_bin = os.path.join(params.hive_bin, hive_bin)
-      
+    # Start with the launcher of the component's own stack link. "hive" found through the PATH is
+    # the launcher of hive-client, and during a rolling upgrade the clients are the last to move to
+    # the new version: the component would restart on the Hive of the previous version.
+    component_hive_bin = os.path.join(params.hive_bin, hive_bin)
+    if os.path.exists(component_hive_bin):
+      environment['HIVE_BIN'] = component_hive_bin
+
     Execute(daemon_cmd, 
       user = params.hive_user,
       environment = environment,
