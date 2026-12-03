@@ -89,7 +89,7 @@ class CommandServicePolarisThroughAmbariTest {
                 + "\"catalogCreated\":true,\"grantsApplied\":true}");
 
         PolarisProvisioningService.Result res =
-                CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics");
+                CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", null);
 
         Map<String, String> sent = submitted(ambari);
         assertTrue(sent.get("principalClientSecret").matches("^[0-9a-f]{32}$"));
@@ -108,7 +108,7 @@ class CommandServicePolarisThroughAmbariTest {
     void neitherAnEndpointNorAnAdministratorIsSent() throws Exception {
         AmbariActionClient ambari = ambariAnswering("{\"clientId\":\"00000000000000a1\"}");
 
-        CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics");
+        CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", null);
 
         Map<String, String> sent = submitted(ambari);
         assertFalse(sent.values().stream().anyMatch(v -> v != null && v.contains("master01.example.com")));
@@ -116,13 +116,29 @@ class CommandServicePolarisThroughAmbariTest {
     }
 
     @Test
-    void eachRunChoosesANewSecret() throws Exception {
-        String first = CommandService.polarisAccessThroughAmbari(
-                ambariAnswering("{\"clientId\":\"a\"}"), request(), "analytics").clientSecret;
-        String second = CommandService.polarisAccessThroughAmbari(
-                ambariAnswering("{\"clientId\":\"a\"}"), request(), "analytics").clientSecret;
+    void aReplayKeepsTheSecretTheReleaseAlreadyHolds() throws Exception {
+        // Nothing restarts the pods of a redeployed release, so a new secret would lock them out of Polaris.
+        String held = "0123456789abcdef0123456789abcdef";
+        AmbariActionClient ambari = ambariAnswering("{\"clientId\":\"a\"}");
 
-        assertFalse(first.equals(second));
+        PolarisProvisioningService.Result res =
+                CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", held);
+
+        assertEquals(held, submitted(ambari).get("principalClientSecret"));
+        assertEquals(held, res.clientSecret);
+    }
+
+    @Test
+    void aHeldSecretPolarisWouldRefuseIsReplacedAndFirstInstallsDiffer() throws Exception {
+        AmbariActionClient ambari = ambariAnswering("{\"clientId\":\"a\"}");
+        String replaced = CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics",
+                "Not-A-Polaris-Secret").clientSecret;
+        String first = CommandService.polarisAccessThroughAmbari(
+                ambariAnswering("{\"clientId\":\"a\"}"), request(), "analytics", null).clientSecret;
+
+        assertTrue(replaced.matches("^[0-9a-f]{32}$"));
+        assertTrue(first.matches("^[0-9a-f]{32}$"));
+        assertFalse(first.equals(replaced));
     }
 
     @Test
@@ -131,7 +147,7 @@ class CommandServicePolarisThroughAmbariTest {
         PolarisProvisioningService.Request req = request();
         req.createCatalog = false;
 
-        CommandService.polarisAccessThroughAmbari(ambari, req, "analytics");
+        CommandService.polarisAccessThroughAmbari(ambari, req, "analytics", null);
 
         Map<String, String> sent = submitted(ambari);
         assertFalse(sent.containsKey("createCatalog"));
@@ -144,7 +160,7 @@ class CommandServicePolarisThroughAmbariTest {
                 + "\"warning\":\"Polaris role grants were refused\"}");
 
         PolarisProvisioningService.Result res =
-                CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics");
+                CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", null);
 
         assertFalse(res.grantsApplied);
         assertEquals("Polaris role grants were refused", res.warning);
@@ -159,7 +175,7 @@ class CommandServicePolarisThroughAmbariTest {
         when(ambari.failureDetail(12)).thenReturn("Polaris rejected the administrator credentials of polaris-env");
 
         IllegalStateException failure = assertThrows(IllegalStateException.class,
-                () -> CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics"));
+                () -> CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", null));
 
         assertTrue(failure.getMessage().contains("Ambari request 12 ended FAILED"));
         assertTrue(failure.getMessage().contains("Polaris rejected the administrator credentials"));
@@ -170,7 +186,7 @@ class CommandServicePolarisThroughAmbariTest {
         AmbariActionClient ambari = ambariAnswering("{}");
 
         assertThrows(IllegalStateException.class,
-                () -> CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics"));
+                () -> CommandService.polarisAccessThroughAmbari(ambari, request(), "analytics", null));
     }
 
     @Test

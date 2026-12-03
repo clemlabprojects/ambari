@@ -53,9 +53,11 @@ import java.util.TreeMap;
  * instead of creating a second catalog or a second bucket. Each call either finds what it needs or
  * creates it, and reports which of the two happened.
  *
- * <p>The identity is the exception that cannot be idempotent: Polaris returns a principal's secret
- * only when the principal is created, so on a replay the credential is rotated and the Secret is
- * rewritten. The engine is being redeployed at that point anyway, so it picks the new value up.
+ * <p>The identity is replayable too, as long as the caller hands back the credential the release
+ * already holds ({@link Request#currentClientId}): one that still authenticates is kept, so the
+ * pods of a redeployed release, which nothing restarts, go on working. Polaris returns a
+ * principal's secret only when it is created or rotated, so a credential is rotated when the
+ * release holds none or holds one Polaris no longer accepts.
  *
  * <p>Creating the catalog and the bucket is a choice the operator makes per release. With creation
  * turned off, this only mints the identity, grants it on the catalog the operator named, and writes
@@ -84,6 +86,8 @@ public class PolarisProvisioningService {
         public String adminClientSecret;
 
         public String principalName;      // deterministic, see deterministicPrincipalName
+        public String currentClientId;    // the credential the release already holds, kept while it still
+        public String currentClientSecret; // authenticates; blank on a first install
         public String principalRoleName;
         public String catalogName;
         public String catalogRoleName;
@@ -157,6 +161,14 @@ public class PolarisProvisioningService {
         byte[] random = new byte[16];
         new java.security.SecureRandom().nextBytes(random);
         return hex(random);
+    }
+
+    /**
+     * The secret to set on a principal whose secret the caller chooses: the one the release already
+     * holds when Polaris would accept it, so that a replay changes nothing, else a new one.
+     */
+    public static String clientSecretToSet(String heldSecret) {
+        return heldSecret != null && heldSecret.matches("^[0-9a-f]{32}$") ? heldSecret : newClientSecret();
     }
 
     // ---------------------------------------------------------------- flow
@@ -259,9 +271,10 @@ public class PolarisProvisioningService {
     }
 
     /**
-     * Creates the principal, or rotates its credential when it already exists. Polaris only ever
-     * discloses a secret at creation or rotation, so a replay has to rotate: there is no way to
-     * read back the value a previous install received.
+     * Creates the principal. When it already exists, the credential the release holds is kept if
+     * Polaris still accepts it; otherwise the credential is rotated, since Polaris only ever
+     * discloses a secret at creation or rotation and the value a previous install received cannot
+     * be read back.
      */
     private void ensurePrincipal(Request req, String token, Result out) throws Exception {
         JsonObject principal = new JsonObject();
@@ -281,6 +294,13 @@ public class PolarisProvisioningService {
             throw new IllegalStateException("Could not create the Polaris principal '" + req.principalName
                     + "' (HTTP " + r.statusCode() + "): " + brief(r.body()));
         }
+        if (currentCredentialWorks(req)) {
+            out.clientId = req.currentClientId;
+            out.clientSecret = req.currentClientSecret;
+            LOG.info("Polaris provisioning: principal '{}' already existed and the release's credential still "
+                    + "authenticates; kept it.", req.principalName);
+            return;
+        }
         HttpResponse<String> rot = send(req, token, "POST",
                 "/principals/" + enc(req.principalName) + "/rotate", "");
         if (rot.statusCode() / 100 != 2) {
@@ -290,6 +310,30 @@ public class PolarisProvisioningService {
         }
         readCredentials(rot.body(), out);
         LOG.info("Polaris provisioning: principal '{}' already existed; rotated its credential.", req.principalName);
+    }
+
+    /** Whether the credential the release already holds still gets a token from Polaris. */
+    private boolean currentCredentialWorks(Request req) {
+        if (req.currentClientId == null || req.currentClientId.isBlank()
+                || req.currentClientSecret == null || req.currentClientSecret.isBlank()) {
+            return false;
+        }
+        try {
+            String body = "grant_type=client_credentials"
+                    + "&client_id=" + enc(req.currentClientId)
+                    + "&client_secret=" + enc(req.currentClientSecret)
+                    + "&scope=PRINCIPAL_ROLE:ALL";
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(req.restUri + "/v1/oauth/tokens"))
+                    .timeout(TIMEOUT)
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+            realmHeader(b, req);
+            return http.send(b.build(), HttpResponse.BodyHandlers.ofString()).statusCode() / 100 == 2;
+        } catch (Exception e) {
+            LOG.warn("Polaris provisioning: could not check the credential the release holds ({}); rotating it.",
+                    e.toString());
+            return false;
+        }
     }
 
     private void readCredentials(String body, Result out) {

@@ -18365,8 +18365,10 @@ public class CommandService {
      *
      * <p>Replayable by construction: the principal, catalog, role and bucket names are derived from
      * the release name and namespace, so installing the same release twice converges on the same
-     * objects rather than creating a second catalog or bucket. Only the principal's secret changes,
-     * because Polaris discloses it once and the Secret is rewritten with the rotated value.
+     * objects rather than creating a second catalog or bucket. The credentials the release already
+     * holds in its Secret (Polaris client secret, S3 key) are kept, since nothing restarts the pods
+     * of a redeployed release whose manifests did not change; they are only made anew when the
+     * Secret is gone or Polaris no longer accepts them.
      *
      * <p>With creation turned off the catalog and bucket are left alone and only the identity, the
      * grants and the Secret are handled, which is how an operator attaches a release to a catalog
@@ -18382,7 +18384,11 @@ public class CommandService {
         Map<String, String> resolved = (rc != null && rc.getResolvedFields() != null)
                 ? rc.getResolvedFields() : Collections.emptyMap();
 
+        Map<String, String> held = heldPolarisCredential(namespace, releaseName);
+
         PolarisProvisioningService.Request req = new PolarisProvisioningService.Request();
+        req.currentClientId = held.get("client_id");
+        req.currentClientSecret = held.get("client_secret");
         req.restUri       = firstNonBlank((String) childParams.get("polarisRestUri"), resolved.get("polaris.restUri"));
         req.managementUri = firstNonBlank((String) childParams.get("polarisManagementUri"), resolved.get("polaris.managementUri"));
         req.realm         = resolved.get("polaris.realm");
@@ -18470,8 +18476,12 @@ public class CommandService {
         if (S3_KEY_FROM_CLUSTER.equals(keyOrigin)) {
             String realm = resolved.get("kerberos.realm");
             String accessId = (realm == null || realm.isBlank()) ? req.principalName : req.principalName + "@" + realm;
-            byte[] rnd = new byte[30]; new java.security.SecureRandom().nextBytes(rnd);
-            String secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rnd);
+            // The S3 secret the release already holds for this identity is set again, not replaced.
+            String secret = held.get("secret_key");
+            if (!accessId.equals(held.get("access_key")) || secret == null || secret.isBlank()) {
+                byte[] rnd = new byte[30]; new java.security.SecureRandom().nextBytes(rnd);
+                secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rnd);
+            }
             AmbariActionClient ambari = new AmbariActionClient(ctx,
                     java.net.URI.create(baseUriStr).resolve("/api/v1").toString(), cluster,
                     AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
@@ -18525,7 +18535,7 @@ public class CommandService {
             AmbariActionClient ambari = new AmbariActionClient(ctx,
                     java.net.URI.create(baseUriStr).resolve("/api/v1").toString(), cluster,
                     AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
-            res = polarisAccessThroughAmbari(ambari, req, releaseName);
+            res = polarisAccessThroughAmbari(ambari, req, releaseName, held.get("client_secret"));
             res.bucketCreated = bucketCreated;
         } else {
             res = svc.ensure(req);
@@ -18603,6 +18613,25 @@ public class CommandService {
         return null;
     }
 
+    /**
+     * What the release's Polaris credential Secret holds ({@code client_id}, {@code client_secret} and, with a static
+     * S3 key, {@code access_key}, {@code secret_key}); empty when there is no Secret yet or it cannot be read.
+     */
+    private Map<String, String> heldPolarisCredential(String namespace, String releaseName) {
+        Map<String, String> held = new LinkedHashMap<>();
+        String secretName = releaseName + "-polaris-credential";
+        for (String key : List.of("client_id", "client_secret", "access_key", "secret_key")) {
+            try {
+                kubernetesService.readOpaqueSecretKeyAsBytes(namespace, secretName, key)
+                        .ifPresent(value -> held.put(key, new String(value, java.nio.charset.StandardCharsets.UTF_8)));
+            } catch (Exception e) {
+                LOG.warn("Polaris provisioning: could not read {} of Secret {}/{}: {}", key, namespace, secretName,
+                        e.toString());
+            }
+        }
+        return held;
+    }
+
     static final String S3_KEY_FROM_OPERATOR = "operator";
     static final String S3_KEY_FROM_CLUSTER = "cluster";
     static final String S3_KEY_FROM_CONTEXT = "context";
@@ -18662,15 +18691,17 @@ public class CommandService {
 
     /**
      * {@link PolarisProvisioningService#ensure} without the bucket, made by the Ambari server with the Polaris
-     * administrator it holds for the cluster. The principal's secret is made up here and sent with the request, since
-     * the server sets it and sends no secret back; the answer carries the principal's client id.
+     * administrator it holds for the cluster. The principal's secret is chosen here and sent with the request, since
+     * the server sets it and sends no secret back; the answer carries the principal's client id. It is the secret the
+     * release already holds when there is one, so a replay leaves the credential of its running pods valid.
      *
-     * @param req the request as {@link #provisionPolarisCatalog} built it; its endpoints and administrator are not
-     *            sent, the server has its own
+     * @param req        the request as {@link #provisionPolarisCatalog} built it; its endpoints and administrator are
+     *                   not sent, the server has its own
+     * @param heldSecret the client secret in the release's credential Secret, or {@code null} on a first install
      */
     static PolarisProvisioningService.Result polarisAccessThroughAmbari(AmbariActionClient ambari,
-            PolarisProvisioningService.Request req, String releaseName) throws Exception {
-        String clientSecret = PolarisProvisioningService.newClientSecret();
+            PolarisProvisioningService.Request req, String releaseName, String heldSecret) throws Exception {
+        String clientSecret = PolarisProvisioningService.clientSecretToSet(heldSecret);
         Map<String, String> properties = new LinkedHashMap<>();
         properties.put("principalName", req.principalName);
         properties.put("principalRoleName", req.principalRoleName);
