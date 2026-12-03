@@ -76,6 +76,14 @@ public final class AmbariPermissionPreflight {
     static final Requirement PROVISION_OBJECT_STORE = new Requirement("SERVICE.RUN_CUSTOM_COMMAND",
             "Perform service-specific tasks", "create the Ozone bucket and S3 identity of the release's Iceberg catalog");
 
+    /**
+     * On the Ambari-managed context the Ambari server gives a release its Polaris catalog access with the Polaris
+     * administrator it holds, for cluster administrators only (see {@code polaris_catalog_access}).
+     */
+    public static final Requirement POLARIS_ADMINISTRATOR = new Requirement("CLUSTER.TOGGLE_KERBEROS",
+            "Enable/disable Kerberos", "give the release its own access to the Polaris catalog, as the cluster's "
+            + "Polaris administrator");
+
     /** Steps that call the local Ambari with the operator's session whatever the platform context. */
     private static final Map<CommandType, List<Requirement>> ANY_CONTEXT = Map.of(
             CommandType.KEYTAB_ISSUE_PRINCIPAL, List.of(TOGGLE_KERBEROS),

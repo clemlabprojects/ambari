@@ -1425,6 +1425,18 @@ public class CommandService {
                 && stringValue(ConfigResolutionService.getByDottedPath(formValues, "icebergCatalog.s3AccessKey")).isBlank();
     }
 
+    /**
+     * Whether the planned Polaris step has the Ambari server act as the cluster's Polaris administrator, which Ambari
+     * allows cluster administrators only: on the Ambari-managed context, whose Polaris administrator no one else can
+     * read. With another platform context the step uses the administrator entered on it.
+     *
+     * @param formValues     the wizard's form values, or {@code null}
+     * @param managedContext whether the deploy uses the Ambari-managed platform context
+     */
+    static boolean polarisProvisionThroughAmbari(Map<String, Object> formValues, boolean managedContext) {
+        return managedContext && plansPolarisProvision(formValues);
+    }
+
     /** Whether the keytab's Secret already holds it for its principal, as the keytab step decides it. */
     private boolean keytabAlreadyStored(String namespace, PlannedKeytab keytab) {
         try {
@@ -8915,6 +8927,9 @@ public class CommandService {
                         declaresAmbariViewInstance(request.getServiceKey()),
                         polarisProvisionUsesAmbari(request.getFormValues())),
                 usesManagedContext(params), params.get(KDC_CONTEXT_PARAM) != null));
+        if (polarisProvisionThroughAmbari(request.getFormValues(), usesManagedContext(params))) {
+            requiredUpFront.add(AmbariPermissionPreflight.POLARIS_ADMINISTRATOR);
+        }
         String missingAmbariPermission = ambariPermissions.check(requiredUpFront);
         if (missingAmbariPermission != null) {
             throw new IllegalStateException(missingAmbariPermission);
@@ -10302,7 +10317,7 @@ public class CommandService {
 
         // Steps planned since the first check, such as OpenMetadata's Ranger and Atlas wiring, may need more Ambari
         // permissions. Keytab steps were judged there, where a keytab already stored in its Secret is known, and so was
-        // the Polaris step, which needs no Ambari permission when the form gives an S3 key. The plan is stored by now,
+        // the Polaris step, whose permissions depend on the form (an S3 key spares the bucket command). The plan is stored by now,
         // so a refusal also closes it: resuming it would run the refused steps without the release record below.
         List<String> plannedSteps = plannedStepTypes(rootCommand);
         plannedSteps.removeIf(CommandType.KEYTAB_ISSUE_PRINCIPAL.name()::equals);
@@ -18381,38 +18396,26 @@ public class CommandService {
         if (rc != null && (req.adminClientSecret == null || req.adminClientSecret.isBlank())) {
             req.adminClientSecret = new ContextService(ctx).readSecret(rc.getId(), "adminPassword");
         }
-        // A managed context has no operator-entered secret to read: its Polaris administrator lives
-        // in the cluster's own configuration. The context resolver cannot supply it either, because
-        // it skips every secret field for managed contexts — deliberately, since a resolved context
-        // is serialised straight to the browser. So the password is fetched here, where it is used
-        // and never leaves.
-        if (req.adminClientSecret == null || req.adminClientSecret.isBlank()) {
-            String cluster = (String) childParams.get("_cluster");
-            String baseUriStr = (String) childParams.get("_baseUri");
-            if (cluster != null && baseUriStr != null) {
-                try {
-                    Map<String, String> authHeaders = AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders"));
-                    AmbariActionClient ambari = new AmbariActionClient(ctx,
-                            java.net.URI.create(baseUriStr).resolve("/api/v1").toString(), cluster, authHeaders);
-                    req.adminClientSecret = ambari.getDesiredConfigProperty(cluster, "polaris-env", "polaris_admin_password");
-                    if (req.adminClientId == null || req.adminClientId.isBlank()) {
-                        req.adminClientId = ambari.getDesiredConfigProperty(cluster, "polaris-env", "polaris_admin_username");
-                    }
-                    LOG.info("Polaris provisioning: took the administrator credentials from the cluster's "
-                            + "Polaris configuration (polaris-env) for release '{}'.", releaseName);
-                } catch (Exception ex) {
-                    LOG.warn("Polaris provisioning: could not read the Polaris administrator from polaris-env: {}",
-                            ex.toString());
-                }
-            }
+        // Ambari answers a password property with a reference to it, which is not a credential.
+        if (isAmbariSecretReference(req.adminClientSecret)) {
+            req.adminClientSecret = null;
         }
-        if (req.adminClientId == null || req.adminClientId.isBlank()
-                || req.adminClientSecret == null || req.adminClientSecret.isBlank()) {
+        // A managed context has no operator-entered secret to read: its Polaris administrator lives in the cluster's
+        // polaris-env, whose password the Ambari REST API never answers. The calls that need the administrator are
+        // then made by the Ambari server (polaris_catalog_access), which holds the password and finds the Polaris
+        // endpoint in the cluster's own configuration.
+        String cluster = (String) childParams.get("_cluster");
+        String baseUriStr = (String) childParams.get("_baseUri");
+        boolean managedCtx = rc == null || rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
+        boolean throughAmbari = (req.adminClientSecret == null || req.adminClientSecret.isBlank())
+                && managedCtx && cluster != null && baseUriStr != null;
+        if (!throughAmbari && (req.adminClientId == null || req.adminClientId.isBlank()
+                || req.adminClientSecret == null || req.adminClientSecret.isBlank())) {
             throw new IllegalStateException("No Polaris administrator credentials are available for release "
-                    + releaseName + ". On an Ambari-managed cluster they are read from the Polaris service "
-                    + "(polaris-env: polaris_admin_username / polaris_admin_password) — check that POLARIS is "
-                    + "installed and those are set. On an external, CDP or remote platform context, set the "
-                    + "Polaris administrator and password on the context itself.");
+                    + releaseName + ". On an Ambari-managed cluster the Ambari server uses the ones of the Polaris "
+                    + "service (polaris-env), which needs the deploy to reach Ambari with the operator's session. On "
+                    + "an external, CDP or remote platform context, set the Polaris administrator and password on "
+                    + "the context itself.");
         }
 
         req.principalName     = PolarisProvisioningService.deterministicPrincipalName(releaseName, namespace);
@@ -18454,9 +18457,6 @@ public class CommandService {
         req.s3AccessKeyId = (String) childParams.get("s3AccessKeyId");
         req.s3SecretAccessKey = (String) childParams.get("s3SecretAccessKey");
         boolean operatorKey = req.s3AccessKeyId != null && !req.s3AccessKeyId.isBlank();
-        String cluster = (String) childParams.get("_cluster");
-        String baseUriStr = (String) childParams.get("_baseUri");
-        boolean managedCtx = rc == null || rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
         if (!operatorKey && req.createCatalog && req.s3Endpoint != null && !req.s3Endpoint.isBlank()
                 && managedCtx && cluster != null && baseUriStr != null) {
             String realm = resolved.get("kerberos.realm");
@@ -18509,7 +18509,18 @@ public class CommandService {
                 .connectTimeout(java.time.Duration.ofSeconds(15))
                 .build();
         PolarisProvisioningService svc = new PolarisProvisioningService(httpClient);
-        PolarisProvisioningService.Result res = svc.ensure(req);
+        PolarisProvisioningService.Result res;
+        if (throughAmbari) {
+            // The bucket needs no Polaris administrator: the cluster made it above, or the operator's key does here.
+            boolean bucketCreated = req.createCatalog && (req.bucketProvisioned || svc.ensureBucket(req));
+            AmbariActionClient ambari = new AmbariActionClient(ctx,
+                    java.net.URI.create(baseUriStr).resolve("/api/v1").toString(), cluster,
+                    AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
+            res = polarisAccessThroughAmbari(ambari, req, releaseName);
+            res.bucketCreated = bucketCreated;
+        } else {
+            res = svc.ensure(req);
+        }
 
         // The credential the chart mounts. Named after the release so a redeploy replaces it
         // instead of leaving a second one behind.
@@ -18581,6 +18592,109 @@ public class CommandService {
         if (values == null) return null;
         for (String v : values) if (v != null && !v.isBlank()) return v;
         return null;
+    }
+
+    /** Whether a configuration value is Ambari's reference to a password ({@code SECRET:<type>:<version>:<property>}). */
+    static boolean isAmbariSecretReference(String value) {
+        return value != null && value.trim().startsWith("SECRET:");
+    }
+
+    /**
+     * {@link PolarisProvisioningService#ensure} without the bucket, made by the Ambari server with the Polaris
+     * administrator it holds for the cluster. The principal's secret is made up here and sent with the request, since
+     * the server sets it and sends no secret back; the answer carries the principal's client id.
+     *
+     * @param req the request as {@link #provisionPolarisCatalog} built it; its endpoints and administrator are not
+     *            sent, the server has its own
+     */
+    static PolarisProvisioningService.Result polarisAccessThroughAmbari(AmbariActionClient ambari,
+            PolarisProvisioningService.Request req, String releaseName) throws Exception {
+        String clientSecret = PolarisProvisioningService.newClientSecret();
+        Map<String, String> properties = new LinkedHashMap<>();
+        properties.put("principalName", req.principalName);
+        properties.put("principalRoleName", req.principalRoleName);
+        properties.put("principalClientSecret", clientSecret);
+        properties.put("catalogName", req.catalogName);
+        properties.put("catalogRoleName", req.catalogRoleName);
+        if (req.createCatalog) {
+            properties.put("createCatalog", "true");
+            properties.put("baseLocation", req.baseLocation);
+            properties.put("allowedLocations",
+                    req.allowedLocations == null ? null : String.join(",", req.allowedLocations));
+            properties.put("s3Endpoint", req.s3Endpoint);
+            properties.put("s3Region", req.s3Region);
+            properties.put("s3PathStyleAccess", String.valueOf(req.s3PathStyleAccess));
+            properties.put("stsUnavailable", String.valueOf(req.stsUnavailable));
+            properties.put("s3AccessKeyId", req.s3AccessKeyId);
+            properties.put("s3SecretAccessKey", req.s3SecretAccessKey);
+        }
+        JsonObject out = runPolarisCatalogAccess(ambari, properties,
+                "KDPS: Polaris catalog access for release " + releaseName,
+                "give release " + releaseName + " its Polaris catalog access");
+
+        PolarisProvisioningService.Result res = new PolarisProvisioningService.Result();
+        res.principalName = req.principalName;
+        res.catalogName = req.catalogName;
+        res.clientId = jsonString(out, "clientId");
+        if (res.clientId == null || res.clientId.isBlank()) {
+            throw new IllegalStateException("Ambari gave release " + releaseName + " its Polaris catalog access but "
+                    + "did not report the principal's client id.");
+        }
+        res.clientSecret = clientSecret;
+        res.principalCreated = jsonBoolean(out, "principalCreated");
+        res.catalogCreated = jsonBoolean(out, "catalogCreated");
+        res.grantsApplied = jsonBoolean(out, "grantsApplied");
+        res.warning = jsonString(out, "warning");
+        return res;
+    }
+
+    /**
+     * {@link PolarisProvisioningService#revoke} made by the Ambari server, see {@link #polarisAccessThroughAmbari}.
+     * As there, {@code principalCreated} and {@code catalogCreated} of the result say what was removed.
+     */
+    static PolarisProvisioningService.Result polarisRevokeThroughAmbari(AmbariActionClient ambari,
+            PolarisProvisioningService.Request req, boolean dropCatalog, String releaseName) throws Exception {
+        Map<String, String> properties = new LinkedHashMap<>();
+        properties.put("revoke", "true");
+        properties.put("principalName", req.principalName);
+        properties.put("principalRoleName", req.principalRoleName);
+        properties.put("catalogName", req.catalogName);
+        properties.put("catalogRoleName", req.catalogRoleName);
+        if (dropCatalog) {
+            properties.put("dropCatalog", "true");
+        }
+        JsonObject out = runPolarisCatalogAccess(ambari, properties,
+                "KDPS: remove the Polaris catalog access of release " + releaseName,
+                "remove the Polaris catalog access of release " + releaseName);
+
+        PolarisProvisioningService.Result res = new PolarisProvisioningService.Result();
+        res.principalName = req.principalName;
+        res.catalogName = req.catalogName;
+        res.principalCreated = jsonBoolean(out, "principalRemoved");
+        res.catalogCreated = jsonBoolean(out, "catalogDropped");
+        res.warning = jsonString(out, "warning");
+        return res;
+    }
+
+    /** Submits a {@code polaris_catalog_access} request, waits for it and returns what its task reported. */
+    private static JsonObject runPolarisCatalogAccess(AmbariActionClient ambari, Map<String, String> properties,
+                                                      String context, String purpose) throws Exception {
+        int requestId = ambari.submitPolarisCatalogAccess(properties, 180, context);
+        if (!ambari.waitUntilComplete(requestId, 5, java.util.concurrent.TimeUnit.MINUTES)) {
+            String detail = ambari.failureDetail(requestId);
+            throw new IllegalStateException("Ambari could not " + purpose + " (Ambari request " + requestId
+                    + " ended " + ambari.getRequestStatus(requestId) + ")"
+                    + (detail == null || detail.isBlank() ? ". See that request's task output in Ambari." : ": " + detail));
+        }
+        return ambari.taskStructuredOut(requestId).orElseGet(JsonObject::new);
+    }
+
+    private static String jsonString(JsonObject object, String member) {
+        return object.has(member) && object.get(member).isJsonPrimitive() ? object.get(member).getAsString() : null;
+    }
+
+    private static boolean jsonBoolean(JsonObject object, String member) {
+        return object.has(member) && object.get(member).isJsonPrimitive() && object.get(member).getAsBoolean();
     }
 
     /**
@@ -18785,41 +18899,40 @@ public class CommandService {
             if (rc != null && (req.adminClientSecret == null || req.adminClientSecret.isBlank())) {
                 req.adminClientSecret = new ContextService(ctx).readSecret(rc.getId(), "adminPassword");
             }
-            // Same rule as provisioning: on a managed cluster the administrator lives in polaris-env.
-            if ((req.adminClientSecret == null || req.adminClientSecret.isBlank())
-                    && ctxParams.get("_cluster") != null && ctxParams.get("_baseUri") != null) {
-                try {
-                    String cluster = (String) ctxParams.get("_cluster");
-                    AmbariActionClient ambari = new AmbariActionClient(ctx,
-                            java.net.URI.create((String) ctxParams.get("_baseUri")).resolve("/api/v1").toString(), cluster,
-                            AmbariActionClient.toAuthHeaders(ctxParams.get("_callerHeaders")));
-                    req.adminClientSecret = ambari.getDesiredConfigProperty(cluster, "polaris-env", "polaris_admin_password");
-                    if (req.adminClientId == null || req.adminClientId.isBlank()) {
-                        req.adminClientId = ambari.getDesiredConfigProperty(cluster, "polaris-env", "polaris_admin_username");
-                    }
-                } catch (Exception ex) {
-                    LOG.warn("Polaris revoke for {}/{}: could not read the administrator from polaris-env: {}",
-                            namespace, releaseName, ex.toString());
+            if (isAmbariSecretReference(req.adminClientSecret)) {
+                req.adminClientSecret = null;
+            }
+            // Same rule as provisioning: on a managed cluster the administrator lives in polaris-env, and the Ambari
+            // server, which holds its password, removes the principal.
+            boolean managedCtx = rc == null || rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
+            boolean throughAmbari = (req.adminClientSecret == null || req.adminClientSecret.isBlank())
+                    && managedCtx && ctxParams.get("_cluster") != null && ctxParams.get("_baseUri") != null;
+            PolarisProvisioningService.Result res;
+            if (throughAmbari) {
+                String cluster = (String) ctxParams.get("_cluster");
+                AmbariActionClient ambari = new AmbariActionClient(ctx,
+                        java.net.URI.create((String) ctxParams.get("_baseUri")).resolve("/api/v1").toString(), cluster,
+                        AmbariActionClient.toAuthHeaders(ctxParams.get("_callerHeaders")));
+                res = polarisRevokeThroughAmbari(ambari, req, "catalog".equals(cleanupMode), releaseName);
+            } else {
+                if (req.restUri == null || req.restUri.isBlank()
+                        || req.adminClientId == null || req.adminClientId.isBlank()
+                        || req.adminClientSecret == null || req.adminClientSecret.isBlank()) {
+                    LOG.warn("Polaris revoke for {}/{}: no administrator credentials are available on context '{}' — "
+                            + "the principal '{}' is left in place.", namespace, releaseName, contextId, principal);
+                    deleteSecretQuietly(namespace, secretName);
+                    return "Removed the Polaris credential Secret, but the principal '" + principal + "' is still in "
+                            + "Polaris: no administrator credentials were available to remove it.";
                 }
-            }
-            if (req.restUri == null || req.restUri.isBlank()
-                    || req.adminClientId == null || req.adminClientId.isBlank()
-                    || req.adminClientSecret == null || req.adminClientSecret.isBlank()) {
-                LOG.warn("Polaris revoke for {}/{}: no administrator credentials are available on context '{}' — "
-                        + "the principal '{}' is left in place.", namespace, releaseName, contextId, principal);
-                deleteSecretQuietly(namespace, secretName);
-                return "Removed the Polaris credential Secret, but the principal '" + principal + "' is still in "
-                        + "Polaris: no administrator credentials were available to remove it.";
-            }
-            if (req.managementUri == null || req.managementUri.isBlank()) {
-                req.managementUri = req.restUri.replace("/api/catalog", "/api/management/v1");
-            }
+                if (req.managementUri == null || req.managementUri.isBlank()) {
+                    req.managementUri = req.restUri.replace("/api/catalog", "/api/management/v1");
+                }
 
-            java.net.http.HttpClient httpClient = java.net.http.HttpClient.newBuilder()
-                    .connectTimeout(java.time.Duration.ofSeconds(15))
-                    .build();
-            PolarisProvisioningService.Result res = new PolarisProvisioningService(httpClient)
-                    .revoke(req, "catalog".equals(cleanupMode));
+                java.net.http.HttpClient httpClient = java.net.http.HttpClient.newBuilder()
+                        .connectTimeout(java.time.Duration.ofSeconds(15))
+                        .build();
+                res = new PolarisProvisioningService(httpClient).revoke(req, "catalog".equals(cleanupMode));
+            }
             deleteSecretQuietly(namespace, secretName);
 
             StringBuilder sb = new StringBuilder();

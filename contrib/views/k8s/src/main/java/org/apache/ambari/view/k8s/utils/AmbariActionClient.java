@@ -1559,6 +1559,57 @@ public class AmbariActionClient {
         }
     }
 
+    /**
+     * Gives a release its own principal on a catalog of the cluster's Apache Polaris through the Ambari server
+     * ({@code POST /clusters/{c}/polaris_catalog_access}), or takes it back when {@code properties} says
+     * {@code revoke=true}. The server reads the Polaris administrator from {@code polaris-env}, whose password the REST
+     * API only answers as a secret reference, and finds the Polaris endpoint in the cluster's own configuration. An
+     * Ambari server that does not know the resource answers with an error.
+     *
+     * @param properties what the server action reads: {@code principalName}, {@code catalogName},
+     *                   {@code principalClientSecret}, {@code createCatalog} and the catalog's storage, or
+     *                   {@code revoke} and {@code dropCatalog}; blank values are left out
+     * @return the Ambari request id to wait on with {@link #waitUntilComplete}; once it completes,
+     *         {@link #taskStructuredOut} gives {@code clientId} and what was created
+     */
+    public int submitPolarisCatalogAccess(Map<String, String> properties, Integer timeoutSeconds, String context)
+            throws Exception {
+        Objects.requireNonNull(clusterName, "clusterName must not be null for Polaris catalog access");
+        Objects.requireNonNull(properties, "properties");
+        JsonObject root = new JsonObject();
+        JsonObject requestInfo = new JsonObject();
+        requestInfo.addProperty("context",
+                (context == null || context.isBlank()) ? "Ensure Polaris catalog access" : context);
+        root.add("RequestInfo", requestInfo);
+
+        JsonObject access = new JsonObject();
+        for (Map.Entry<String, String> property : properties.entrySet()) {
+            if (property.getValue() != null && !property.getValue().isBlank()) {
+                access.addProperty(property.getKey(), property.getValue());
+            }
+        }
+        if (timeoutSeconds != null) {
+            access.addProperty("timeoutSeconds", timeoutSeconds);
+        }
+        root.add("PolarisCatalogAccess", access);
+
+        LOG.info("Submitting Polaris catalog access for principal='{}', catalog='{}', revoke={}",
+                properties.get("principalName"), properties.get("catalogName"), properties.get("revoke"));
+        String url = ambariApiBase + "/clusters/" + encode(clusterName) + "/polaris_catalog_access";
+        try (InputStream is = stream.readFrom(
+                url, "POST", root.toString(), withStdHeaders(Map.of("Content-Type", "application/json")))) {
+            String json = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            JsonObject o = JsonParser.parseString(json).getAsJsonObject();
+            JsonObject ro = o.getAsJsonObject("Requests");
+            if (ro == null || !ro.has("id")) {
+                throw new IllegalStateException("Unexpected response for the Polaris catalog access submission: " + json);
+            }
+            int id = ro.get("id").getAsInt();
+            LOG.info("Polaris catalog access request accepted by Ambari, request id={}", id);
+            return id;
+        }
+    }
+
     /** POSTs a {@code ranger_policy} request and returns the id of the Ambari request it started. */
     private int postRangerPolicy(JsonObject root, String what) throws Exception {
         String url = ambariApiBase + "/clusters/" + encode(clusterName) + "/ranger_policy";

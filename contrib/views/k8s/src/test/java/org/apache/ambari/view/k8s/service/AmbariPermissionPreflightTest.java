@@ -274,6 +274,20 @@ class AmbariPermissionPreflightTest {
   }
 
   @Test
+  void anIcebergCatalogOnTheManagedClusterNeedsAClusterAdministratorWithOrWithoutAnS3Key() {
+    // The Ambari server gives the release its catalog access as the cluster's Polaris administrator, which it does
+    // for cluster administrators only; an S3 key in the form only spares the bucket command.
+    assertTrue(CommandService.polarisProvisionThroughAmbari(icebergForm(Map.of("enabled", true)), true));
+    assertTrue(CommandService.polarisProvisionThroughAmbari(
+        icebergForm(Map.of("enabled", true, "s3AccessKey", "AKIA1")), true));
+    assertFalse(CommandService.polarisProvisionThroughAmbari(icebergForm(Map.of("enabled", true)), false));
+    assertFalse(CommandService.polarisProvisionThroughAmbari(
+        icebergForm(Map.of("enabled", true, "provision", false)), true));
+    assertFalse(CommandService.polarisProvisionThroughAmbari(icebergForm(Map.of()), true));
+    assertEquals("CLUSTER.TOGGLE_KERBEROS", AmbariPermissionPreflight.POLARIS_ADMINISTRATOR.authorizationId());
+  }
+
+  @Test
   void anIcebergCatalogOnAnotherContextNeedsNoAmbariPermission() {
     assertEquals(List.of(), AmbariPermissionPreflight.requiredFor(List.of("POLARIS_PROVISION_CATALOG"), false));
   }

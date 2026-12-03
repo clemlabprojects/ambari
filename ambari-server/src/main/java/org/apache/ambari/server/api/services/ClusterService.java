@@ -925,6 +925,17 @@ public class ClusterService extends BaseService {
                                            @PathParam("clusterName") String clusterName) {
     return new RangerPolicyService(clusterName);
   }
+
+  /**
+   * Polaris catalog access which external ambari views (e.g. the KDPS k8s view) can use to give an
+   * engine release its own principal on a catalog of the cluster's Apache Polaris without handling
+   * the Polaris administrator password: the server-side action reads it from polaris-env.
+   */
+  @Path("{clusterName}/polaris_catalog_access")
+  public PolarisCatalogAccessService configurePolarisCatalogAccessService(@Context javax.ws.rs.core.Request request,
+                                           @PathParam("clusterName") String clusterName) {
+    return new PolarisCatalogAccessService(clusterName);
+  }
   // ----- helper methods ----------------------------------------------------
 
   /**

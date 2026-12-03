@@ -184,6 +184,8 @@ public abstract class AbstractControllerResourceProvider extends AbstractAuthori
         return new RangerPluginResourceProvider(managementController);
       case RANGER_POLICY:
         return new RangerPolicyResourceProvider(managementController);
+      case POLARIS_CATALOG_ACCESS:
+        return new PolarisCatalogAccessResourceProvider(managementController);
       case Cluster:
         return new ClusterResourceProvider(managementController);
       case Service:

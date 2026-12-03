@@ -216,15 +216,19 @@ class CommandServiceAmbariPermissionGateTest {
   }
 
   @Test
-  void anIcebergCatalogWithAnS3KeyNeedsNoAmbariPermission() {
+  void anIcebergCatalogWithAnS3KeyStillNeedsAClusterAdministrator() throws Exception {
+    // The key spares the bucket command, but the Ambari server still acts as the cluster's Polaris administrator to
+    // give the release its principal, which it does for cluster administrators only.
     HelmDeployRequest request = trinoWithIcebergCatalog(Map.of("enabled", true, "s3AccessKey", "AKIA1",
         "s3SecretKey", "secret"));
-    request.setIngressTlsCertManager(Map.of("issuerName", ""));
 
-    IllegalArgumentException stopped = assertThrows(IllegalArgumentException.class, () -> deploy(request));
+    IllegalStateException refused = assertThrows(IllegalStateException.class, () -> deploy(request));
 
-    // Reading the cluster is all this deploy needs from Ambari, which a Cluster User may do.
-    assertTrue(stopped.getMessage().startsWith("INGRESS_TLS_CERTMANAGER"), stopped.getMessage());
+    assertTrue(refused.getMessage().contains("CLUSTER.TOGGLE_KERBEROS"), refused.getMessage());
+    assertTrue(refused.getMessage().contains("Polaris administrator"), refused.getMessage());
+    assertFalse(refused.getMessage().contains("Ozone bucket"), refused.getMessage());
+    verify(store, never()).store(any());
+    assertEquals(List.of(), kubernetesWrites(), "nothing may be written to Kubernetes before the refusal");
   }
 
   @Test

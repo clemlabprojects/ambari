@@ -149,6 +149,16 @@ public class PolarisProvisioningService {
         return v.replaceAll("-+", "-").replaceAll("^-|-$", "");
     }
 
+    /**
+     * A client secret in the only form Polaris accepts when a caller sets one: 32 lower-case hexadecimal characters,
+     * here 128 random bits.
+     */
+    public static String newClientSecret() {
+        byte[] random = new byte[16];
+        new java.security.SecureRandom().nextBytes(random);
+        return hex(random);
+    }
+
     // ---------------------------------------------------------------- flow
 
     public Result ensure(Request req) throws Exception {
@@ -373,7 +383,7 @@ public class PolarisProvisioningService {
      * S3 endpoint. Re-running is safe: a bucket that already belongs to us answers with a conflict,
      * which is treated as success, so repeated installs of a release never produce a second bucket.
      */
-    private boolean ensureBucket(Request req) throws Exception {
+    public boolean ensureBucket(Request req) throws Exception {
         String bucket = bucketOf(req.baseLocation);
         if (bucket == null || req.s3Endpoint == null || req.s3Endpoint.isBlank()) return false;
         if (req.s3AccessKeyId == null || req.s3AccessKeyId.isBlank()) return false;

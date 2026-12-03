@@ -55,7 +55,8 @@ import org.springframework.security.core.Authentication;
  * in. These tests make sure no new provider takes either shortcut unnoticed, and that the
  * providers which act with credentials Ambari holds keep the check. What each of those
  * providers lets in is tested by its own test ({@link RangerPluginResourceProviderTest},
- * {@link RangerPolicyResourceProviderTest}, {@link AdhocKeytabResourceProviderTest}).
+ * {@link RangerPolicyResourceProviderTest}, {@link PolarisCatalogAccessResourceProviderTest},
+ * {@link AdhocKeytabResourceProviderTest}).
  */
 public class ResourceProviderCreateAuthorizationTest {
 
@@ -127,6 +128,7 @@ public class ResourceProviderCreateAuthorizationTest {
   private static final List<Class<? extends AbstractAuthorizedResourceProvider>> CREDENTIAL_PROVIDERS = Arrays.asList(
       RangerPluginResourceProvider.class,
       RangerPolicyResourceProvider.class,
+      PolarisCatalogAccessResourceProvider.class,
       AdhocKeytabResourceProvider.class);
 
   @Test

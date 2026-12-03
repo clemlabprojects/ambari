@@ -167,7 +167,8 @@ public interface Resource {
     Auth,
     ADHOC_KEYTAB,
     RANGER_PLUGIN_REPOSITORY,
-    RANGER_POLICY;
+    RANGER_POLICY,
+    POLARIS_CATALOG_ACCESS;
 
 
 
@@ -211,6 +212,7 @@ public interface Resource {
     public static final Type ADHOC_KEYTAB = InternalType.ADHOC_KEYTAB.getType();
     public static final Type RANGER_PLUGIN_REPOSITORY = InternalType.RANGER_PLUGIN_REPOSITORY.getType();
     public static final Type RANGER_POLICY = InternalType.RANGER_POLICY.getType();
+    public static final Type POLARIS_CATALOG_ACCESS = InternalType.POLARIS_CATALOG_ACCESS.getType();
     public static final Type Component = InternalType.Component.getType();
     public static final Type HostComponent = InternalType.HostComponent.getType();
     public static final Type Configuration = InternalType.Configuration.getType();

@@ -110,6 +110,9 @@ public class ResourceInstanceFactoryImpl implements ResourceInstanceFactory {
       case RANGER_POLICY:
         resourceDefinition = new RangerPolicyResourceDefinition();
         break;
+      case POLARIS_CATALOG_ACCESS:
+        resourceDefinition = new PolarisCatalogAccessResourceDefinition();
+        break;
       case Cluster:
         resourceDefinition = new ClusterResourceDefinition();
         break;
