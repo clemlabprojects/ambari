@@ -9745,11 +9745,14 @@ public class CommandService {
             List<Map<String, Object>> oidcEntries =
                     (oidcServiceDef != null && oidcServiceDef.oidc != null) ? oidcServiceDef.oidc : Collections.emptyList();
 
-            boolean ldapChosen = operatorChoseLdap(request.getFormValues(), request.getValues());
+            // The security profile decides how users sign in. Its mode was written to the overrides above
+            // (applySecurityOverrides); a profile for LDAP or Active Directory must not then be wired to the
+            // single sign-on the platform context happens to provide.
+            boolean ldapChosen = securityProfileSetsLdap(overridesOf(params));
             if (ldapChosen && !oidcEntries.isEmpty()) {
-                appendCommandLog(id, "LDAP / Active Directory sign-in was chosen for release '" + request.getReleaseName()
-                        + "': no single sign-on client is registered for it, even though the platform context"
-                        + " provides one.");
+                appendCommandLog(id, "The security profile of release '" + request.getReleaseName() + "' sets LDAP /"
+                        + " Active Directory sign-in: no single sign-on client is registered for it, even though"
+                        + " the platform context provides one.");
             }
             if (!oidcEntries.isEmpty() && !ldapChosen
                     && hasConfiguredOidcProvider(securityCfg, params, ambariActionClient, cluster, request.getServiceKey())) {
@@ -20766,23 +20769,29 @@ public class CommandService {
     }
 
     /**
-     * Whether the operator chose LDAP / Active Directory sign-in for the release in the wizard
-     * ({@code global.security.auth.mode=ldap}). A deploy on a context that provides single sign-on wires the release
-     * to it and sets the mode to {@code oidc}; done regardless, that replaced the operator's choice, and the release
-     * came up on SSO with the LDAP settings unused.
+     * Whether the security profile of a deploy sets LDAP or Active Directory sign-in: the profile's mode, as
+     * {@link #applySecurityOverrides} wrote it to the release's overrides ({@code global.security.auth.mode=ldap}, for
+     * an LDAP and for an Active Directory profile alike). A deploy on a context that provides single sign-on wires
+     * the release to it and sets the mode to {@code oidc}; done regardless, that replaced the profile's choice.
      *
-     * @param formValues the wizard's form values, or {@code null}
-     * @param values     the chart values the wizard sent, or {@code null}
+     * <p>The profile alone decides: a value typed in the wizard does not, since the wizard locks that field to the
+     * profile.
+     *
+     * @param overrides the overrides planned so far (Helm path to value), or {@code null}
      */
-    static boolean operatorChoseLdap(Map<String, Object> formValues, Map<String, Object> values) {
-        for (Map<String, Object> source : Arrays.asList(formValues, values)) {
-            if (source == null) continue;
-            String mode = stringValue(ConfigResolutionService.getByDottedPath(source, "global.security.auth.mode"));
-            if (!mode.isBlank()) {
-                return "ldap".equalsIgnoreCase(mode.trim());
-            }
+    /** The overrides a deploy has planned so far (Helm path to value); empty when it has none. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> overridesOf(Map<String, Object> params) {
+        return params != null && params.get("_ov") instanceof Map<?, ?> ov
+                ? (Map<String, String>) ov : Collections.emptyMap();
+    }
+
+    static boolean securityProfileSetsLdap(Map<String, String> overrides) {
+        if (overrides == null) {
+            return false;
         }
-        return false;
+        String mode = overrides.get("global.security.auth.mode");
+        return mode != null && "ldap".equalsIgnoreCase(mode.trim());
     }
 
     /**

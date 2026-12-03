@@ -26,33 +26,26 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 /**
- * On a platform context that provides single sign-on, a deploy registers a Keycloak client for the release and sets
- * its sign-in mode to oidc. An operator who picked "LDAP / Active Directory" in the wizard, and filled the directory
- * in, got an OpenMetadata on SSO all the same: the choice has to stop that wiring.
+ * The security profile decides how users sign in to a release. On a platform context that provides single sign-on, a
+ * deploy registers a Keycloak client for the release and sets its mode to oidc: a profile for LDAP or Active
+ * Directory must stop that wiring, or the release comes up on SSO with the directory unused.
  */
 class CommandServiceLdapModeTest {
 
-    private static Map<String, Object> mode(String mode) {
-        return Map.of("global", Map.of("security", Map.of("auth", Map.of("mode", mode))));
+    private static final String MODE = "global.security.auth.mode";
+
+    @Test
+    void anLdapOrActiveDirectoryProfileWritesLdapToTheOverrides() {
+        assertTrue(CommandService.securityProfileSetsLdap(Map.of(MODE, "ldap")));
+        assertTrue(CommandService.securityProfileSetsLdap(Map.of(MODE, " LDAP ", "ingress.enabled", "true")));
     }
 
     @Test
-    void ldapChosenInTheWizardIsRecognised() {
-        assertTrue(CommandService.operatorChoseLdap(mode("ldap"), null));
-        assertTrue(CommandService.operatorChoseLdap(mode(" LDAP "), mode("oidc")));
-    }
-
-    @Test
-    void theChartValuesAreReadWhenTheFormCarriesNoMode() {
-        assertTrue(CommandService.operatorChoseLdap(Map.of("ingress", Map.of("enabled", true)), mode("ldap")));
-        assertTrue(CommandService.operatorChoseLdap(null, mode("ldap")));
-    }
-
-    @Test
-    void basicAndOidcStillFollowTheContext() {
-        assertFalse(CommandService.operatorChoseLdap(mode("basic"), null));
-        assertFalse(CommandService.operatorChoseLdap(mode("oidc"), mode("ldap")));
-        assertFalse(CommandService.operatorChoseLdap(null, null));
-        assertFalse(CommandService.operatorChoseLdap(Map.of(), Map.of()));
+    void anSsoProfileOrNoProfileLeavesTheReleaseToTheContext() {
+        assertFalse(CommandService.securityProfileSetsLdap(Map.of(MODE, "oidc")));
+        assertFalse(CommandService.securityProfileSetsLdap(Map.of(MODE, "basic")));
+        assertFalse(CommandService.securityProfileSetsLdap(Map.of("ingress.enabled", "true")));
+        assertFalse(CommandService.securityProfileSetsLdap(Map.of()));
+        assertFalse(CommandService.securityProfileSetsLdap(null));
     }
 }
