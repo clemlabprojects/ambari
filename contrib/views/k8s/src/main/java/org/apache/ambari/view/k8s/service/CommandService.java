@@ -9297,7 +9297,8 @@ public class CommandService {
                     } else {
                         LOG.info("No source for '{}' (external context without downloadable config) — using an "
                                 + "empty {}.xml placeholder so the chart mount resolves; the operator can override it.", f, f);
-                        xml = HadoopSiteXml.render(java.util.Collections.<String, String>emptyMap());
+                        xml = HadoopSiteXml.render(placeholderSiteProperties(f,
+                                !stringValue(params.get(KERBEROS_REALM_PARAM)).isBlank()));
                     }
                     if (xml != null) {
                         data.put(f + ".xml", xml);
@@ -9320,7 +9321,11 @@ public class CommandService {
                     boolean exists = asSecret
                             ? kubernetesService.getSecret(request.getNamespace(), name) != null
                             : kubernetesService.configMapExists(request.getNamespace(), name);
-                    if (exists) {
+                    // An object holding only what an earlier deploy put there as a placeholder is not the
+                    // operator's: it is written again, so that it gets what the placeholder now carries.
+                    boolean ownPlaceholder = exists && !asSecret && isSitePlaceholder(
+                            kubernetesService.configMapData(request.getNamespace(), name));
+                    if (exists && !ownPlaceholder) {
                         LOG.info("hadoop-conf {} '{}' already exists and no cluster config is available — "
                                 + "leaving the operator-provided content untouched.", kind, name);
                         continue;
@@ -16298,6 +16303,42 @@ public class CommandService {
             return ssl ? "hive+https" : "hive+http";
         }
         return "hive";
+    }
+
+    /**
+     * What a site file holds when no cluster gives its content (a platform context with a KDC but no HDFS or Hive).
+     * For a Kerberized release, core-site says so: the Ranger plugin logs in with its keytab through Hadoop's
+     * UserGroupInformation, which does nothing unless core-site sets Kerberos authentication, and the plugin then asks
+     * Ranger for its policies unauthenticated and is refused.
+     *
+     * @param file       the site file, without extension ({@code core-site}, {@code hdfs-site})
+     * @param kerberized whether the release has Kerberos keytabs
+     */
+    static Map<String, String> placeholderSiteProperties(String file, boolean kerberized) {
+        if (kerberized && "core-site".equals(file)) {
+            return Map.of("hadoop.security.authentication", "kerberos");
+        }
+        return Collections.emptyMap();
+    }
+
+    /**
+     * Whether a hadoop-conf ConfigMap holds only what KDPS writes as a placeholder: site files with no property, or
+     * with the single one {@link #placeholderSiteProperties} sets. Anything else is the operator's.
+     */
+    static boolean isSitePlaceholder(Map<String, String> data) {
+        if (data == null || data.isEmpty()) {
+            return false;
+        }
+        Pattern property = Pattern.compile("<name>\\s*([^<]*?)\\s*</name>");
+        for (String xml : data.values()) {
+            Matcher m = property.matcher(xml == null ? "" : xml);
+            while (m.find()) {
+                if (!"hadoop.security.authentication".equals(m.group(1))) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**
