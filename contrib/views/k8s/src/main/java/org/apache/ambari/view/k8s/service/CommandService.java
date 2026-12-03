@@ -20151,7 +20151,15 @@ public class CommandService {
             new String[]{"table", "namespace,table",
                     "table-create,table-drop,table-list,table-data-read,table-data-write,"
                     + "table-metadata-full,table-properties-read,table-properties-write,"
-                    + "view-create,view-drop,view-list,view-metadata-full"});
+                    // What a commit to a table is made of. Polaris' own roles imply these from
+                    // TABLE_WRITE_PROPERTIES; Ranger checks each by its name, so without them a table can be
+                    // created but not written to (an INSERT adds a snapshot).
+                    + "table-properties-set,table-properties-remove,table-schema-add,table-schema-set-current,"
+                    + "table-partition-spec-add,table-partition-specs-remove,table-sort-order-add,"
+                    + "table-sort-order-set-default,table-snapshot-add,table-snapshot-ref-set,"
+                    + "table-snapshot-ref-remove,table-snapshots-remove,table-location-set,table-statistics-set,"
+                    + "table-statistics-remove,table-structure-manage,table-uuid-assign,table-format-version-upgrade,"
+                    + "view-create,view-drop,view-list,view-metadata-full,view-properties-read,view-properties-write"});
 
     /**
      * Body of {@link CommandType#RANGER_POLICY_GRANT_POLARIS_CATALOG}: gives a release's Polaris

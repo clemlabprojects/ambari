@@ -88,6 +88,23 @@ class CommandServicePolarisRangerGrantTest {
     }
 
     @Test
+    void theTableLevelCarriesWhatACommitIsMadeOf() throws Exception {
+        // Ranger checks the operation's own access type: an INSERT adds a snapshot and moves the branch to it, an
+        // ALTER TABLE adds a schema, a CREATE TABLE AS assigns the table's UUID. A policy with only the coarse types
+        // lets the release create a table it then cannot write to.
+        List<String> table = List.of(levels().get(2)[2].split(","));
+        for (String access : List.of("table-snapshot-add", "table-snapshot-ref-set", "table-snapshots-remove",
+                "table-schema-add", "table-schema-set-current", "table-properties-set", "table-properties-remove",
+                "table-partition-spec-add", "table-sort-order-add", "table-location-set", "table-statistics-set",
+                "table-uuid-assign", "table-format-version-upgrade", "view-properties-write")) {
+            assertTrue(table.contains(access), access);
+        }
+        // Handing access on, and attaching policies, stay with the Polaris administrator.
+        assertFalse(table.stream().anyMatch(a -> a.contains("grants") || a.contains("policy")), table.toString());
+        assertEquals(table.size(), table.stream().distinct().count());
+    }
+
+    @Test
     void namesPoliciesAfterTheReleaseSoAReinstallFindsThem() throws Exception {
         List<String> names = new ArrayList<>();
         for (String[] l : levels()) names.add("kdps-" + "lake" + "-polaris-" + l[0]);
