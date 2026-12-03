@@ -16301,6 +16301,25 @@ public class CommandService {
     }
 
     /**
+     * What to tell the operator when the Atlas restart KDPS asked Ambari for ended without Atlas running, or
+     * {@code null} while the request may still complete. A restart stops Atlas first, so a failed one leaves the
+     * cluster without Atlas until someone starts it.
+     *
+     * @param status the Ambari request's status
+     * @param detail what the failed task said, possibly blank
+     */
+    static String atlasRestartFailure(int requestId, String status, String detail) {
+        String s = status == null ? "" : status.trim().toUpperCase(Locale.ROOT);
+        if (!s.equals("FAILED") && !s.equals("ABORTED") && !s.equals("TIMEDOUT")) {
+            return null;
+        }
+        return "The Atlas restart that activates the OpenMetadata federation user did not succeed (Ambari request "
+                + requestId + " ended " + s + (detail == null || detail.isBlank() ? "" : ": " + detail.trim())
+                + "). Atlas was stopped for it and may not be running: start ATLAS_SERVER in Ambari, fixing what"
+                + " prevents it from starting, then resume this operation.";
+    }
+
+    /**
      * The scheme as OpenMetadata's Hive connector takes it. A platform context discovered from Cloudera Manager, or an
      * operator, gives the scheme of HiveServer2's HTTP endpoint ({@code https}, {@code http}), where an Ambari-managed
      * context gives the connector's own ({@code hive+https}). The bare form is completed here; it says whether TLS is
@@ -17955,6 +17974,7 @@ public class CommandService {
                 fileAuthChanged, envChanged, staleConfigs, probe, atlasRestUrl, needsRestart, restartReason, restartAuthorized);
 
         Integer atlasRestartRequestId = null;
+        String atlasRestartFailure = null;
         boolean restartSkipped = false;
         org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.AtlasAuthProbe postProbe = probe;
         if (needsRestart && restartAuthorized) {
@@ -17978,8 +17998,12 @@ public class CommandService {
                                         ? "now authenticates" : "could not re-probe — assume active once Atlas is fully up");
                     }
                 } else {
-                    LOG.warn("ATLAS_USER_PROVISION_OM: Atlas restart (requestId={}) did not complete in time; the federation "
-                            + "user may not be active yet — OM ingestion could see 401 until Atlas finishes restarting.", reqId);
+                    atlasRestartFailure = atlasRestartFailure(reqId, ambari.getRequestStatus(reqId),
+                            ambari.failureDetail(reqId));
+                    if (atlasRestartFailure == null) {
+                        LOG.warn("ATLAS_USER_PROVISION_OM: Atlas restart (requestId={}) did not complete in time; the federation "
+                                + "user may not be active yet — OM ingestion could see 401 until Atlas finishes restarting.", reqId);
+                    }
                 }
             } catch (Exception ex) {
                 LOG.warn("ATLAS_USER_PROVISION_OM: could not trigger Atlas restart via Ambari ({}). The user IS written to "
@@ -17992,6 +18016,10 @@ public class CommandService {
                     restartReason, creds.username);
         } else {
             LOG.info("ATLAS_USER_PROVISION_OM: no Atlas restart needed ({}).", restartReason);
+        }
+        if (atlasRestartFailure != null) {
+            // Atlas was stopped for the restart and is not running: saying the step succeeded would hide it.
+            throw new IllegalStateException(atlasRestartFailure);
         }
 
         Map<String, Object> result = new LinkedHashMap<>();
