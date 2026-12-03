@@ -274,6 +274,11 @@ class CommandServiceOidcClientSecretTest {
             keycloakReceived.add(Map.entry("POST", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             ex.getResponseHeaders().add("Location", "http://keycloak/admin/realms/odp/clients/" + CLIENT_UUID);
             reply(ex, 201, "");
+        } else if ("POST".equals(method) && path.endsWith("/protocol-mappers/models")) {
+            keycloakReceived.add(Map.entry("POST mapper", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
+            reply(ex, 201, "");
+        } else if ("DELETE".equals(method) && path.contains("/protocol-mappers/models/")) {
+            reply(ex, 204, null);
         } else if ("PUT".equals(method) && path.equals("/admin/realms/odp/clients/" + CLIENT_UUID)) {
             keycloakReceived.add(Map.entry("PUT", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             reply(ex, 204, null);
@@ -386,8 +391,10 @@ class CommandServiceOidcClientSecretTest {
         CommandStatusEntity st = view.dataStore.find(CommandStatusEntity.class, step + "-status");
         assertEquals(CommandState.SUCCEEDED.name(), st.getState(), st.getMessage());
         assertEquals("PUT", keycloakReceived.get(0).getKey());
-        assertEquals(List.of("trino-analytics"), audiencesSent(keycloakReceived.get(0).getValue()),
-                "re-registered with the audience mappers it has");
+        assertFalse(keycloakReceived.get(0).getValue().containsKey("protocolMappers"),
+                "the update lists no mapper, so Keycloak keeps the ones the client has");
+        assertTrue(keycloakRequests.stream().noneMatch(r -> r.startsWith("DELETE ")),
+                "the audience mapper it has is left in place: " + keycloakRequests);
         assertFalse(st.getResultJson().contains(SECRET), st.getResultJson());
     }
 

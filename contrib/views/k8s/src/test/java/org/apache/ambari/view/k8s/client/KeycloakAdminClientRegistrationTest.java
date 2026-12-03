@@ -219,6 +219,9 @@ class KeycloakAdminClientRegistrationTest {
             if ("GET".equals(method) && rest.equals(uuid + "/client-secret")) {
                 return json(200, "{\"type\":\"secret\",\"value\":\"" + CLIENT_SECRET + "\"}");
             }
+            if ("POST".equals(method) && rest.equals(uuid + "/protocol-mappers/models")) {
+                return new MockResponse().setResponseCode(201);
+            }
             if ("GET".equals(method) && rest.equals(uuid + "/protocol-mappers/models")) {
                 return json(200, JSON.writeValueAsString(clients.get(uuid).getOrDefault("protocolMappers", List.of())));
             }

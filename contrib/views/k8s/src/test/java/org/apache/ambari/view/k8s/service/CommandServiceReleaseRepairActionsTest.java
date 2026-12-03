@@ -218,16 +218,11 @@ class CommandServiceReleaseRepairActionsTest {
         service.runNextStep(id);
         awaitState(id, CommandState.SUCCEEDED);
 
-        // The audience mapper the client had is sent back with the update, which Keycloak applies as the whole set.
+        // The update lists no mapper, so Keycloak keeps the audience mapper the client has, and nothing deletes it.
         JsonObject client = keycloak.lastClient;
         assertNotNull(client, "the client was written to the context's Keycloak");
-        List<String> audiences = new ArrayList<>();
-        for (var mapper : client.getAsJsonArray("protocolMappers")) {
-            JsonObject m = mapper.getAsJsonObject();
-            if (!"oidc-audience-mapper".equals(m.get("protocolMapper").getAsString())) continue;
-            audiences.add(m.getAsJsonObject("config").get("included.custom.audience").getAsString());
-        }
-        assertEquals(List.of("trino-analytics"), audiences);
+        assertFalse(client.has("protocolMappers"), client.toString());
+        assertTrue(keycloak.mapperWrites.isEmpty(), "its mappers are left as they are: " + keycloak.mapperWrites);
 
         // The secret reached the release's Secret; no step result, nor the view's settings, keep it.
         assertEquals("kept-secret", new String(secrets.get(NS, "openmetadata-oidc-client", "client_secret"),
@@ -1102,6 +1097,9 @@ class CommandServiceReleaseRepairActionsTest {
             server.start();
         }
 
+        /** The mappers added to or deleted from the client, as {@code <METHOD> <path>}. */
+        final List<String> mapperWrites = new java.util.concurrent.CopyOnWriteArrayList<>();
+
         String url() {
             return "http://" + server.getAddress().getHostString() + ":" + server.getAddress().getPort();
         }
@@ -1119,6 +1117,9 @@ class CommandServiceReleaseRepairActionsTest {
                 lastClient = JsonParser.parseString(body).getAsJsonObject();
                 clients.put("uuid-1", lastClient);
                 respond(exchange, 204, null);
+            } else if (path.contains("/clients/uuid-1/protocol-mappers/models") && !"GET".equals(method)) {
+                mapperWrites.add(method + " " + path);
+                respond(exchange, "POST".equals(method) ? 201 : 204, null);
             } else if (path.endsWith("/clients/uuid-1/client-secret")) {
                 respond(exchange, 200, "{\"value\":\"kept-secret\"}");
             } else if (path.endsWith("/clients/uuid-1/protocol-mappers/models") && "GET".equals(method)) {

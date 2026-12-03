@@ -76,42 +76,69 @@ class KeycloakAdminClientAudienceTest {
         keycloak().registerClient("superset-analytics", "https://bi.example.org/oauth-authorized/generic",
                 false, true, false, true, List.of("trino-analytics", " ", "trino-analytics", "other-analytics"));
 
-        List<Map<String, Object>> mappers = mappers(sent("PUT"));
+        List<Map<String, Object>> mappers = posted();
         assertEquals(List.of("groups", "audience trino-analytics", "audience other-analytics"), names(mappers));
         Map<String, Object> audience = mappers.get(1);
         assertEquals("oidc-audience-mapper", audience.get("protocolMapper"));
         assertEquals(Map.of("included.custom.audience", "trino-analytics", "access.token.claim", "true",
                 "id.token.claim", "false", "introspection.token.claim", "true"), audience.get("config"));
-        assertFalse(requests.stream().anyMatch(r -> r.contains("/protocol-mappers/")),
-                "a deploy knows the audiences: nothing to read back");
+    }
+
+    @Test
+    void anUpdateOfTheClientListsNoMapper() throws Exception {
+        // A list would make Keycloak delete every mapper it does not name, among them the ones Keycloak gives a
+        // service account; it adds those again at the next token, twice when two pods ask at once, and a client
+        // with two mappers of one name answers HTTP 500 to every later update.
+        exists = true;
+        currentMappers = "[" + GROUPS + "," + mapper("s1", "Client ID", "oidc-usersessionmodel-note-mapper") + "]";
+
+        keycloak().registerClient("superset-analytics", null, false, true, false, true, List.of("trino-analytics"));
+
+        assertFalse(sent("PUT").containsKey("protocolMappers"));
+        assertEquals(List.of("audience trino-analytics"), names(posted()));
+        assertTrue(deleted().isEmpty(), "Keycloak's own mapper is left alone: " + requests);
+    }
+
+    @Test
+    void aClientWithTwoMappersOfOneNameIsRepairedBeforeItIsUpdated() throws Exception {
+        exists = true;
+        currentMappers = "[" + GROUPS + "," + mapper("s1", "Client ID", "oidc-usersessionmodel-note-mapper") + ","
+                + mapper("s2", "Client ID", "oidc-usersessionmodel-note-mapper") + ","
+                + mapper("s3", "Client Host", "oidc-usersessionmodel-note-mapper") + "]";
+
+        keycloak().registerClient("superset-analytics", null, false, true, false, true);
+
+        assertEquals(List.of("s2"), deleted());
+        int repair = requests.indexOf(requests.stream().filter(r -> r.startsWith("DELETE ")).findFirst().orElseThrow());
+        int update = requests.indexOf(requests.stream().filter(r -> r.startsWith("PUT ")).findFirst().orElseThrow());
+        assertTrue(repair < update, "Keycloak refuses the update while the two mappers are there: " + requests);
     }
 
     @Test
     void anEmptyListRemovesTheAudiences() throws Exception {
         exists = true;
-        currentMappers = "[{\"id\":\"m1\",\"name\":\"audience old\",\"protocol\":\"openid-connect\","
+        currentMappers = "[" + GROUPS + ",{\"id\":\"m1\",\"name\":\"audience old\",\"protocol\":\"openid-connect\","
                 + "\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"old\"}}]";
 
         keycloak().registerClient("superset-analytics", null, false, true, false, true, List.of());
 
-        assertEquals(List.of("groups"), names(mappers(sent("PUT"))));
+        assertEquals(List.of("m1"), deleted());
+        assertTrue(posted().isEmpty(), requests::toString);
     }
 
     @Test
     void aReregistrationKeepsTheAudiencesTheClientHas() throws Exception {
         exists = true;
-        currentMappers = "[{\"id\":\"m0\",\"name\":\"groups\",\"protocol\":\"openid-connect\","
-                + "\"protocolMapper\":\"oidc-group-membership-mapper\",\"config\":{\"claim.name\":\"groups\"}},"
+        currentMappers = "[" + GROUPS + ","
                 + "{\"id\":\"m1\",\"name\":\"audience trino-analytics\",\"protocol\":\"openid-connect\","
                 + "\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"trino-analytics\","
                 + "\"access.token.claim\":\"true\"}}]";
 
         keycloak().registerClient("superset-analytics", null, false, true, false, true);
 
-        List<Map<String, Object>> mappers = mappers(sent("PUT"));
-        assertEquals(List.of("groups", "audience trino-analytics"), names(mappers));
-        assertFalse(mappers.get(1).containsKey("id"), "sent back as a representation, not by id");
-        assertEquals("trino-analytics", ((Map<?, ?>) mappers.get(1).get("config")).get("included.custom.audience"));
+        assertTrue(deleted().isEmpty(), requests::toString);
+        assertTrue(posted().isEmpty(), requests::toString);
+        assertFalse(sent("PUT").containsKey("protocolMappers"));
     }
 
     @Test
@@ -191,6 +218,8 @@ class KeycloakAdminClientAudienceTest {
                 + "/protocol-mappers/models")) {
             received.add(Map.entry("POST mapper", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             reply(ex, 201, "");
+        } else if ("DELETE".equals(method) && path.contains("/protocol-mappers/models/")) {
+            reply(ex, 204, null);
         } else if ("PUT".equals(method) && path.equals("/admin/realms/odp/clients/" + CLIENT_UUID)) {
             received.add(Map.entry("PUT", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             reply(ex, 204, null);
@@ -209,6 +238,29 @@ class KeycloakAdminClientAudienceTest {
         ex.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) ex.getResponseBody().write(bytes);
         ex.close();
+    }
+
+    private static final String GROUPS = mapper("m0", "groups", "oidc-group-membership-mapper");
+
+    private static String mapper(String id, String name, String type) {
+        return "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"protocol\":\"openid-connect\",\"protocolMapper\":\""
+                + type + "\",\"config\":{}}";
+    }
+
+    /** The mappers posted to the client, in order. */
+    private List<Map<String, Object>> posted() {
+        List<Map<String, Object>> out = new ArrayList<>();
+        received.stream().filter(e -> e.getKey().equals("POST mapper")).forEach(e -> out.add(e.getValue()));
+        return out;
+    }
+
+    /** The ids of the mappers deleted from the client, in order. */
+    private List<String> deleted() {
+        List<String> out = new ArrayList<>();
+        for (String r : requests) {
+            if (r.startsWith("DELETE ") && r.contains("/protocol-mappers/models/")) out.add(r.substring(r.lastIndexOf('/') + 1));
+        }
+        return out;
     }
 
     private Map<String, Object> sent(String method) {

@@ -213,6 +213,8 @@ class KeycloakAdminClientMarkerTest {
             received.add(Map.entry("POST", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             ex.getResponseHeaders().add("Location", "http://keycloak" + one);
             reply(ex, 201, "");
+        } else if ("POST".equals(method) && path.endsWith("/protocol-mappers/models")) {
+            reply(ex, 201, "");
         } else if ("PUT".equals(method) && path.equals(one)) {
             received.add(Map.entry("PUT", JSON.readValue(body, new TypeReference<Map<String, Object>>() {})));
             reply(ex, 204, null);

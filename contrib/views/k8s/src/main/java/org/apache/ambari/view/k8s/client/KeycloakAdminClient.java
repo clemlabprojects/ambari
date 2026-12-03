@@ -261,21 +261,22 @@ public class KeycloakAdminClient {
             }
         }
 
-        List<Map<String, Object>> audienceMappers;
-        if (audiences != null) {
-            audienceMappers = audienceMappers(audiences);
-        } else if (existingUuid != null) {
-            audienceMappers = currentAudienceMappers(token, existingUuid);
-        } else {
-            audienceMappers = List.of();
-        }
         Map<String, Object> clientRep = buildClientRepresentation(
                 desiredClientId, redirectUri, publicClient, standardFlowEnabled, implicitFlowEnabled, serviceAccountsEnabled,
-                audienceMappers, stamp);
+                audiences == null ? List.of() : audienceMappers(audiences), stamp);
 
         if (existingUuid != null) {
             LOG.info("KeycloakAdminClient: client '{}' already exists (uuid={}), updating", desiredClientId, existingUuid);
+            // An update that lists protocol mappers makes Keycloak delete every mapper the list does not name,
+            // among them the ones Keycloak itself gives a service account. Keycloak adds those again when a token
+            // is next asked for, and two pods asking at once get them added twice; a client with two mappers of one
+            // name then refuses every update (HTTP 500). So the update carries no mapper list, and the mappers KDPS
+            // wants are reconciled one by one, leaving the others alone.
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> wanted = (List<Map<String, Object>>) clientRep.remove("protocolMappers");
+            removeDuplicateMappers(token, existingUuid);
             updateClient(token, existingUuid, clientRep);
+            reconcileMappers(token, existingUuid, wanted, audiences != null);
         } else {
             LOG.info("KeycloakAdminClient: creating new client '{}'", desiredClientId);
             existingUuid = createClient(token, clientRep);
@@ -539,11 +540,8 @@ public class KeycloakAdminClient {
         return secret;
     }
 
-    /**
-     * The audience mappers of an existing client, as Keycloak returns them minus their ids, so that an update
-     * sending them back keeps them.
-     */
-    private List<Map<String, Object>> currentAudienceMappers(String token, String uuid) throws Exception {
+    /** The protocol mappers of an existing client, as Keycloak lists them. */
+    private List<Map<String, Object>> currentMappers(String token, String uuid) throws Exception {
         String url = adminUrl + "/admin/realms/" + enc(realm) + "/clients/" + uuid + "/protocol-mappers/models";
         HttpResponse<String> resp = http.send(bearer(token, url).GET().build(), HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() != 200) {
@@ -551,14 +549,79 @@ public class KeycloakAdminClient {
                     + ": " + trim(resp.body()));
         }
         List<Map<String, Object>> mappers = JSON.readValue(resp.body(), new TypeReference<>() {});
-        List<Map<String, Object>> kept = new ArrayList<>();
+        List<Map<String, Object>> found = new ArrayList<>();
         for (Map<String, Object> m : mappers == null ? List.<Map<String, Object>>of() : mappers) {
-            if (m == null || !AUDIENCE_MAPPER.equals(m.get("protocolMapper"))) continue;
-            Map<String, Object> copy = new java.util.LinkedHashMap<>(m);
-            copy.remove("id");
-            kept.add(copy);
+            if (m != null) found.add(m);
+        }
+        return found;
+    }
+
+    /** The audience mappers of an existing client. */
+    private List<Map<String, Object>> currentAudienceMappers(String token, String uuid) throws Exception {
+        List<Map<String, Object>> kept = new ArrayList<>();
+        for (Map<String, Object> m : currentMappers(token, uuid)) {
+            if (AUDIENCE_MAPPER.equals(m.get("protocolMapper"))) kept.add(m);
         }
         return kept;
+    }
+
+    /**
+     * Deletes all but the first of the client's mappers that share a name and a protocol. Keycloak can add its
+     * service account mappers twice when two tokens are asked for at once, and then answers HTTP 500 to every update
+     * of the client; the copies are identical, so removing one changes no token.
+     */
+    private void removeDuplicateMappers(String token, String uuid) throws Exception {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Map<String, Object> m : currentMappers(token, uuid)) {
+            String key = m.get("protocol") + "/" + m.get("name");
+            if (seen.add(key) || m.get("id") == null) continue;
+            deleteMapper(token, uuid, String.valueOf(m.get("id")));
+            LOG.warn("KeycloakAdminClient: client {} had two protocol mappers named '{}'; removed one", uuid,
+                    m.get("name"));
+        }
+    }
+
+    /**
+     * Makes the client have the mappers KDPS wants, each added only when the client has none of that name, and
+     * leaves every other mapper alone. With {@code replaceAudiences}, the audience mappers that are not wanted are
+     * deleted: the caller named the audiences the tokens must carry.
+     */
+    private void reconcileMappers(String token, String uuid, List<Map<String, Object>> wanted,
+                                  boolean replaceAudiences) throws Exception {
+        List<Map<String, Object>> current = currentMappers(token, uuid);
+        java.util.Set<String> currentNames = new java.util.HashSet<>();
+        for (Map<String, Object> m : current) currentNames.add(String.valueOf(m.get("name")));
+        java.util.Set<String> wantedNames = new java.util.HashSet<>();
+        for (Map<String, Object> m : wanted == null ? List.<Map<String, Object>>of() : wanted) {
+            wantedNames.add(String.valueOf(m.get("name")));
+            if (currentNames.contains(String.valueOf(m.get("name")))) continue;
+            String url = adminUrl + "/admin/realms/" + enc(realm) + "/clients/" + uuid + "/protocol-mappers/models";
+            HttpResponse<String> resp = http.send(bearer(token, url)
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(m)))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 201 && resp.statusCode() != 409) {
+                throw new IllegalStateException("Keycloak POST protocol mapper '" + m.get("name") + "' returned HTTP "
+                        + resp.statusCode() + ": " + trim(resp.body()));
+            }
+        }
+        if (!replaceAudiences) return;
+        for (Map<String, Object> m : current) {
+            if (AUDIENCE_MAPPER.equals(m.get("protocolMapper")) && m.get("id") != null
+                    && !wantedNames.contains(String.valueOf(m.get("name")))) {
+                deleteMapper(token, uuid, String.valueOf(m.get("id")));
+            }
+        }
+    }
+
+    private void deleteMapper(String token, String uuid, String mapperId) throws Exception {
+        String url = adminUrl + "/admin/realms/" + enc(realm) + "/clients/" + uuid + "/protocol-mappers/models/"
+                + enc(mapperId);
+        HttpResponse<String> resp = http.send(bearer(token, url).DELETE().build(), HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() != 204 && resp.statusCode() != 404) {
+            throw new IllegalStateException("Keycloak DELETE protocol mapper " + mapperId + " returned HTTP "
+                    + resp.statusCode() + ": " + trim(resp.body()));
+        }
     }
 
     /**
