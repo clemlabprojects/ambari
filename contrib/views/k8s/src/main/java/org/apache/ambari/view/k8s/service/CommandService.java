@@ -10209,9 +10209,18 @@ public class CommandService {
                                 trinoPrincipal = kerbServiceName + "-" + request.getNamespace();
                                 trinoPrincipalMinted = true;
                             } else if ("oidc".equals(trinoAuthMode)) {
-                                // The principal Trino derives from Superset's service JWT depends on
-                                // the Keycloak claim mapping, so it is operator-supplied (optional).
-                                trinoPrincipal = stringValue(ConfigResolutionService.getByDottedPath(fv, "ui_trino_oidc_principal"));
+                                // The principal Trino derives from the service JWT depends on the Keycloak
+                                // claim mapping, so the operator may name it. Left blank, it is the service
+                                // account of the client this deploy registers for the release, which is what
+                                // Trino sees with its default mapping.
+                                String typed = stringValue(ConfigResolutionService.getByDottedPath(fv, "ui_trino_oidc_principal"));
+                                trinoPrincipal = trinoOidcPrincipal(typed, plannedOidcClientId(rootCommand));
+                                if (typed.isBlank() && trinoPrincipal != null) {
+                                    appendCommandLog(id, "Trino service principal not set: granting 'impersonate' to '"
+                                            + trinoPrincipal + "', the service account of the release's own Keycloak"
+                                            + " client. Set 'Trino service principal (for the impersonation grant)'"
+                                            + " if Trino maps the token's user differently.");
+                                }
                             }
                         }
                         if (trinoPrincipal != null && !trinoPrincipal.isBlank()) {
@@ -20751,13 +20760,51 @@ public class CommandService {
     }
 
     /**
-     * Deploy warning for a release that reaches Trino with an OIDC service token but names no Trino
-     * service principal. Which account Trino sees comes from the Keycloak claim mapping, so KDPS
-     * cannot allow it to act for the logged-in user by itself.
+     * The account Trino sees for a release that reaches it with an OIDC service token, to be allowed to run queries
+     * as the logged-in user: the one the operator named, else the service account of the Keycloak client KDPS
+     * registers for the release. Keycloak names that account {@code service-account-<client id>}, in lower case, and
+     * puts it in the token's {@code preferred_username}, which Trino reads by default.
+     *
+     * @param typed              the operator's 'Trino service principal', possibly blank
+     * @param registeredClientId the client id this deploy registers in Keycloak, or null when it registers none (an
+     *                           external identity provider, whose account names KDPS cannot know)
+     * @return the account, or null when there is none to grant
+     */
+    static String trinoOidcPrincipal(String typed, String registeredClientId) {
+        if (typed != null && !typed.isBlank()) {
+            return typed.trim();
+        }
+        if (registeredClientId == null || registeredClientId.isBlank()) {
+            return null;
+        }
+        return "service-account-" + registeredClientId.trim().toLowerCase(Locale.ROOT);
+    }
+
+    /** The client id of the Keycloak registration planned under a deploy, or null when none is planned. */
+    private String plannedOidcClientId(CommandEntity root) {
+        for (CommandEntity step : plannedStepsOf(root)) {
+            if (!CommandType.OIDC_REGISTER_CLIENT.name().equals(step.getType())) continue;
+            try {
+                Map<String, Object> stepParams = gson.fromJson(step.getParamsJson(),
+                        new TypeToken<Map<String, Object>>() {}.getType());
+                String clientId = stepParams == null ? "" : stringValue(stepParams.get("oidcClientId"));
+                if (!clientId.isBlank()) return clientId;
+            } catch (RuntimeException e) {
+                LOG.warn("Could not read the OIDC client id planned for {}: {}", root.getId(), e.toString());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Deploy warning for a release that reaches Trino with an OIDC service token, names no Trino
+     * service principal and has no Keycloak client registered by KDPS (see {@link #trinoOidcPrincipal}):
+     * KDPS then does not know which account Trino sees and cannot allow it to act for the logged-in user.
      */
     static String trinoOidcPrincipalMissing(String releaseName) {
         return "Release '" + releaseName + "' connects to Trino with an OIDC service token, but no Trino service "
-                + "principal is set, so KDPS does not allow that account to run queries as the logged-in user. "
+                + "principal is set and KDPS registers no Keycloak client for it whose service account it could use, "
+                + "so KDPS does not allow that account to run queries as the logged-in user. "
                 + "Where Trino is governed by Ranger, every query from this release is refused (\"User <account> "
                 + "cannot impersonate user <user>\") until the Trino Ranger repository has an 'impersonate' policy "
                 + "on Trino user '*' for that account. Set 'Trino service principal (for the impersonation grant)' "

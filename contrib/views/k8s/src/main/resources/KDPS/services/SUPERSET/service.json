@@ -1091,7 +1091,7 @@
       "type": "string",
       "excludeFromValues": true,
       "condition": { "field": "ui_trino_auth_mode", "value": "oidc" },
-      "help": "Principal Trino sees for Superset's token, to grant it 'impersonate'.", "helpMore": "Usually service-account-<client-id> for a Keycloak client-credentials token (Trino's jwt.principal-field, default preferred_username). KDPS then grants it 'impersonate' on Trino user '*' in Ranger.\nLeft blank, add that Ranger policy yourself: without it, Trino refuses every Superset query."
+      "help": "Blank: the service account of this release's own Keycloak client.", "helpMore": "KDPS grants this account 'impersonate' on Trino user '*' in Ranger, so Superset runs each query as the logged-in user.\nLeft blank, it is service-account-<release>-<namespace>, what Trino sees for the token of the client KDPS registers (jwt.principal-field, default preferred_username). Set it only if Trino maps the token's user differently, or with an external identity provider, where KDPS cannot know the account."
     },
     {
       "name": "hiveDatabase",
