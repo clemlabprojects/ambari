@@ -9909,6 +9909,14 @@ public class CommandService {
                 if (params.get("_cluster") != null) pp.put("_cluster", params.get("_cluster"));
                 if (params.get("_baseUri") != null) pp.put("_baseUri", params.get("_baseUri"));
                 if (params.get("_callerHeaders") != null) pp.put("_callerHeaders", params.get("_callerHeaders"));
+                // The step writes a static S3 key into the release's credential Secret when the object store cannot
+                // vend credentials (the Ozone S3 gateway). The chart must then read the key from that Secret, which
+                // also turns credential vending off in the catalog; the wizard only knows about a key typed in it.
+                if (polarisStepStoresS3Key(pp)) {
+                    this.commandUtils.addOverride(params, "s3Credential.secretRef.name",
+                            request.getReleaseName() + "-polaris-credential");
+                    rootCommand.setParamsJson(gson.toJson(params));
+                }
                 String polarisCmdId = this.commandPlanFactory.createPolarisProvision(rootCommand, pp);
                 childCommands.add(polarisCmdId);
                 rootCommand.setChildListJson(gson.toJson(childCommands));
@@ -18457,8 +18465,9 @@ public class CommandService {
         req.s3AccessKeyId = (String) childParams.get("s3AccessKeyId");
         req.s3SecretAccessKey = (String) childParams.get("s3SecretAccessKey");
         boolean operatorKey = req.s3AccessKeyId != null && !req.s3AccessKeyId.isBlank();
-        if (!operatorKey && req.createCatalog && req.s3Endpoint != null && !req.s3Endpoint.isBlank()
-                && managedCtx && cluster != null && baseUriStr != null) {
+        String keyOrigin = polarisS3KeyOrigin(req.s3AccessKeyId, req.createCatalog, req.s3Endpoint,
+                managedCtx && cluster != null && baseUriStr != null, resolved.get("ozone.s3AccessKeyId"));
+        if (S3_KEY_FROM_CLUSTER.equals(keyOrigin)) {
             String realm = resolved.get("kerberos.realm");
             String accessId = (realm == null || realm.isBlank()) ? req.principalName : req.principalName + "@" + realm;
             byte[] rnd = new byte[30]; new java.security.SecureRandom().nextBytes(rnd);
@@ -18592,6 +18601,58 @@ public class CommandService {
         if (values == null) return null;
         for (String v : values) if (v != null && !v.isBlank()) return v;
         return null;
+    }
+
+    static final String S3_KEY_FROM_OPERATOR = "operator";
+    static final String S3_KEY_FROM_CLUSTER = "cluster";
+    static final String S3_KEY_FROM_CONTEXT = "context";
+
+    /**
+     * Where the Polaris step takes the static S3 key it writes into the catalog and into the release's credential
+     * Secret ({@code access_key}/{@code secret_key}), or {@code null} when it has none and the catalog vends
+     * credentials. The deploy plans the chart's use of that Secret from the same answer, see
+     * {@link #polarisStepStoresS3Key}: a chart told to use keys the Secret does not hold cannot start its pods, and
+     * one not told about keys it does hold asks Polaris for credentials a store without a token service cannot vend.
+     *
+     * @param operatorKey       the S3 access key of the form
+     * @param createCatalog     whether the step creates the catalog and its bucket
+     * @param s3Endpoint        the object store, from the form or the platform context's Ozone S3 gateway
+     * @param managedWithAmbari whether the context is the Ambari-managed one and Ambari is reachable, so the cluster
+     *                          can make the bucket and an S3 identity for the release
+     * @param contextKey        the S3 access key entered on the platform context
+     */
+    static String polarisS3KeyOrigin(String operatorKey, boolean createCatalog, String s3Endpoint,
+                                     boolean managedWithAmbari, String contextKey) {
+        if (operatorKey != null && !operatorKey.isBlank()) {
+            return S3_KEY_FROM_OPERATOR;
+        }
+        if (createCatalog && s3Endpoint != null && !s3Endpoint.isBlank() && managedWithAmbari) {
+            return S3_KEY_FROM_CLUSTER;
+        }
+        return contextKey != null && !contextKey.isBlank() ? S3_KEY_FROM_CONTEXT : null;
+    }
+
+    /**
+     * Whether the Polaris step planned with {@code stepParams} will write a static S3 key into the release's
+     * credential Secret, decided as the step decides it. False when the platform context cannot be resolved: the
+     * chart is then left to credential vending, as before.
+     */
+    private boolean polarisStepStoresS3Key(Map<String, Object> stepParams) {
+        try {
+            org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(stepParams);
+            Map<String, String> resolved = (rc != null && rc.getResolvedFields() != null)
+                    ? rc.getResolvedFields() : Collections.emptyMap();
+            boolean managedCtx = rc == null || rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
+            return polarisS3KeyOrigin((String) stepParams.get("s3AccessKeyId"),
+                    !"false".equalsIgnoreCase(String.valueOf(stepParams.get("_createCatalog"))),
+                    firstNonBlank((String) stepParams.get("s3Endpoint"), resolved.get("ozone.s3Endpoint")),
+                    managedCtx && stepParams.get("_cluster") != null && stepParams.get("_baseUri") != null,
+                    resolved.get("ozone.s3AccessKeyId")) != null;
+        } catch (Exception e) {
+            LOG.warn("Polaris provisioning: could not tell whether the release gets a static S3 key ({}); the Iceberg "
+                    + "catalog is left to credential vending.", e.toString());
+            return false;
+        }
     }
 
     /** Whether a configuration value is Ambari's reference to a password ({@code SECRET:<type>:<version>:<property>}). */
