@@ -9745,7 +9745,13 @@ public class CommandService {
             List<Map<String, Object>> oidcEntries =
                     (oidcServiceDef != null && oidcServiceDef.oidc != null) ? oidcServiceDef.oidc : Collections.emptyList();
 
-            if (!oidcEntries.isEmpty()
+            boolean ldapChosen = operatorChoseLdap(request.getFormValues(), request.getValues());
+            if (ldapChosen && !oidcEntries.isEmpty()) {
+                appendCommandLog(id, "LDAP / Active Directory sign-in was chosen for release '" + request.getReleaseName()
+                        + "': no single sign-on client is registered for it, even though the platform context"
+                        + " provides one.");
+            }
+            if (!oidcEntries.isEmpty() && !ldapChosen
                     && hasConfiguredOidcProvider(securityCfg, params, ambariActionClient, cluster, request.getServiceKey())) {
                 String oidcRealm = "";
                 if (ambariActionClient != null && cluster != null && !cluster.isBlank()) {
@@ -20757,6 +20763,26 @@ public class CommandService {
                 + "but not for a Superset that connects with OIDC and has no Trino service principal set, nor for "
                 + "the account of a dbt project that sets 'Run queries as'. Add the missing policies in Ranger, "
                 + "or set the Superset Trino service principal and deploy Superset again.";
+    }
+
+    /**
+     * Whether the operator chose LDAP / Active Directory sign-in for the release in the wizard
+     * ({@code global.security.auth.mode=ldap}). A deploy on a context that provides single sign-on wires the release
+     * to it and sets the mode to {@code oidc}; done regardless, that replaced the operator's choice, and the release
+     * came up on SSO with the LDAP settings unused.
+     *
+     * @param formValues the wizard's form values, or {@code null}
+     * @param values     the chart values the wizard sent, or {@code null}
+     */
+    static boolean operatorChoseLdap(Map<String, Object> formValues, Map<String, Object> values) {
+        for (Map<String, Object> source : Arrays.asList(formValues, values)) {
+            if (source == null) continue;
+            String mode = stringValue(ConfigResolutionService.getByDottedPath(source, "global.security.auth.mode"));
+            if (!mode.isBlank()) {
+                return "ldap".equalsIgnoreCase(mode.trim());
+            }
+        }
+        return false;
     }
 
     /**
