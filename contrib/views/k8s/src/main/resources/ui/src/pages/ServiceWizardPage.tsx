@@ -53,6 +53,7 @@ import { contextChoiceNeeded } from './contextChoice';
 import { federationManualGrantNotice, federationMayTurnOnFileAuth, federationRefusalNotice, federationWritesAtlasUserStore } from './atlasFederationAuth';
 import BackgroundOperationsModal from '../components/common/BackgroundOperationsModal';
 import { useClusterStatus } from '../context/ClusterStatusContext';
+import { autoEnableFields, planContextAutoEnable } from '../utils/contextAutoEnable';
 import { useViewedCluster } from '../context/ViewedClusterContext';
 
 const { Text } = Typography;
@@ -765,41 +766,36 @@ const ServiceWizardPage: React.FC = () => {
   // catalog turns ON when the context exposes Hive (resolvedFields has a `hive.*` value). Declared
   // per-field via `autoEnableWhenContext: "<capability>"`. Applied once per (context, field) so it
   // seeds a sensible default without fighting a later manual toggle by the operator.
+  // A toggle the wizard switched on is switched off again when the operator picks a context that does not provide
+  // its capability, see planContextAutoEnable.
   const autoEnabledRef = React.useRef<Set<string>>(new Set());
+  const autoSwitchedOnRef = React.useRef<Set<string>>(new Set());
   React.useEffect(() => {
     // The definition is known several requests before the wizard's initial values are set, and those replace every
     // value: a toggle switched on in between was lost, and never switched on again since it is done once per context.
     if (!def || loading || !resolvedSel) return;
-    const rf = resolvedSel.resolvedFields || {};
-    // A single capability string OR an array (ALL must be provided — AND). The array form gates a
-    // toggle on more than one context capability, e.g. Ranger TagSync only auto-enables when the
-    // context exposes BOTH Ranger and Atlas (a tag source + a tag store), never an incomplete half.
-    const providesOne = (cap: string) =>
-      Object.keys(rf).some((k) => k.startsWith(cap + '.') && String(rf[k] ?? '').trim() !== '');
-    const provides = (cap: string | string[]) =>
-      Array.isArray(cap) ? cap.length > 0 && cap.every(providesOne) : providesOne(cap);
-    const collect = (fields: any[], out: any[] = []): any[] => {
-      for (const f of fields || []) {
-        if (f && typeof f === 'object') {
-          if (f.autoEnableWhenContext && f.name) out.push(f);
-          if (Array.isArray(f.fields)) collect(f.fields, out);
-        }
-      }
-      return out;
-    };
-    const ctxId = selectedCtxId || 'default';
-    const toEnable = collect((def as any).form || [])
-      .filter((f) => provides(f.autoEnableWhenContext) && !autoEnabledRef.current.has(`${ctxId}:${f.name}`)
-        && !seededFromReleaseRef.current.has(f.name));
-    if (!toEnable.length) return;
+    const fields = autoEnableFields((def as any).form || []);
+    if (!fields.length) return;
+    const plan = planContextAutoEnable(fields, resolvedSel.resolvedFields || {}, selectedCtxId || 'default',
+      { applied: autoEnabledRef.current, switchedOn: autoSwitchedOnRef.current }, seededFromReleaseRef.current);
+    if (!plan.enable.length && !plan.disable.length) return;
     setInstallValues((prev: any) => {
       const next = { ...prev };
-      for (const f of toEnable) {
-        autoEnabledRef.current.add(`${ctxId}:${f.name}`);
-        const parts = String(f.name).split('.');
+      const parent = (name: string, write: boolean) => {
+        const parts = String(name).split('.');
         let o: any = next;
-        for (let i = 0; i < parts.length - 1; i++) { o[parts[i]] = { ...(o[parts[i]] || {}) }; o = o[parts[i]]; }
-        o[parts[parts.length - 1]] = true;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (write) o[parts[i]] = { ...(o[parts[i]] || {}) };
+          o = o?.[parts[i]];
+          if (o == null) break;
+        }
+        return { o, leaf: parts[parts.length - 1] };
+      };
+      for (const name of plan.enable) { const { o, leaf } = parent(name, true); o[leaf] = true; }
+      for (const name of plan.disable) {
+        // Only a toggle that is still on: the operator may have switched it off already.
+        const read = parent(name, false);
+        if (read.o?.[read.leaf] === true) { const { o, leaf } = parent(name, true); o[leaf] = false; }
       }
       return next;
     });

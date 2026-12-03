@@ -40,7 +40,7 @@ describe('ServiceWizardPage: toggles switched on from the definition', () => {
   };
 
   it.each([
-    ['the context capabilities', 'f.autoEnableWhenContext && f.name'],
+    ['the context capabilities', 'planContextAutoEnable(fields'],
     ['the cluster capabilities', 'f.autoEnableWhenCapability && f.name'],
     ['the advisor', 'getContextAdvice(selectedCtxId'],
   ])('waits for the initial values before applying %s', (_what, marker) => {
