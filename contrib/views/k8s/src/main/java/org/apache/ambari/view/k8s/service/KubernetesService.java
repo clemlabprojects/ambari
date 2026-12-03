@@ -7767,6 +7767,21 @@ public class KubernetesService {
         String selector = labelKey.contains("=") ? labelKey : "app.kubernetes.io/name=" + labelKey;
         return serviceCache.get(selector, k -> fetchServicesFromK8s(k));
     }
+    /**
+     * The named ports of a Service as {@code name:port,name:port}, in the Service's order: what lets a wizard field
+     * fill the HTTPS port of a Trino deployed with TLS instead of the first port, which is its HTTP one.
+     */
+    static String namedPorts(List<io.fabric8.kubernetes.api.model.ServicePort> ports) {
+        StringBuilder out = new StringBuilder();
+        for (io.fabric8.kubernetes.api.model.ServicePort p : ports == null
+                ? List.<io.fabric8.kubernetes.api.model.ServicePort>of() : ports) {
+            if (p == null || p.getName() == null || p.getName().isBlank() || p.getPort() == null) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(p.getName().trim()).append(':').append(p.getPort());
+        }
+        return out.toString();
+    }
+
     private List<Map<String, String>> fetchServicesFromK8s(String selector) {
         try {
             // Fetch services across ALL namespaces
@@ -7793,6 +7808,7 @@ public class KubernetesService {
                 item.put("label", String.format("%s (%s)", name, ns));
                 item.put("value", internalDns);
                 item.put("port", String.valueOf(port));
+                item.put("namedPorts", namedPorts(svc.getSpec().getPorts()));
 
                 results.add(item);
             }

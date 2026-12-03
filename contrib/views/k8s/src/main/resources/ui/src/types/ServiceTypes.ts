@@ -155,9 +155,11 @@ export interface ClusterService {
     label: string;
     value: string; // The connection URL, e.g., thrift://...
     port?: string; // Optional port for k8s-discovery auto-fill
+    namedPorts?: string; // every named port of the Service, as name:port,name:port
 }
 
 export interface K8sDiscoveryFormFieldExtended extends K8sDiscoveryFormField {
     targetHost?: string; // form field name to auto-fill with discovered host
     targetPort?: string; // form field name to auto-fill with discovered port
+    preferPortName?: string; // fill the Service port of this name when it has one (e.g. https)
 }

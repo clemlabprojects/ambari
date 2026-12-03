@@ -1018,7 +1018,8 @@
       "lookupLabel": "app.kubernetes.io/name=clemlab-trino,app.kubernetes.io/component=coordinator",
       "targetHost": "ui_trino_host",
       "targetPort": "ui_trino_port",
-      "help": "Pick a running Trino to fill its host and port below."
+      "preferPortName": "https",
+      "help": "Pick a running Trino to fill its host and port below.", "helpMore": "The port filled is the Trino's HTTPS port when it has one (a Trino deployed with TLS), else its HTTP port."
     },
     {
       "name": "ui_trino_host",

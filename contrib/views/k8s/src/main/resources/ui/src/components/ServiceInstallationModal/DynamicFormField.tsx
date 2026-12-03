@@ -33,6 +33,7 @@ import { MoreHelpIcon, moreHelpTooltip } from './moreHelp';
 import { patternRules } from '../../utils/nameRules';
 import type { Rule } from 'antd/lib/form';
 import { ApiOutlined } from '@ant-design/icons';
+import { pickServicePort } from '../../utils/servicePort';
 
 const { Option } = Select;
 
@@ -157,7 +158,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
             field={f}
             onValueSelect={(svcOrVal) => {
               const host = typeof svcOrVal === 'object' ? svcOrVal?.value : svcOrVal;
-              const port = typeof svcOrVal === 'object' ? svcOrVal?.port : undefined;
+              const port = typeof svcOrVal === 'object' ? pickServicePort(svcOrVal as any, f.preferPortName) : undefined;
               if (f.targetHost && host != null) form.setFieldValue(f.targetHost.split('.'), host);
               if (f.targetPort && port != null) form.setFieldValue(f.targetPort.split('.'), Number(port));
               syncFields?.();
@@ -272,7 +273,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
             field={f}
             onValueSelect={(svcOrVal) => {
               const host = typeof svcOrVal === 'object' ? svcOrVal?.value : svcOrVal;
-              const port = typeof svcOrVal === 'object' ? svcOrVal?.port : undefined;
+              const port = typeof svcOrVal === 'object' ? pickServicePort(svcOrVal as any, f.preferPortName) : undefined;
               if (f.targetHost && host != null) form.setFieldValue(f.targetHost.split('.'), host);
               if (f.targetPort && port != null) form.setFieldValue(f.targetPort.split('.'), Number(port));
               syncFields?.();
