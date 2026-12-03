@@ -361,6 +361,9 @@ public class PolarisProvisioningService {
 
         JsonObject props = new JsonObject();
         props.addProperty("default-base-location", req.baseLocation);
+        // The engines drop a table with its files (Trino always asks for a purge), which Polaris refuses unless
+        // the realm or the catalog allows it. The catalog is the release's own, so it does.
+        props.addProperty("polaris.config.drop-with-purge.enabled", "true");
         if (req.s3AccessKeyId != null && !req.s3AccessKeyId.isBlank()) {
             // A store with no token service cannot vend, so the catalog carries the key itself.
             props.addProperty("s3.access-key-id", req.s3AccessKeyId);

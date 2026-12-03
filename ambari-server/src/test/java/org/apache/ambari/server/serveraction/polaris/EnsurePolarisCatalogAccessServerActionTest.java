@@ -93,6 +93,8 @@ public class EnsurePolarisCatalogAccessServerActionTest {
     JsonObject catalog = polaris.catalogs.get(CATALOG);
     assertEquals("s3://trino-analytics/warehouse/",
         catalog.getAsJsonObject("properties").get("default-base-location").getAsString());
+    assertEquals("an engine drops a table with its files, which Polaris only does when the catalog allows it",
+        "true", catalog.getAsJsonObject("properties").get("polaris.config.drop-with-purge.enabled").getAsString());
     JsonObject storage = catalog.getAsJsonObject("storageConfigInfo");
     assertEquals("http://s3g.example.com:9878", storage.get("endpoint").getAsString());
     assertTrue(storage.get("stsUnavailable").getAsBoolean());
