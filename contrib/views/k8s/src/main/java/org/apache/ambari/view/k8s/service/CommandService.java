@@ -16300,6 +16300,23 @@ public class CommandService {
         return "hive";
     }
 
+    /**
+     * The scheme as OpenMetadata's Hive connector takes it. A platform context discovered from Cloudera Manager, or an
+     * operator, gives the scheme of HiveServer2's HTTP endpoint ({@code https}, {@code http}), where an Ambari-managed
+     * context gives the connector's own ({@code hive+https}). The bare form is completed here; it says whether TLS is
+     * on, not which transport, so with the binary transport the connector's scheme is plain {@code hive}.
+     *
+     * @param transportMode the context's HiveServer2 transport ({@code http}, {@code binary}), or blank when unknown
+     */
+    static String omHiveScheme(String scheme, String transportMode) {
+        String s = scheme == null ? "" : scheme.trim();
+        if (!s.equalsIgnoreCase("https") && !s.equalsIgnoreCase("http")) {
+            return s;
+        }
+        return transportMode != null && transportMode.trim().equalsIgnoreCase("binary")
+                ? "hive" : "hive+" + s.toLowerCase(Locale.ROOT);
+    }
+
     String registerOmHiveBaseIngestion(Map<String, Object> childParams) throws Exception {
         String releaseName = (String) childParams.get("releaseName");
         String namespace   = (String) childParams.get("namespace");
@@ -16349,6 +16366,7 @@ public class CommandService {
             }
         }
         if (scheme.isBlank()) scheme = "hive+https";
+        scheme = omHiveScheme(scheme, rf.get("hive.transportMode"));
 
         // host:port — override, else the context's HTTP-transport-aware endpoint (hive.hs2HostPort),
         // else fall back to parsing the legacy hive.hs2JdbcUrl (binary port).

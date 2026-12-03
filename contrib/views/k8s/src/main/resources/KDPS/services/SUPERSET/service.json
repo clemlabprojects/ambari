@@ -179,9 +179,9 @@
       "from": { "type": "equals", "var": "hiveTransportMode", "value": "binary", "negate": true, "caseInsensitive": true }
     },
     {
-      "comment": "Scheme of HiveServer2's HTTP endpoint (https/http), from the context; override with hiveDb.scheme (Knox is always https).",
+      "comment": "Scheme of HiveServer2's HTTP endpoint (https/http), from the context; override with hiveDb.scheme (Knox is always https). An Ambari-managed context spells it hive+https/hive+http, the form OpenMetadata's connector takes: the hive+ prefix is removed here, since the datasource templates add it.",
       "name": "hiveScheme",
-      "from": { "type": "context", "key": "hive.scheme", "enabledField": "hiveDb.enabled", "overrideFields": ["hiveDb.scheme"] }
+      "from": { "type": "context", "key": "hive.scheme", "enabledField": "hiveDb.enabled", "overrideFields": ["hiveDb.scheme"], "stripPrefix": "hive+" }
     },
     { "name": "hiveAuthKerberos", "from": { "type": "equals", "var": "hiveAuthMode", "value": "kerberos", "caseInsensitive": true } },
     { "name": "hiveAuthLdap", "from": { "type": "equals", "var": "hiveAuthMode", "value": "ldap", "caseInsensitive": true } },

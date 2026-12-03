@@ -31,6 +31,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class CommandServiceHiveSchemeTest {
 
     @Test
+    void aBareSchemeFromACdpContextIsCompletedForTheConnector() {
+        // Cloudera Manager discovery gives https/http, the scheme of HiveServer2's HTTP endpoint.
+        assertEquals("hive+https", CommandService.omHiveScheme("https", "http"));
+        assertEquals("hive+http", CommandService.omHiveScheme(" HTTP ", null));
+        assertEquals("hive", CommandService.omHiveScheme("https", "binary"));
+    }
+
+    @Test
+    void aConnectorSchemeIsLeftAsItIs() {
+        assertEquals("hive+https", CommandService.omHiveScheme("hive+https", "http"));
+        assertEquals("hive", CommandService.omHiveScheme("hive", "binary"));
+        assertEquals("", CommandService.omHiveScheme(null, null));
+    }
+
+    @Test
     void httpWithTls_isHiveHttps() {
         assertEquals("hive+https", CommandService.computeHiveSchemeFromTransport("http", true));
     }

@@ -47,6 +47,18 @@ describe('Superset → platform Hive import_datasources (PyHive, impersonation)'
     expect(yaml!.match(/database_name:/g)!.length).toBe(1);
   });
 
+  it('an Ambari-managed context spells the scheme hive+https: the datasource is still hive+https://', () => {
+    // The managed context gives the scheme OpenMetadata's connector takes. Used as it is, the address became
+    // hive+hive+https://, which SQLAlchemy cannot load, and every query on Platform Hive failed.
+    for (const scheme of ['hive+https', 'https']) {
+      const { yaml } = render({ ...base, 'hive.scheme': scheme, 'hive.transportMode': 'http' }, form());
+      expect(yaml).toContain('sqlalchemy_uri: hive+https://master02.dev01:10001/default?auth=KERBEROS');
+      expect(yaml).not.toContain('hive+hive+');
+    }
+    const plain = render({ ...base, 'hive.scheme': 'hive+http', 'hive.authMode': 'none', 'hive.transportMode': 'http' }, form());
+    expect(plain.yaml).toContain('sqlalchemy_uri: hive+http://master02.dev01:10001/default?auth=NONE');
+  });
+
   it('binary + kerberos → hive:// with SASL Kerberos connect_args', () => {
     const { varCtx, yaml } = render({ ...base, 'hive.transportMode': 'binary' }, form());
     expect(varCtx.hiveModeBinary).toBe('true');

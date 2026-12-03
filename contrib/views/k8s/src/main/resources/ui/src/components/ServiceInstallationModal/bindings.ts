@@ -202,7 +202,10 @@ export type VariableSpec =
     // `enabledField` gates the whole variable on a boolean toggle: when that form field is not
     // truthy the variable is left unset, so a `skipIfVarEmpty` binding (e.g. the Hive catalog) is
     // skipped entirely — i.e. "use the context's Hive only when the operator turned it on".
-    | { name: string; from: { type: 'context'; key: string; overrideFields?: string[]; enabledField?: string } }
+    // `stripPrefix` removes a leading prefix from the value when it has it: contexts do not all spell a field the
+    // same way (hive.scheme is `hive+https` on an Ambari-managed context and `https` on a discovered CDP one), and a
+    // template that adds the prefix itself needs the bare value.
+    | { name: string; from: { type: 'context'; key: string; overrideFields?: string[]; enabledField?: string; stripPrefix?: string } }
     // `equals` derives a boolean-ish gate var ("true" / "") by comparing another (already-resolved)
     // variable against a constant. Used to branch a binding on a resolved capability value that has
     // no boolean form field — e.g. Superset picks hive:// vs impala:// from `hive.transportMode`.
@@ -274,6 +277,8 @@ export const buildVarContext = (
           if (nonBlank(o)) { val = o; break; }
         }
         if (!nonBlank(val)) val = resolvedFields?.[v.from.key];
+        const prefix = v.from.stripPrefix;
+        if (prefix && typeof val === 'string' && val.startsWith(prefix)) val = val.slice(prefix.length);
         if (nonBlank(val)) setAtStr(ctx, v.name, val);
       } else if ((v.from as any).type === 'equals') {
         // Compares an already-resolved var (declared earlier) against a constant → "true" / "".
