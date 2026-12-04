@@ -717,4 +717,119 @@ class CommandServiceTagSyncAccountTest {
         request.setValues(new LinkedHashMap<>(Map.of("replicaCount", 1)));
         return service.planReleaseDeploy(request, "charts", "0.0.1", null, null, null, null, false);
     }
+
+    // ---- OpenMetadata's tag push job: on for a CDP context only --------------------------------------------------
+
+    private static ResolvedContext contextOfKind(String kind) {
+        ResolvedContext rc = new ResolvedContext();
+        rc.setKind(kind);
+        rc.setName(kind + " context");
+        rc.setResolvedFields(new java.util.LinkedHashMap<>(Map.of("hive.rangerServiceName", "cm_hive")));
+        return rc;
+    }
+
+    private static HelmDeployRequest openMetadata() {
+        HelmDeployRequest request = request();
+        request.setServiceKey("OPENMETADATA");
+        return request;
+    }
+
+    private static Map<String, Object> valuesWithRangerTagSync(boolean on) {
+        Map<String, Object> values = new java.util.LinkedHashMap<>();
+        CommandService.putDotted(values, "ranger.tagSync.enabled", String.valueOf(on));
+        return values;
+    }
+
+    @Test
+    void anOpenMetadataReleaseOnACdpContextGetsTheTagPushJob() {
+        Map<String, Object> params = new java.util.LinkedHashMap<>();
+        Map<String, Object> values = valuesWithRangerTagSync(true);
+        HelmDeployRequest request = openMetadata();
+
+        service.wireOpenMetadataTagPush(request, params, values, contextOfKind("CDP"));
+
+        Map<?, ?> overrides = (Map<?, ?>) params.get("_ov");
+        assertEquals("true", overrides.get("tagSync.enabled"));
+        assertEquals("openmetadata", overrides.get("tagSync.source"));
+        assertEquals("cm_hive", overrides.get("tagSync.ranger.hiveService"));
+        assertEquals(request.getReleaseName() + "-tagsync-om-token", overrides.get("tagSync.openmetadata.tokenSecretName"));
+        // The release then gets its own Ranger tag account, as Trino's projector does.
+        assertTrue(CommandService.tagSyncProjectorRuns(values));
+    }
+
+    @Test
+    void anOpenMetadataReleaseOnAnyOtherContextGetsNoTagPushJob() {
+        for (String kind : new String[]{"MANAGED", "EXTERNAL", "REMOTE"}) {
+            Map<String, Object> params = new java.util.LinkedHashMap<>();
+            Map<String, Object> values = valuesWithRangerTagSync(true);
+
+            service.wireOpenMetadataTagPush(openMetadata(), params, values, contextOfKind(kind));
+
+            assertNull(params.get("_ov"), kind + ": Ranger TagSync reads OpenMetadata itself, or the operator sets it up");
+            assertFalse(CommandService.tagSyncProjectorRuns(values), kind);
+        }
+        // No context at all (the managed cluster, resolved to nothing).
+        Map<String, Object> params = new java.util.LinkedHashMap<>();
+        service.wireOpenMetadataTagPush(openMetadata(), params, valuesWithRangerTagSync(true), null);
+        assertNull(params.get("_ov"));
+    }
+
+    @Test
+    void theTagPushJobNeedsRangerTagSyncOnAndGoesAwayWhenItIsTurnedOffOrTheContextChanges() {
+        Map<String, Object> params = new java.util.LinkedHashMap<>();
+        service.wireOpenMetadataTagPush(openMetadata(), params, valuesWithRangerTagSync(false), contextOfKind("CDP"));
+        assertNull(params.get("_ov"), "tag sync off: no job");
+
+        // Deployed with the job on, then upgraded with tag sync off, or against another kind of context.
+        for (Object[] next : new Object[][]{{false, "CDP"}, {true, "MANAGED"}}) {
+            Map<String, Object> upgrade = new java.util.LinkedHashMap<>();
+            Map<String, Object> values = valuesWithRangerTagSync((Boolean) next[0]);
+            CommandService.putDotted(values, "tagSync.enabled", "true");
+            CommandService.putDotted(values, "tagSync.source", "openmetadata");
+
+            service.wireOpenMetadataTagPush(openMetadata(), upgrade, values, contextOfKind((String) next[1]));
+
+            assertEquals("false", ((Map<?, ?>) upgrade.get("_ov")).get("tagSync.enabled"), String.valueOf(next[1]));
+            assertFalse(CommandService.tagSyncProjectorRuns(values));
+        }
+    }
+
+    @Test
+    void anotherServiceIsNeverGivenTheOpenMetadataTagPush() {
+        Map<String, Object> params = new java.util.LinkedHashMap<>();
+        HelmDeployRequest trino = request();
+        trino.setServiceKey("TRINO");
+
+        service.wireOpenMetadataTagPush(trino, params, valuesWithRangerTagSync(true), contextOfKind("CDP"));
+
+        assertNull(params.get("_ov"));
+    }
+
+    @Test
+    void aCdpOrExternalContextIsAnotherPlatformThanTheClusterAmbariManages() {
+        assertTrue(CommandService.isForeignPlatform(contextOfKind("CDP")));
+        assertTrue(CommandService.isForeignPlatform(contextOfKind("EXTERNAL")));
+        assertFalse(CommandService.isForeignPlatform(contextOfKind("MANAGED")));
+        assertFalse(CommandService.isForeignPlatform(contextOfKind("REMOTE")));
+        assertFalse(CommandService.isForeignPlatform(null));
+        assertTrue(CommandService.isCdpContext(contextOfKind("cdp")));
+        assertFalse(CommandService.isCdpContext(contextOfKind("EXTERNAL")));
+    }
+
+    @Test
+    void theHiveServiceOfAnotherPlatformIsNamedAfterItNotAfterTheClusterAmbariManages() {
+        Map<String, Object> params = new java.util.LinkedHashMap<>(Map.of("_cluster", "clemlabtest"));
+        ResolvedContext cdp = contextOfKind("CDP");
+        cdp.setId("prod-vagrant");
+        cdp.setClusterName("VAGRANT");
+        assertEquals("hive-vagrant", CommandService.defaultOmHiveServiceName(params, cdp));
+
+        ResolvedContext external = contextOfKind("EXTERNAL");
+        external.setId("samba-ad");
+        assertEquals("hive-samba-ad", CommandService.defaultOmHiveServiceName(params, external));
+
+        // The cluster Ambari manages keeps its name.
+        assertEquals("hive-clemlabtest", CommandService.defaultOmHiveServiceName(params, contextOfKind("MANAGED")));
+        assertEquals("hive-clemlabtest", CommandService.defaultOmHiveServiceName(params, null));
+    }
 }

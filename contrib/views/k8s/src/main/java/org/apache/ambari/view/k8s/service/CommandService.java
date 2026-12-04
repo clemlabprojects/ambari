@@ -3786,6 +3786,11 @@ public class CommandService {
         // the toggle off, the account an earlier deploy gave the release is taken back.
         List<String> warnings = new ArrayList<>(rangerAuditWarnings);
         try {
+            wireOpenMetadataTagPush(request, params, effectiveValues, rangerCtx);
+        } catch (RuntimeException e) {
+            LOG.warn("OpenMetadata tag push wiring failed for release {}: {}", request.getReleaseName(), e.toString());
+        }
+        try {
             warnings.addAll(applyTagSyncRangerAccount(request, params, effectiveValues, rangerCtx, externalRangerUrl,
                     ambariActionClient, cluster));
         } catch (IllegalArgumentException | IllegalStateException refused) {
@@ -3824,8 +3829,81 @@ public class CommandService {
     static boolean tagSyncProjectorRuns(Map<String, Object> effectiveValues) {
         Object enabled = ConfigResolutionService.getByDottedPath(effectiveValues, "tagSync.enabled");
         Object accessControl = ConfigResolutionService.getByDottedPath(effectiveValues, "accessControl.type");
+        Object source = ConfigResolutionService.getByDottedPath(effectiveValues, OM_TAG_PUSH_SOURCE_PATH);
         return enabled != null && "true".equalsIgnoreCase(String.valueOf(enabled).trim())
-                && accessControl != null && "ranger".equals(String.valueOf(accessControl).trim());
+                && ((accessControl != null && "ranger".equals(String.valueOf(accessControl).trim()))
+                // OpenMetadata's direct tag push (see wireOpenMetadataTagPush): no access control of its own.
+                || (source != null && OM_TAG_PUSH_SOURCE.equals(String.valueOf(source).trim())));
+    }
+
+    /** Where KDPS marks the values of an OpenMetadata release whose tags a job pushes to Ranger itself. */
+    static final String OM_TAG_PUSH_SOURCE_PATH = "tagSync.source";
+    static final String OM_TAG_PUSH_SOURCE = "openmetadata";
+
+    /** The Secret the tag push job reads the OpenMetadata bot token from, written once OpenMetadata is installed. */
+    static String omTagPushTokenSecret(String release) {
+        return release + "-tagsync-om-token";
+    }
+
+    /** Whether a context is a Cloudera cluster, whose Ranger TagSync has no OpenMetadata source. */
+    static boolean isCdpContext(org.apache.ambari.view.k8s.model.ResolvedContext rc) {
+        return rc != null && "CDP".equalsIgnoreCase(stringValue(rc.getKind()));
+    }
+
+    /**
+     * Whether a context is another platform than the cluster this Ambari manages: its Ranger TagSync and its Atlas
+     * are not Ambari services of this cluster, so nothing about them may be read from or written to this cluster.
+     */
+    static boolean isForeignPlatform(org.apache.ambari.view.k8s.model.ResolvedContext rc) {
+        return rc != null && ("EXTERNAL".equalsIgnoreCase(stringValue(rc.getKind())) || isCdpContext(rc));
+    }
+
+    /**
+     * Turns the OpenMetadata chart's tag push job ({@code tagSync}) on for a release whose Ranger TagSync is on
+     * ({@code ranger.tagSync.enabled}) on a CDP context, and off otherwise.
+     * <p>
+     * On an ODP cluster Ranger TagSync reads OpenMetadata itself (its OpenMetadata source, registered by
+     * {@code OM_RANGER_TAGSYNC_REGISTER}) and the job is not wanted. The TagSync of a Cloudera cluster has no such
+     * source and KDPS cannot add one, so there the release pushes its tags through Ranger Admin's tag REST interface:
+     * to the context's Hive service, as the release's own Ranger account ({@link #applyTagSyncRangerAccount}, which
+     * reads the values this method sets).
+     *
+     * @param effectiveValues the values of the deploy, changed as the overrides are
+     */
+    void wireOpenMetadataTagPush(HelmDeployRequest request, Map<String, Object> params,
+                                 Map<String, Object> effectiveValues,
+                                 org.apache.ambari.view.k8s.model.ResolvedContext rangerCtx) {
+        if (!"OPENMETADATA".equalsIgnoreCase(stringValue(request.getServiceKey()))) {
+            return;
+        }
+        Object tagSync = ConfigResolutionService.getByDottedPath(effectiveValues, "ranger.tagSync.enabled");
+        boolean wanted = tagSync != null && "true".equalsIgnoreCase(String.valueOf(tagSync).trim())
+                && isCdpContext(rangerCtx);
+        Object now = ConfigResolutionService.getByDottedPath(effectiveValues, "tagSync.enabled");
+        boolean on = now != null && "true".equalsIgnoreCase(String.valueOf(now).trim());
+        if (!wanted) {
+            if (on) {
+                // Deployed earlier on a CDP context, or with the switch on: the job goes away with this deploy.
+                setValue(params, effectiveValues, "tagSync.enabled", "false");
+                LOG.info("OpenMetadata tag push: turned off for {}/{}", request.getNamespace(), request.getReleaseName());
+            }
+            return;
+        }
+        Map<String, String> resolved = rangerCtx.getResolvedFields();
+        String hiveService = resolved == null ? "" : stringValue(resolved.get("hive.rangerServiceName"));
+        setValue(params, effectiveValues, "tagSync.enabled", "true");
+        setValue(params, effectiveValues, OM_TAG_PUSH_SOURCE_PATH, OM_TAG_PUSH_SOURCE);
+        setValue(params, effectiveValues, "tagSync.ranger.hiveService", hiveService.isBlank() ? "cm_hive" : hiveService);
+        setValue(params, effectiveValues, "tagSync.openmetadata.tokenSecretName",
+                omTagPushTokenSecret(request.getReleaseName()));
+        LOG.info("OpenMetadata tag push: {}/{} is on CDP context '{}', whose Ranger TagSync cannot read OpenMetadata; "
+                + "a job of the release writes its tags on Ranger service '{}'", request.getNamespace(),
+                request.getReleaseName(), stringValue(rangerCtx.getName()), hiveService.isBlank() ? "cm_hive" : hiveService);
+    }
+
+    private void setValue(Map<String, Object> params, Map<String, Object> effectiveValues, String path, String value) {
+        this.commandUtils.addOverride(params, path, value);
+        putDotted(effectiveValues, path, value);
     }
 
     /**
@@ -15775,7 +15853,8 @@ public class CommandService {
         String externalRangerUrl = "";
         String externalRangerMode = "";
         String externalRangerSecretName = "";
-        boolean external = rc != null && "EXTERNAL".equalsIgnoreCase(stringValue(rc.getKind()));
+        // A CDP cluster's Ranger TagSync is no more this Ambari's than an external one's.
+        boolean external = isForeignPlatform(rc);
         if (external) {
             externalRangerUrl = stringValue(rc.getRangerUrl());
             if (externalRangerUrl.isEmpty()) {
@@ -15865,6 +15944,26 @@ public class CommandService {
         }
         String tokenExpiresAt = String.valueOf(botToken.expiresAt());
 
+        if (external && isCdpContext(rc)) {
+            // A Cloudera TagSync has no OpenMetadata source to register: the release's own job pushes the tags to
+            // Ranger (wireOpenMetadataTagPush). It needs the bot token, which exists only now that OpenMetadata runs.
+            String tokenSecret = omTagPushTokenSecret(releaseName);
+            kubernetesService.createOrUpdateOpaqueSecret(namespace, tokenSecret,
+                    Map.of("token", jwt.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            LOG.info("OM_RANGER_TAGSYNC_REGISTER (CDP) source='{}' rangerUrl='{}': nothing to register in the "
+                    + "cluster's Ranger TagSync; bot token written to Secret {}/{} for the release's tag push job",
+                    entryKey, externalRangerUrl, namespace, tokenSecret);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("mode", "direct-push");
+            result.put("sourceKey", entryKey);
+            result.put("externalRangerUrl", externalRangerUrl);
+            result.put("tokenSecretName", tokenSecret);
+            result.put("tokenExpiresAt", tokenExpiresAt);
+            result.put("note", "The Ranger TagSync of a Cloudera cluster cannot read OpenMetadata: the release's "
+                    + "tag-push job writes the tags to Ranger itself.");
+            if (!warnings.isEmpty()) result.put("warnings", warnings);
+            return gson.toJson(result);
+        }
         if (external) {
             // No Ambari mutation, no restart. Surface what the operator must apply. We can't read the
             // foreign cluster's config, so no current sources to merge with.
@@ -15974,7 +16073,7 @@ public class CommandService {
         String baseUriStr = stringValue(childParams.get("_baseUri"));
         if (cluster.isBlank() || baseUriStr.isBlank()) return gson.toJson(result);
         org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(childParams);
-        if (rc != null && "EXTERNAL".equalsIgnoreCase(stringValue(rc.getKind()))) {
+        if (isForeignPlatform(rc)) {
             // An external platform's Ranger TagSync is configured by its operator (KDPS only ever rendered a
             // snippet for it): this cluster's ranger-tagsync-site says nothing about it.
             return gson.toJson(result);
@@ -16209,6 +16308,13 @@ public class CommandService {
                 }
                 credsSource = "kdps-secret:" + kdpsSecret;
             }
+        }
+        if (atlasPassword.isBlank() && isForeignPlatform(rc)) {
+            throw new IllegalStateException("OpenMetadata cannot sign in to the Atlas of platform context '"
+                    + stringValue(rc.getName()) + "' (" + atlasHostPort + "): the context holds no Atlas account. KDPS "
+                    + "does not create accounts in an Atlas it does not manage. Enter the Atlas user and password in "
+                    + "the context (Atlas section), or name a Secret with 'username' and 'password' in "
+                    + "atlasFederation.existingSecret, then run the Atlas federation action again.");
         }
         if (atlasPassword.isBlank()) {
             throw new IllegalStateException("Atlas password not found — set atlasFederation.password in the wizard, "
@@ -17192,11 +17298,19 @@ public class CommandService {
 
     /**
      * Default OpenMetadata service name for the platform's Hive: {@code hive-<cluster>}, the cluster
-     * being the Ambari cluster of a managed context (or the context's cluster name), else {@code hive-odp}.
+     * being the Ambari cluster of a managed context, or the cluster (else the id) of a CDP or external context,
+     * else {@code hive-odp}.
      */
     static String defaultOmHiveServiceName(Map<String, Object> childParams,
             org.apache.ambari.view.k8s.model.ResolvedContext rc) {
         String cluster = childParams == null ? "" : stringValue(childParams.get("_cluster"));
+        if (isForeignPlatform(rc)) {
+            // The Hive of another platform is not this Ambari's cluster's: named after the context's cluster, else
+            // after the context itself.
+            cluster = stringValue(rc.getClusterName());
+            if (cluster.isBlank()) cluster = stringValue(rc.getId());
+            if (cluster.isBlank()) cluster = stringValue(rc.getName());
+        }
         if (cluster.isBlank() && rc != null && rc.getClusterName() != null) cluster = rc.getClusterName().trim();
         cluster = cluster.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "-");
         return cluster.isBlank() ? "hive-odp" : "hive-" + cluster;
@@ -17366,6 +17480,17 @@ public class CommandService {
         if (cluster == null || cluster.isBlank() || ambariActionClient == null) {
             LOG.info("Atlas federation dispatch: no Ambari cluster context — external Atlas only path, "
                     + "queueing OM_ATLAS_FEDERATION_REGISTER with operator-supplied creds.");
+            return;
+        }
+        // The Atlas that counts is the selected context's. On an external or CDP context it is not an Ambari service
+        // of this cluster, whatever this cluster runs: nothing is provisioned in, nor restarted on, this cluster's
+        // Atlas, and OpenMetadata signs in to the context's Atlas with the account the context holds.
+        org.apache.ambari.view.k8s.model.ResolvedContext selected = resolvePlatformContextForStep(params);
+        if (isForeignPlatform(selected)) {
+            LOG.info("Atlas federation dispatch: platform context '{}' is {} — its Atlas is not managed by this "
+                    + "Ambari; no federation user is provisioned and no Atlas is restarted. "
+                    + "OM_ATLAS_FEDERATION_REGISTER uses the context's Atlas account.",
+                    stringValue(selected.getName()), stringValue(selected.getKind()));
             return;
         }
         // Detect whether Atlas is Ambari-managed by probing for ATLAS_SERVER hosts.
