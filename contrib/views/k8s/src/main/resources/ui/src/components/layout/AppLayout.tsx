@@ -19,7 +19,7 @@
 // ui/src/components/layout/AppLayout.tsx
 import React from 'react';
 import { Layout, Menu, Tag, Alert, Button, Breadcrumb, Tooltip, Space, Badge, Skeleton } from 'antd';
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   BellOutlined,
   QuestionCircleOutlined,
@@ -109,6 +109,7 @@ const ROUTE_SECTIONS: Record<string, string> = {
 
 const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
+  const navigate = useNavigate();
   const { status, error, fetchData, checkLiveness, connectionMessage, nodesRestricted } = useClusterStatus();
   const { permissions } = usePermissions();
   // The tour of the view: by itself on an administrator's first visit, and from the help button.
@@ -419,6 +420,11 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       <BackgroundOperationsModal
         open={isOperationsModalOpen}
         onClose={() => setIsOperationsModalOpen(false)}
+        onAutoClose={() => {
+          // The operations that were running ended applied: the modal closes on the releases, read again.
+          setIsOperationsModalOpen(false);
+          navigate('/helm', { state: { refreshReleases: Date.now() } });
+        }}
       />
     </Layout>
   );

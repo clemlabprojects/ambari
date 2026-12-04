@@ -19,7 +19,7 @@
 // ui/src/pages/HelmReleasesPage.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Typography, Button, Table, Input, Space, Modal, message, Dropdown, Skeleton, Result, Tag, Tooltip, Switch, Descriptions, Row, Col, Progress, Radio, Select } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { getServiceSummaries, getReleaseValues, uninstallHelm, getReleaseKdpsObjects, getReleaseExternalRegistrations, type ExternalCleanupMode, type ExternalCleanupReport, getHelmReleases, getReleaseStatus, submitHelmDeploy, regenerateReleaseKeytabs, reapplyReleaseRangerRepository, registerReleaseOidcClient, getReleaseActionRefusals, upgradeReleaseChart, rollbackReleaseToRevision, getReleaseHistory, getReleaseTlsState, renewReleaseTls, triggerReplayableAction, checkReleaseAtlasFederation, fixRestartAtlasFederation, getAmbariRequestProgress, adoptRelease, retryReleaseReconcile, type AtlasFederationCheck, type ReleaseTlsEntry, type ReplayableAction } from '../api/client';
 import { EXTERNAL_CLEANUP_CHOICES, UNINSTALL_POLARIS_REVOCATION, uninstallExternalRemovals, uninstallFollowUps, uninstallKdpsObjectRemovals, uninstallSignInRemovals } from '../utils/uninstallFollowUps';
 import type { HelmHistoryEntry } from '../api/client';
@@ -318,6 +318,12 @@ const HelmReleasesPage: React.FC = () => {
       setIsLoading(false);
     }
   }, [pageIndex, pageSize, showAllReleases, scope, clusters]);
+
+  // Sent here by an operation that ended elsewhere (the header's Operations modal): the list is read again.
+  const refreshAsked = (useLocation().state as { refreshReleases?: number } | null)?.refreshReleases;
+  useEffect(() => {
+    if (refreshAsked) void fetchReleases(1, pageSize, !showAllReleases, scope);
+  }, [refreshAsked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The releases listed again, from the first page, when the clusters are known or another scope is chosen.
   const clusterIds = clusters.map(c => c.id).join(',');
@@ -1788,8 +1794,10 @@ const HelmReleasesPage: React.FC = () => {
               }}
               watchCommandId={watchedCommandId}
               onAutoClose={() => {
-                fetchReleases(pageIndex, pageSize);
+                // The operation ended applied: back to the releases, read again.
+                setIsCommandDrawerOpen(false);
                 setWatchedCommandId(undefined);
+                fetchReleases(pageIndex, pageSize);
               }}
             />
             <Modal

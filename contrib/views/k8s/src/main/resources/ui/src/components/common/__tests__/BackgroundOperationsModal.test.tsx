@@ -227,6 +227,60 @@ describe('BackgroundOperationsModal', () => {
     expect(screen.queryByText('Committed to Git, not applied yet')).toBeNull();
   }, 10000);
 
+  describe('opened from the header, following no operation in particular', () => {
+    const operation = (state: string, extra: Record<string, unknown> = {}) => ({
+      id: 'op-1', state, percent: state === 'RUNNING' ? 40 : 100, step: 0, message: 'Upgrade release trino',
+      type: 'HELM_DEPLOY', hasChildren: false, createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(), ...extra,
+    } as any);
+
+    const openThenEnd = async (ended: any) => {
+      (listCommands as jest.Mock).mockResolvedValue([operation('RUNNING')]);
+      (getCommandStatus as jest.Mock).mockResolvedValue(operation('RUNNING'));
+      const onAutoClose = jest.fn();
+      render(<BackgroundOperationsModal open onClose={() => undefined} onAutoClose={onAutoClose} />);
+      await screen.findByText('Upgrade release trino');
+      (listCommands as jest.Mock).mockResolvedValue([ended]);
+      (getCommandStatus as jest.Mock).mockResolvedValue(ended);
+      return onAutoClose;
+    };
+
+    it('closes once the operation that was running has ended applied', async () => {
+      const onAutoClose = await openThenEnd(operation('SUCCEEDED'));
+
+      await waitFor(() => expect(onAutoClose).toHaveBeenCalledTimes(1), { timeout: 8000 });
+    }, 15000);
+
+    it('stays open on an operation that failed', async () => {
+      const onAutoClose = await openThenEnd(operation('FAILED'));
+
+      await screen.findByText('FAILED', {}, { timeout: 8000 });
+      expect(onAutoClose).not.toHaveBeenCalled();
+    }, 15000);
+
+    it('stays open on an operation that left something to read', async () => {
+      const onAutoClose = await openThenEnd(
+        operation('SUCCEEDED', { result: { notices: ['Its password is in the Secret bi/bi-admin.'] } }));
+
+      // The refresh reads the operation, now ended, more than once.
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      expect((getCommandStatus as jest.Mock).mock.calls.length).toBeGreaterThan(1);
+      expect(onAutoClose).not.toHaveBeenCalled();
+    }, 15000);
+
+    it('does not close when nothing was running: the operator is reading past operations', async () => {
+      (listCommands as jest.Mock).mockResolvedValue([operation('SUCCEEDED')]);
+      (getCommandStatus as jest.Mock).mockResolvedValue(operation('SUCCEEDED'));
+      const onAutoClose = jest.fn();
+
+      render(<BackgroundOperationsModal open onClose={() => undefined} onAutoClose={onAutoClose} />);
+      await screen.findByText('Upgrade release trino');
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+
+      expect(onAutoClose).not.toHaveBeenCalled();
+    }, 15000);
+  });
+
   describe('Abort', () => {
     const running = {
       id: 'cmd-abort', state: 'RUNNING', percent: 40, step: 0, message: 'Install release trino', type: 'TEST',

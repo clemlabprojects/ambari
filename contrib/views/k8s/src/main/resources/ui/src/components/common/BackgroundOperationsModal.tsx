@@ -26,6 +26,12 @@ type BackgroundOperationsModalProps = {
   open: boolean;
   onClose: () => void;
   watchCommandId?: string;
+  /**
+   * Called once the operation the modal was opened for has ended applied, with nothing left for the operator to
+   * read: the caller closes the modal and shows the releases. With `watchCommandId` that operation is the watched
+   * one; without it, the operations that were running while the modal was open, once the last of them has ended.
+   * Never called for an operation that failed or was cancelled, that waits for a merge, or that left a notice.
+   */
   onAutoClose?: () => void;
 };
 
@@ -418,6 +424,24 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
     endOpenedRef.current = true;
     if (selectedIdRef.current !== watched.id) void selectOperation(watched);
   }, [open, watchCommandId, commands]);
+
+  // Opened from the header, the modal follows no operation in particular: it closes once every operation it saw
+  // running has ended applied. An operation that failed, waits for a merge or left a notice keeps it open.
+  const seenRunningRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!open) {
+      seenRunningRef.current = new Set();
+      return;
+    }
+    if (watchCommandId || !onAutoClose) return;
+    commands.forEach((row) => { if (!isTerminal(row)) seenRunningRef.current.add(row.id); });
+    const seen = commands.filter((row) => seenRunningRef.current.has(row.id));
+    if (seen.length === 0 || seen.some((row) => !isTerminal(row))) return;
+    seenRunningRef.current = new Set();
+    if (seen.every((row) => row.state === 'SUCCEEDED' && !waitingForMerge(row) && operationNotices(row).length === 0)) {
+      onAutoClose();
+    }
+  }, [open, watchCommandId, commands]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // (The Logs panel shows the operation's aggregate root log directly — no per-step auto-selection.)
 
