@@ -20,12 +20,12 @@ import React, { useEffect, useState } from "react";
 import type { ColumnsType } from "antd/es/table";
 import {
   Form, Input, Select, Button, Table, Space, Popconfirm,
-  Tooltip, message, Alert, Tag, Modal, Typography, Descriptions, Switch,
+  Tooltip, message, Alert, Tag, Modal, Typography, Descriptions, Switch, Collapse, Divider,
 } from "antd";
 import {
   DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined, ApiOutlined,
   DatabaseOutlined, SafetyCertificateOutlined, KeyOutlined, LockOutlined,
-  CloudServerOutlined,
+  CloudServerOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleOutlined,
 } from "@ant-design/icons";
 import {
   getContexts, saveContext, deleteContext, getResolvedContext, getContextSchema,
@@ -34,12 +34,18 @@ import {
   type RemoteProbeResult,
 } from "../api/client";
 import { storageKey, storedValue } from "../utils/contextFieldKeys";
+import {
+  SECTIONS, sectionOf, tierOf, discovers, kdcFieldShown, principalWithRealm, principalWithoutRealm,
+  discoveredValues, type SectionKey,
+} from "../utils/contextSections";
 import "./Page.css";
 
 const { Title, Text, Paragraph } = Typography;
 
 /** The kerberos capability's group of KDC account fields (kerberos.json), where its Test button goes. */
 const KDC_ACCOUNT_GROUP = "KDC account (release principals)";
+
+const filledValue = (value: unknown): boolean => value !== undefined && value !== null && value !== "";
 
 export default function ContextsPage() {
   const [contexts, setContexts] = useState<PlatformContext[]>([]);
@@ -62,6 +68,14 @@ export default function ContextsPage() {
   const [kdcTest, setKdcTest] = useState<{ loading?: boolean; ok?: boolean; text?: string } | null>(null);
   const [preflightLoadingId, setPreflightLoadingId] = useState<string | null>(null);
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  // The edit dialog shows one section at a time; every section stays mounted so its values are submitted.
+  const [activeSection, setActiveSection] = useState<SectionKey>("connection");
+  // Sections holding a field the last submit refused.
+  const [sectionErrors, setSectionErrors] = useState<SectionKey[]>([]);
+  // The check of the saved Ranger / Atlas connection run from its own section.
+  const [componentCheck, setComponentCheck] =
+    useState<Record<string, { loading?: boolean; ok?: boolean; text?: string }>>({});
+  const allValues = Form.useWatch([], form) as Record<string, any> | undefined;
 
   const handlePreflight = async (c: PlatformContext) => {
     setPreflightLoadingId(c.id);
@@ -198,75 +212,233 @@ export default function ContextsPage() {
         .map((f) => ({ cap, f })));
   const cdpCapabilityFields = () => capabilityFieldsForKind("CDP");
 
-  // Render capability schema fields (flattened to {cap, capLabel, f}) grouped by their `group`
-  // (Security/Auth, Hive, Atlas, Ranger). Shared by the EXTERNAL and CDP forms so both render identically.
-  const renderCapabilityGroups = (
-    entries: Array<{ cap: string; capLabel: string; f: any }>
-  ): React.ReactNode => {
-    if (!entries.length) return null;
-    const groupOf = (e: (typeof entries)[number]) => e.f.group || e.capLabel;
-    const preferred = ["Security & Authentication", "Hive", "Atlas", "Ranger"];
-    const order: string[] = [];
-    entries.forEach((e) => { const g = groupOf(e); if (!order.includes(g)) order.push(g); });
-    order.sort((a, b) => {
-      const ia = preferred.indexOf(a); const ib = preferred.indexOf(b);
-      if (ia === -1 && ib === -1) return 0;
-      if (ia === -1) return 1;
-      if (ib === -1) return -1;
-      return ia - ib;
-    });
-    return order.map((g) => (
-      <div key={g}>
-        <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 4, fontWeight: 600 }}>
-          {g}
-        </Paragraph>
-        {g === KDC_ACCOUNT_GROUP && editing && (
-          <div style={{ marginBottom: 12 }}>
-            <Space wrap>
-              <Button size="small" icon={<KeyOutlined />} loading={kdcTest?.loading} onClick={async () => {
-                setKdcTest({ loading: true });
-                try {
-                  const r = await testContextKdcAccount(editing.id);
-                  setKdcTest({ ok: r.ok, text: r.ok ? r.message : r.error });
-                } catch (e: any) {
-                  setKdcTest({ ok: false, text: e?.message || "The test could not be run." });
-                }
-              }}>Test the saved KDC account</Button>
-              <Text type="secondary">Tests what is saved: save your changes first.</Text>
-            </Space>
-            {kdcTest?.text && (
-              <Alert type={kdcTest.ok ? "success" : "error"} showIcon message={kdcTest.text} style={{ marginTop: 8 }} />
-            )}
-          </div>
+  /** Capability fields the form of this kind offers, in schema order. */
+  const kindEntries = (kind: string | undefined) =>
+    (kind === "CDP" || kind === "REMOTE" ? capabilityFieldsForKind(kind) : externalFields())
+      .map(({ cap, f }) => ({ cap: cap.capability, capLabel: cap.label || cap.capability, f }));
+
+  /** The realm the KDC account is in: the one typed in the form, else the one discovered for the saved context. */
+  const contextRealm = (values?: Record<string, any>): string | undefined => {
+    const typed = (values ?? allValues)?.[fieldKey("kerberos", "realm")];
+    if (typeof typed === "string" && typed.trim()) return typed.trim();
+    const found = editing ? resolved[editing.id]?.resolvedFields?.["kerberos.realm"] : undefined;
+    return typeof found === "string" && found ? found : undefined;
+  };
+
+  /** Form item names of a section's fixed (non-capability) fields, for its status and its errors. */
+  const FIXED_FIELDS: Partial<Record<SectionKey, string[]>> = {
+    connection: ["id", "name", "description", "kind", "remoteAmbariUrl", "remoteUsername", "remotePassword",
+      "cmUrl", "cmUsername", "cmPassword", "clusterName", "verifySsl", "autoConfigureRemote"],
+    ranger: ["rangerAdminUsername", "rangerAdminPassword", "rangerHiveService"],
+    atlas: ["federationUser", "federationPassword"],
+  };
+
+  /** The section a form item belongs to. */
+  const sectionOfFormItem = (name: string): SectionKey => {
+    for (const [section, names] of Object.entries(FIXED_FIELDS)) {
+      if (names!.includes(name)) return section as SectionKey;
+    }
+    const split = name.indexOf("__");
+    return split > 0 ? sectionOf(name.slice(0, split)) : "connection";
+  };
+
+  /** One capability field as a form item. A KDC-account field irrelevant to the chosen KDC type is hidden. */
+  const renderField = (cap: string, f: any): React.ReactNode => {
+    const key = fieldKey(cap, f.name);
+    const value = allValues?.[key];
+    const realm = contextRealm();
+    let input: React.ReactNode;
+    let rules: any[] | undefined;
+    if (cap === "kerberos" && f.name === "kdcAdminPrincipal") {
+      input = <Input placeholder={realm ? "account name" : f.placeholder} addonAfter={realm ? `@${realm}` : undefined} />;
+      rules = [{
+        validator: (_: unknown, v: string) => (!v || realm || v.includes("@")
+          ? Promise.resolve()
+          : Promise.reject(new Error("Type the full principal (account@REALM): the realm of this context is not known yet."))),
+      }];
+    } else if (f.type === "password") {
+      input = <Input.Password placeholder={editing && f.secret ? "(unchanged)" : f.placeholder} autoComplete="new-password" />;
+    } else if (f.type === "enum") {
+      input = <Select options={(f.options || []).map((o: string) => ({ value: o, label: o }))} />;
+    } else if (f.type === "boolean") {
+      input = <Select options={[{ value: true, label: "true" }, { value: false, label: "false" }]} />;
+    } else if (f.type === "textarea") {
+      input = <Input.TextArea rows={8} placeholder={f.placeholder} style={{ fontFamily: "var(--mono, monospace)", fontSize: 12 }} />;
+    } else {
+      input = <Input placeholder={f.placeholder} />;
+    }
+    if (cap === "kerberos" && f.name === "realm") {
+      rules = [{
+        warningOnly: true,
+        validator: (_: unknown, v: string) => (v && v !== v.toUpperCase()
+          ? Promise.reject(new Error("Kerberos realms are normally upper-case, and a KDC looks them up case-sensitively."))
+          : Promise.resolve()),
+      }];
+    }
+    const hidden = cap === "kerberos"
+      && !kdcFieldShown(f.name, allValues?.[fieldKey("kerberos", "kdcType")], value);
+    return (
+      <Form.Item key={key} name={key} label={f.label || f.name} tooltip={f.help} hidden={hidden} rules={rules}>
+        {input}
+      </Form.Item>
+    );
+  };
+
+  /** The KDC account test, and what the chosen KDC type asks of the Ambari host. */
+  const renderKdcAccountTools = (): React.ReactNode => (
+    <div style={{ marginBottom: 12 }}>
+      {allValues?.[fieldKey("kerberos", "kdcType")] === "ipa" && (
+        <Alert type="info" showIcon style={{ marginBottom: 8 }}
+          message="FreeIPA is driven with the ipa client installed on the Ambari server host. For a FreeIPA domain that host is not enrolled in, paste that domain's CA certificate below, unless Ambari's truststore already trusts it." />
+      )}
+      {editing && (
+        <Space wrap>
+          <Button size="small" icon={<KeyOutlined />} loading={kdcTest?.loading} onClick={async () => {
+            setKdcTest({ loading: true });
+            try {
+              const r = await testContextKdcAccount(editing.id);
+              setKdcTest({ ok: r.ok, text: r.ok ? r.message : r.error });
+            } catch (e: any) {
+              setKdcTest({ ok: false, text: e?.message || "The test could not be run." });
+            }
+          }}>Test the saved KDC account</Button>
+          <Text type="secondary">Tests what is saved: save your changes first.</Text>
+        </Space>
+      )}
+      {kdcTest?.text && (
+        <Alert type={kdcTest.ok ? "success" : "error"} showIcon message={kdcTest.text} style={{ marginTop: 8 }} />
+      )}
+    </div>
+  );
+
+  /** Checks the saved context's Ranger or Atlas connection and keeps the answer in that section. */
+  const renderComponentCheck = (component: "Ranger" | "Atlas"): React.ReactNode => {
+    if (!editing) return null;
+    const state = componentCheck[component];
+    return (
+      <div style={{ marginBottom: 12 }}>
+        <Space wrap>
+          <Button size="small" icon={<SafetyCertificateOutlined />} loading={state?.loading} onClick={async () => {
+            setComponentCheck((c) => ({ ...c, [component]: { loading: true } }));
+            try {
+              const r = await preflightContext(editing.id);
+              const chk = (r.checks || []).find((x: any) => x.component === component);
+              setComponentCheck((c) => ({ ...c, [component]: chk
+                ? { ok: chk.skipped ? undefined : !!chk.ok, text: chk.message }
+                : { ok: false, text: r.error || `No ${component} check was run.` } }));
+            } catch (e: any) {
+              setComponentCheck((c) => ({ ...c, [component]: { ok: false, text: e?.message || "The check could not be run." } }));
+            }
+          }}>Check the saved {component} connection</Button>
+          <Text type="secondary">Checks what is saved: save your changes first.</Text>
+        </Space>
+        {state?.text && (
+          <Alert type={state.ok === undefined ? "info" : state.ok ? "success" : "error"} showIcon message={state.text}
+            style={{ marginTop: 8 }} />
         )}
-        {entries.filter((e) => groupOf(e) === g).map(({ cap, f }) => {
-          const key = fieldKey(cap, f.name);
-          let input: React.ReactNode;
-          if (f.type === "password") {
-            input = <Input.Password placeholder={editing && f.secret ? "(unchanged)" : f.placeholder} />;
-          } else if (f.type === "enum") {
-            input = <Select options={(f.options || []).map((o: string) => ({ value: o, label: o }))} />;
-          } else if (f.type === "boolean") {
-            input = <Select options={[{ value: true, label: "true" }, { value: false, label: "false" }]} />;
-          } else if (f.type === "textarea") {
-            input = <Input.TextArea rows={8} placeholder={f.placeholder} style={{ fontFamily: "var(--mono, monospace)", fontSize: 12 }} />;
-          } else {
-            input = <Input placeholder={f.placeholder} />;
-          }
+      </div>
+    );
+  };
+
+  /**
+   * One section of the dialog: what was discovered, the section's own fields, then its overrides and advanced
+   * settings folded. Rendered even when another section is shown, so that its values are submitted.
+   */
+  const renderSection = (key: SectionKey, fixed?: React.ReactNode): React.ReactNode => {
+    const entries = kindEntries(watchedKind).filter((e) => sectionOf(e.cap) === key);
+    const tier = (e: (typeof entries)[number]) => tierOf(e.cap, e.f.name, watchedKind, e.f.secret);
+    const main = entries.filter((e) => tier(e) === "main");
+    const overrides = entries.filter((e) => tier(e) === "override");
+    const advanced = entries.filter((e) => tier(e) === "advanced");
+    const source = watchedKind === "CDP" ? "Cloudera Manager" : "the remote Ambari";
+    const found = editing && discovers(watchedKind)
+      ? discoveredValues(resolved[editing.id]?.resolvedFields).filter((d) => {
+          if (d.section !== key) return false;
+          const e = entries.find((x) => x.cap === d.capability && x.f.name === d.name);
+          // A value the operator typed is shown in its own field, not as discovered.
+          return !e || (tier(e) !== "main" && !filledValue(storedValue(editing.config, watchedKind, e.f)));
+        })
+      : [];
+    const labelOf = (d: (typeof found)[number]) =>
+      schema.find((c) => c.capability === d.capability)?.fields?.find((f) => f.name === d.name)?.label || d.name;
+    const setCount = (list: typeof entries) =>
+      list.filter((e) => filledValue(allValues?.[fieldKey(e.cap, e.f.name)])).length;
+    const folds = [
+      overrides.length > 0 && {
+        key: "overrides", forceRender: true,
+        label: `Override discovered values${setCount(overrides) ? ` (${setCount(overrides)} set)` : ""}`,
+        children: (
+          <>
+            <Paragraph type="secondary" style={{ fontSize: 12 }}>
+              Leave blank to use what {source} reports.
+            </Paragraph>
+            {overrides.map((e) => renderField(e.cap, e.f))}
+          </>
+        ),
+      },
+      advanced.length > 0 && {
+        key: "advanced", forceRender: true,
+        label: `Advanced${setCount(advanced) ? ` (${setCount(advanced)} set)` : ""}`,
+        children: <>{advanced.map((e) => renderField(e.cap, e.f))}</>,
+      },
+    ].filter(Boolean) as any[];
+    let lastGroup: string | undefined;
+    return (
+      <div key={key} data-section={key} style={{ display: activeSection === key ? "block" : "none" }}>
+        {found.length > 0 && (
+          <Descriptions size="small" column={1} bordered style={{ marginBottom: 16 }}
+            title={<Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>From {source}</Text>}>
+            {found.map((d) => (
+              <Descriptions.Item key={`${d.capability}.${d.name}`} label={labelOf(d)}>
+                <Text style={{ wordBreak: "break-all" }}>{d.value}</Text>
+              </Descriptions.Item>
+            ))}
+          </Descriptions>
+        )}
+        {fixed}
+        {main.map((e, index) => {
+          const group = e.f.group || e.capLabel;
+          const heading = index > 0 && group !== lastGroup;
+          const kdcStart = group === KDC_ACCOUNT_GROUP && group !== lastGroup;
+          lastGroup = group;
           return (
-            <Form.Item key={key} name={key} label={f.label || f.name} tooltip={f.help}>
-              {input}
-            </Form.Item>
+            <React.Fragment key={fieldKey(e.cap, e.f.name)}>
+              {heading && <Divider orientation="left" orientationMargin={0} plain>{group}</Divider>}
+              {kdcStart && renderKdcAccountTools()}
+              {renderField(e.cap, e.f)}
+            </React.Fragment>
           );
         })}
+        {key === "ranger" && renderComponentCheck("Ranger")}
+        {key === "atlas" && renderComponentCheck("Atlas")}
+        {folds.length > 0 && <Collapse ghost size="small" items={folds} style={{ marginTop: 4 }} />}
       </div>
-    ));
+    );
+  };
+
+  /** The sections this kind of context has something in. */
+  const sectionsForKind = (): Array<{ key: SectionKey; label: string }> => {
+    const used = new Set<SectionKey>(kindEntries(watchedKind).map((e) => sectionOf(e.cap)));
+    used.add("connection");
+    if (watchedKind === "CDP") { used.add("ranger"); used.add("atlas"); }
+    return SECTIONS.filter((section) => used.has(section.key));
+  };
+
+  /** How many of a section's fields hold a value, counting what was discovered for it. */
+  const sectionFilled = (key: SectionKey): number => {
+    const typed = Object.entries(allValues || {})
+      .filter(([name, value]) => name !== "kind" && name !== "verifySsl" && name !== "autoConfigureRemote"
+        && sectionOfFormItem(name) === key && filledValue(value)).length;
+    const found = editing && discovers(watchedKind)
+      ? discoveredValues(resolved[editing.id]?.resolvedFields).filter((d) => d.section === key).length : 0;
+    return typed + found;
   };
 
   const openAdd = () => {
     setEditing(null);
     setProbeResult(null);
     setKdcTest(null);
+    setActiveSection("connection"); setSectionErrors([]); setComponentCheck({});
     form.resetFields();
     const init: any = { kind: "EXTERNAL", verifySsl: true };
     externalFields().forEach(({ cap, f }) => {
@@ -280,6 +452,7 @@ export default function ContextsPage() {
     setEditing(ctx);
     setProbeResult(null);
     setKdcTest(null);
+    setActiveSection("connection"); setSectionErrors([]); setComponentCheck({});
     form.resetFields();
     const vals: any = { id: ctx.id, name: ctx.name, kind: ctx.kind,
       clusterName: ctx.clusterName, description: ctx.description };
@@ -311,13 +484,21 @@ export default function ContextsPage() {
         if (!f.secret) vals[fieldKey(cap.capability, f.name)] = storedValue(ctx.config, "EXTERNAL", f) ?? f.default;
       });
     }
+    // The KDC account is shown without the context's realm, which the field displays after it.
+    const accountKey = fieldKey("kerberos", "kdcAdminPrincipal");
+    const realm = vals[fieldKey("kerberos", "realm")] || resolved[ctx.id]?.resolvedFields?.["kerberos.realm"];
+    vals[accountKey] = principalWithoutRealm(vals[accountKey], typeof realm === "string" ? realm : undefined);
     form.setFieldsValue(vals);
     setModalOpen(true);
   };
 
-  const onFinish = async (values: any) => {
+  const onFinish = async (submitted: any) => {
     setSaving(true);
+    setSectionErrors([]);
     try {
+      // The KDC account is saved as a full principal, in the context's realm unless another one was typed.
+      const accountKey = fieldKey("kerberos", "kdcAdminPrincipal");
+      const values = { ...submitted, [accountKey]: principalWithRealm(submitted[accountKey], contextRealm(submitted)) };
       let payload: PlatformContext;
       if (values.kind === "REMOTE") {
         // "Connect to a remote cluster": KDPS discovers the remote cluster's services from its
@@ -627,15 +808,54 @@ export default function ContextsPage() {
         title={editing ? `Edit context — ${editing.id}` : "Add context"}
         open={modalOpen}
         onOk={() => form.submit()}
+        okText="Save"
         confirmLoading={saving}
         onCancel={() => setModalOpen(false)}
-        width={640}
+        width={940}
         destroyOnClose
       >
         {editing && (resolved[editing.id]?.notices ?? []).map((n) => (
           <Alert key={n} type="warning" showIcon style={{ marginBottom: 12 }} message={n} />
         ))}
-        <Form form={form} layout="vertical" onFinish={onFinish}>
+        <Form form={form} layout="vertical" onFinish={onFinish}
+          onFinishFailed={({ errorFields }) => {
+            // A refused field may sit in a section that is not shown: mark those sections and open the first.
+            const bad = Array.from(new Set(errorFields.map((e) => sectionOfFormItem(String(e.name[0])))));
+            setSectionErrors(bad);
+            if (bad.length && !bad.includes(activeSection)) setActiveSection(bad[0]);
+          }}>
+          <div style={{ display: "flex", gap: 20, alignItems: "flex-start" }}>
+            <div role="tablist" aria-label="Context sections" style={{ flex: "0 0 190px", display: "flex", flexDirection: "column", gap: 2 }}>
+              {sectionsForKind().map((section) => {
+                const selected = activeSection === section.key;
+                const failed = sectionErrors.includes(section.key)
+                  || (section.key === "kerberos" && kdcTest?.ok === false)
+                  || (section.key === "ranger" && componentCheck.Ranger?.ok === false)
+                  || (section.key === "atlas" && componentCheck.Atlas?.ok === false);
+                const set = sectionFilled(section.key) > 0;
+                return (
+                  <button key={section.key} type="button" role="tab" aria-selected={selected}
+                    onClick={() => setActiveSection(section.key)}
+                    style={{
+                      display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8,
+                      padding: "8px 10px", border: 0, borderRadius: 6, cursor: "pointer", textAlign: "left",
+                      font: "inherit", fontWeight: selected ? 600 : 400,
+                      background: selected ? "rgba(22, 119, 255, 0.10)" : "transparent",
+                      color: selected ? "#1677ff" : "inherit",
+                    }}>
+                    <span>{section.label}</span>
+                    {failed
+                      ? <Tooltip title="Needs attention"><CloseCircleFilled style={{ color: "#ff4d4f" }} /></Tooltip>
+                      : set
+                        ? <Tooltip title="Set"><CheckCircleFilled style={{ color: "#52c41a" }} /></Tooltip>
+                        : <Tooltip title="Nothing set"><MinusCircleOutlined style={{ color: "#bfbfbf" }} /></Tooltip>}
+                  </button>
+                );
+              })}
+            </div>
+            <div style={{ flex: 1, minWidth: 0, maxHeight: "62vh", overflowY: "auto", paddingRight: 8 }}>
+              {renderSection("connection", (
+                <>
           <Form.Item name="id" label="ID"
             rules={[{ required: true, message: "id is required" },
                     { pattern: /^[a-z0-9-]+$/, message: "lowercase letters, digits and dashes only" }]}>
@@ -700,25 +920,8 @@ export default function ContextsPage() {
                       options={(probeResult.clusters || []).map((c) => ({ value: c, label: c }))} />
                   : <Input placeholder="e.g. prod" />}
               </Form.Item>
-              {(() => {
-                // Optional overrides for a REMOTE context (e.g. the Hive metastore service principal):
-                // leave blank to use what KDPS reads from the remote Ambari.
-                const entries = capabilityFieldsForKind("REMOTE").map(({ cap, f }) => ({
-                  cap: cap.capability, capLabel: cap.label || cap.capability, f,
-                }));
-                if (!entries.length) return null;
-                return (
-                  <>
-                    <Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0 }}>
-                      Optional overrides — leave blank to use the values discovered from the remote Ambari.
-                    </Paragraph>
-                    {renderCapabilityGroups(entries)}
-                  </>
-                );
-              })()}
             </>
           )}
-
           {/* CDP / Cloudera Manager: connect to a Cloudera cluster's CM; KDPS discovers Hive,
               Ranger and Atlas endpoints + the Kerberos realm. CM does not expose Ranger/Atlas
               admin credentials, so those are supplied here for KDPS's write paths (policies/tags). */}
@@ -764,14 +967,28 @@ export default function ContextsPage() {
                       options={(probeResult.clusters || []).map((c) => ({ value: c, label: c }))} />
                   : <Input placeholder="(optional — first cluster if blank)" />}
               </Form.Item>
-
-              <Paragraph type="secondary" style={{ marginTop: 12, marginBottom: 4, fontWeight: 600 }}>
-                Ranger &amp; Atlas admin (for KDPS writes)
-              </Paragraph>
+              <Form.Item name="autoConfigureRemote" label="Auto-configure remote Ranger / Atlas"
+                valuePropName="checked" initialValue={true}
+                tooltip="ON: KDPS creates Ranger policies / registers Atlas federation on this remote cluster automatically. OFF: KDPS only reads properties; you configure Ranger/Atlas yourself and use the Preflight check to verify.">
+                <Switch checkedChildren="Auto" unCheckedChildren="Manual (preflight only)" />
+              </Form.Item>
+            </>
+          )}
+          {watchedKind === "EXTERNAL" && (
+            <Form.Item name="verifySsl" label="Verify TLS certificates" valuePropName="checked"
+              initialValue={true}
+              tooltip="Checks the certificates of this context's Ranger and Atlas against the Ambari truststore and the Ranger CA certificate below. Turn OFF only to accept a self-signed or untrusted certificate: KDPS then sends the administrator credentials to whatever server answers.">
+              <Switch checkedChildren="Verify" unCheckedChildren="Ignore SSL" />
+            </Form.Item>
+          )}
+                </>
+              ))}
+              {renderSection("kerberos")}
+              {renderSection("ranger", watchedKind === "CDP" && (
+                <>
               <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
-                Cloudera Manager does not expose these credentials. KDPS discovers the Ranger/Atlas
-                endpoints from CM, but needs admin credentials to create policies / push tags. Leave
-                blank if you disable automatic remote configuration below.
+                Cloudera Manager reports where Ranger is but not its administrator account, which KDPS needs to
+                create policies. Leave blank if automatic remote configuration is off (Connection).
               </Paragraph>
               <Form.Item name="rangerAdminUsername" label="Ranger admin username">
                 <Input placeholder="admin" autoComplete="off" />
@@ -784,6 +1001,14 @@ export default function ContextsPage() {
                 tooltip="Ranger service repo for Hive on this CDP cluster. Cloudera's convention is cm_hive.">
                 <Input placeholder="cm_hive" />
               </Form.Item>
+                </>
+              ))}
+              {renderSection("atlas", watchedKind === "CDP" && (
+                <>
+              <Paragraph type="secondary" style={{ fontSize: 12, marginBottom: 8 }}>
+                Cloudera Manager reports where Atlas is but not its administrator account, which KDPS needs to
+                register tags and federation. Leave blank if automatic remote configuration is off (Connection).
+              </Paragraph>
               <Form.Item name="federationUser" label="Atlas admin username">
                 <Input placeholder="admin" autoComplete="off" />
               </Form.Item>
@@ -791,53 +1016,14 @@ export default function ContextsPage() {
                 tooltip="Stored encrypted; never displayed.">
                 <Input.Password placeholder={editing ? "(unchanged)" : ""} autoComplete="new-password" />
               </Form.Item>
-              <Form.Item name="autoConfigureRemote" label="Auto-configure remote Ranger / Atlas"
-                valuePropName="checked" initialValue={true}
-                tooltip="ON: KDPS creates Ranger policies / registers Atlas federation on this remote cluster automatically. OFF: KDPS only reads properties; you configure Ranger/Atlas yourself and use the Preflight check to verify.">
-                <Switch checkedChildren="Auto" unCheckedChildren="Manual (preflight only)" />
-              </Form.Item>
-            </>
-          )}
-
-          {/* CDP: Cloudera Manager discovers Hive/Ranger/Atlas, but it cannot discover a mountable
-              krb5.conf or Keycloak client-registration creds. Surface exactly those capability fields
-              (appliesTo includes CDP) so a cross-realm / OIDC CDP deploy can be configured. */}
-          {watchedKind === "CDP" && (() => {
-            const entries = cdpCapabilityFields().map(({ cap, f }) => ({
-              cap: cap.capability, capLabel: cap.label || cap.capability, f,
-            }));
-            if (!entries.length) return null;
-            return (
-              <>
-                <Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0 }}>
-                  Cloudera Manager cannot discover these — provide them for a cross-realm Kerberos or
-                  OIDC deploy (e.g. paste the CDP realm's krb5.conf).
-                </Paragraph>
-                {renderCapabilityGroups(entries)}
-              </>
-            );
-          })()}
-
-          {/* EXTERNAL: fields rendered from the per-capability context schema
-              (KDPS/contexts/capabilities/*.json). A company adds a capability by dropping a
-              fragment file — this form picks it up. Grouping (Security/Auth, Hive, Atlas, Ranger)
-              is purely presentational. The form item is fieldKey(capability, name), but the value is
-              stored in the context config under storageKey(field): the field's configKey, else its
-              name, so the Kerberos, OIDC and Polaris realms keep separate values. */}
-          {watchedKind === "EXTERNAL" && (
-            <Form.Item name="verifySsl" label="Verify TLS certificates" valuePropName="checked"
-              initialValue={true}
-              tooltip="Checks the certificates of this context's Ranger and Atlas against the Ambari truststore and the Ranger CA certificate below. Turn OFF only to accept a self-signed or untrusted certificate: KDPS then sends the administrator credentials to whatever server answers.">
-              <Switch checkedChildren="Verify" unCheckedChildren="Ignore SSL" />
-            </Form.Item>
-          )}
-          {watchedKind === "EXTERNAL" && renderCapabilityGroups(
-            schema.flatMap((cap) =>
-              (cap.fields || [])
-                .filter((f) => f.appliesTo !== "MANAGED")
-                .map((f) => ({ cap: cap.capability, capLabel: cap.label || cap.capability, f }))
-            )
-          )}
+                </>
+              ))}
+              {renderSection("hive")}
+              {renderSection("sso")}
+              {renderSection("storage")}
+              {renderSection("other")}
+            </div>
+          </div>
         </Form>
       </Modal>
 
