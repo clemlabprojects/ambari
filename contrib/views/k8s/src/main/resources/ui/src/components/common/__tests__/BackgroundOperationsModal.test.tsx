@@ -268,6 +268,26 @@ describe('BackgroundOperationsModal', () => {
       expect(onAutoClose).not.toHaveBeenCalled();
     }, 15000);
 
+    it('shows an operation started after it was opened, and closes once that one has ended applied', async () => {
+      const past = operation('SUCCEEDED', { id: 'op-past', message: 'Install release superset' });
+      (listCommands as jest.Mock).mockResolvedValue([past]);
+      (getCommandStatus as jest.Mock).mockImplementation(async (id: string) => (id === 'op-past' ? past : started));
+      let started = operation('RUNNING', { id: 'op-new', message: 'Upgrade release trino' });
+      const onAutoClose = jest.fn();
+
+      render(<BackgroundOperationsModal open onClose={() => undefined} onAutoClose={onAutoClose} />);
+      await screen.findByText('Install release superset');
+      expect(screen.queryByText('Upgrade release trino')).toBeNull();
+
+      // The operator launches an upgrade elsewhere: it appears without closing and reopening the modal.
+      (listCommands as jest.Mock).mockResolvedValue([started, past]);
+      await screen.findByText('Upgrade release trino', {}, { timeout: 10000 });
+      expect(onAutoClose).not.toHaveBeenCalled();
+
+      started = operation('SUCCEEDED', { id: 'op-new', message: 'Upgrade release trino' });
+      await waitFor(() => expect(onAutoClose).toHaveBeenCalledTimes(1), { timeout: 8000 });
+    }, 30000);
+
     it('does not close when nothing was running: the operator is reading past operations', async () => {
       (listCommands as jest.Mock).mockResolvedValue([operation('SUCCEEDED')]);
       (getCommandStatus as jest.Mock).mockResolvedValue(operation('SUCCEEDED'));

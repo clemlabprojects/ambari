@@ -86,6 +86,9 @@ const pickDefaultStep = (nodes: StepNode[]): string | null => {
   return leaves[leaves.length - 1].key;
 };
 
+/** The list is looked at again for operations started since, once in this many 2 s refreshes. */
+const NEW_OPERATIONS_EVERY = 3;
+
 /**
  * Shared modal to display background operations/commands.
  * Fetches from backend with pagination and shows live status when a row is selected.
@@ -270,7 +273,25 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
       setWatchCommandCompleted(false);
 
       // start lightweight polling for status refresh without rebuilding the table
+      let tick = 0;
       const t = setInterval(async () => {
+        // An operation started after the modal was opened (from another tab, or by the action the operator has just
+        // launched) is added on top of the list: looked for every third refresh, one request at a time.
+        tick += 1;
+        if (tick % NEW_OPERATIONS_EVERY === 0 && !inFlightRef.current.has('list')) {
+          inFlightRef.current.add('list');
+          void listCommands(10, 0).then((page) => {
+            const known = new Set([...commandsRef.current, ...auxCommandsRef.current].map((c) => c.id));
+            const started = (page || []).filter((c) => !known.has(c.id));
+            if (started.length === 0) return;
+            const primary = started.filter((c) => c.type !== 'KEYTAB_REQUEST_ROOT');
+            const aux = started.filter((c) => c.type === 'KEYTAB_REQUEST_ROOT');
+            if (primary.length) setCommands((prev) => [...primary.filter((c) => !prev.find((x) => x.id === c.id)), ...prev]);
+            if (aux.length) setAuxCommands((prev) => [...aux.filter((c) => !prev.find((x) => x.id === c.id)), ...prev]);
+            // "Load more" continues after what is shown, the new rows included.
+            setOffset((value) => value + started.length);
+          }).catch(() => undefined).finally(() => inFlightRef.current.delete('list'));
+        }
         const current = commandsRef.current;
         if (!current || current.length === 0) return;
         try {
