@@ -241,21 +241,32 @@ public class HelmResource {
         final String currentGlobalFingerprint = globalConfigService.fingerprint();
         final SecurityProfileService securityProfileService = new SecurityProfileService(viewContext);
 
-        List<Release> releases = helmReleases(namespace);
-
-        // Robust "deployed by KDPS" signal: the KDPS label stamped on each Helm release Secret at deploy
-        // time (see KubernetesService.tagHelmReleaseSecrets). Read k8s-native — so a release still shows
-        // in the default view even when the view's own DataStore metadata is missing (view rebuilt /
-        // redeployed, different cluster). Scoped to the namespaces of the releases (NOT cluster-wide) so a
-        // namespace-scoped view ServiceAccount can read it; a cluster-wide query would 403 and hide every
-        // release. Built from ALL releases, not just one page, so the managed set is complete. Empty on
-        // error → we degrade to DataStore metadata.
-        final java.util.Set<String> listedNamespaces = new java.util.HashSet<>();
-        for (Release r : releases) {
-            if (r.getNamespace() != null && !r.getNamespace().isEmpty()) listedNamespaces.add(r.getNamespace());
+        // The rows and the "deployed by KDPS" label come from the metadata of Helm's release Secrets: one request
+        // without any payload, where "helm list" downloads and unpacks every revision of every release. The label
+        // (KubernetesService.tagHelmReleaseSecrets) is read from the cluster, so a release still shows in the default
+        // view when the view's own record of it is missing (view rebuilt or redeployed, another cluster).
+        final List<HelmReleaseDTO> listed = new ArrayList<>();
+        final java.util.Set<String> kdpsManaged = new java.util.HashSet<>();
+        List<HelmReleaseIndex.Listed> indexed = indexedReleases(namespace);
+        if (indexed != null) {
+            for (HelmReleaseIndex.Listed r : indexed) {
+                listed.add(HelmReleaseDTO.from(r));
+                if (r.kdpsManaged) kdpsManaged.add(r.namespace + "/" + r.name);
+            }
+        } else {
+            // Helm's own listing, as before: when the Secrets' metadata could not be read.
+            List<Release> releases = helmReleases(namespace);
+            // Scoped to the namespaces of the releases (NOT cluster-wide) so a namespace-scoped view ServiceAccount
+            // can read it; a cluster-wide query would 403 and hide every release. Built from ALL releases, not just
+            // one page, so the managed set is complete. Empty on error: we degrade to the view's records.
+            final java.util.Set<String> listedNamespaces = new java.util.HashSet<>();
+            for (Release r : releases) {
+                if (r.getNamespace() != null && !r.getNamespace().isEmpty()) listedNamespaces.add(r.getNamespace());
+                listed.add(HelmReleaseDTO.from(r));
+            }
+            if (namespace != null && !namespace.isEmpty()) listedNamespaces.add(namespace);
+            kdpsManaged.addAll(kubernetesService.listKdpsManagedReleaseKeys(listedNamespaces));
         }
-        if (namespace != null && !namespace.isEmpty()) listedNamespaces.add(namespace);
-        final java.util.Set<String> kdpsManaged = kubernetesService.listKdpsManagedReleaseKeys(listedNamespaces);
 
         // Compute the "managed by the UI" flag for EVERY release and, for the default (managed-only)
         // view, filter BEFORE paginating. Paginating first and filtering the page hid managed releases
@@ -263,13 +274,13 @@ public class HelmResource {
         // page held none. Metadata is captured here and reused in the loop below (no second lookup).
         final java.util.Map<String, K8sReleaseEntity> metaByKey = new java.util.HashMap<>();
         final List<HelmReleaseDTO> effective = new ArrayList<>();
-        for (Release r : releases) {
-            String key = r.getNamespace() + "/" + r.getName();
-            K8sReleaseEntity md = releaseMetadataService.find(r.getNamespace(), r.getName());
+        for (HelmReleaseDTO r : listed) {
+            String key = r.namespace + "/" + r.name;
+            K8sReleaseEntity md = releaseMetadataService.find(r.namespace, r.name);
             metaByKey.put(key, md);
             boolean managed = kdpsManaged.contains(key) || (md != null && md.isManagedByUi());
             if (!managedOnly || managed) {
-                effective.add(HelmReleaseDTO.from(r));
+                effective.add(r);
             }
         }
         // GitOps releases Helm does not list yet (a pull request not merged, a branch Flux does not watch, a chart
@@ -510,6 +521,21 @@ public class HelmResource {
     }
 
     /** The releases Helm lists, in {@code namespace} or, when it is {@code null}, in every namespace it can read. */
+    /**
+     * The releases read from the metadata of Helm's release Secrets, or {@code null} when they cannot be read that
+     * way, in which case the caller lists them with Helm.
+     */
+    List<HelmReleaseIndex.Listed> indexedReleases(String namespace) {
+        try {
+            HelmReleaseIndex index = kubernetesService.helmReleaseIndex();
+            return index == null ? null : index.list(namespace);
+        } catch (RuntimeException e) {
+            LOG.warn("Could not list the Helm releases from their Secrets' metadata, listing them with Helm: {}",
+                    e.toString());
+            return null;
+        }
+    }
+
     List<Release> helmReleases(String namespace) {
         return helm().list(namespace, getKubeconfigContents());
     }

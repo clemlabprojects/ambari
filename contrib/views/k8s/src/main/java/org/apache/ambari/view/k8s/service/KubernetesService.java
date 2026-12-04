@@ -2732,6 +2732,11 @@ public class KubernetesService {
     }
 
     /** What this account may list, and the namespace-by-namespace fallback when it may not list the cluster. */
+    /** The cluster's Helm releases as the Releases page lists them, read from their Secrets' metadata. */
+    public HelmReleaseIndex helmReleaseIndex() {
+        return new HelmReleaseIndex(client, namespaceScope());
+    }
+
     public NamespaceScope namespaceScope() {
         return namespaceScope;
     }

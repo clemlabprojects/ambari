@@ -99,6 +99,20 @@ public class HelmReleaseDTO {
         return null;
     }
 
+    /** A row from what the Releases page reads of a release without Helm: the same columns as {@link #from(Release)}. */
+    public static HelmReleaseDTO from(org.apache.ambari.view.k8s.service.HelmReleaseIndex.Listed r) {
+        HelmReleaseDTO dto = new HelmReleaseDTO();
+        dto.id = r.name;
+        dto.name = r.name;
+        dto.namespace = r.namespace;
+        dto.chart = r.chart;
+        dto.version = parseVersionFromChart(r.chart);
+        dto.appVersion = r.appVersion;
+        dto.status = r.status;
+        dto.updated = null;
+        return dto;
+    }
+
     public static HelmReleaseDTO from(Release r) {
         HelmReleaseDTO dto = new HelmReleaseDTO();
         dto.id = r.getName();
