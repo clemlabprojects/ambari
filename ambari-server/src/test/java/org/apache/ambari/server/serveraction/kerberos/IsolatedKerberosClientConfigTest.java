@@ -81,6 +81,9 @@ public class IsolatedKerberosClientConfigTest {
       String ca = ipaConf.substring(ipaConf.indexOf("tls_ca_cert = ") + "tls_ca_cert = ".length()).trim();
       assertTrue(ca, Files.exists(Paths.get(ca)));
       assertEquals(krb5.getParent(), new File(ca).getParent());
+      // The ipa command takes its configuration with -c, and the CA file as an option of its own.
+      assertEquals(Arrays.asList("-c", ipa.getPath(), "-e", "tls_ca_cert=" + ca), Arrays.asList(config.ipaOptions()));
+      assertEquals(Arrays.asList("--cacert", ca), Arrays.asList(config.ipaGetKeytabOptions()));
       // The authority given for this FreeIPA comes first, then the ones the Ambari server trusts.
       assertTrue(new String(Files.readAllBytes(Paths.get(ca)), StandardCharsets.US_ASCII).startsWith(PEM + "\n"));
     } finally {
@@ -96,6 +99,8 @@ public class IsolatedKerberosClientConfigTest {
     IsolatedKerberosClientConfig config = IsolatedKerberosClientConfig.create(REALM, null, "kadmin.example.com", false, null);
     try {
       assertNull(config.ipaConfPath());
+      assertEquals(0, config.ipaOptions().length);
+      assertEquals(0, config.ipaGetKeytabOptions().length);
       String krb5Conf = new String(Files.readAllBytes(Paths.get(config.krb5ConfPath())), StandardCharsets.UTF_8);
       // Without KDC hosts the administration server is the KDC.
       assertTrue(krb5Conf, krb5Conf.contains("kdc = kadmin.example.com\n"));

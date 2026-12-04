@@ -295,6 +295,17 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
     return invokeIpa(ipaCommand).isSuccessful();
   }
 
+  /** An ipa-getkeytab command with what makes it trust a FreeIPA domain this host is not enrolled in, if any. */
+  private String[] withIsolatedOptions(String[] ipaGetKeytabCommand) {
+    String[] isolated = getIsolatedIpaGetKeytabOptions();
+    if (isolated.length == 0) {
+      return ipaGetKeytabCommand;
+    }
+    String[] command = Arrays.copyOf(ipaGetKeytabCommand, ipaGetKeytabCommand.length + isolated.length);
+    System.arraycopy(isolated, 0, command, ipaGetKeytabCommand.length, isolated.length);
+    return command;
+  }
+
   @Override
   protected boolean usesIpaClient() {
     return true;
@@ -333,7 +344,7 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
         ? new String[]{executableIpaGetKeytab, "-s", getAdminServerHost(true), "-p", principal, "-k", keytabFileDestinationPath}
         : new String[]{executableIpaGetKeytab, "-s", getAdminServerHost(true), "-e", encryptionTypeSpec, "-p", principal, "-k", keytabFileDestinationPath};
 
-    ShellCommandUtil.Result result = executeCommand(createKeytabFileCommand);
+    ShellCommandUtil.Result result = executeCommand(withIsolatedOptions(createKeytabFileCommand));
     if (!result.isSuccessful()) {
       String message = String.format("Failed to export the keytab file for %s:\n\tExitCode: %s\n\tSTDOUT: %s\n\tSTDERR: %s",
           principal, result.getExitCode(), result.getStdout(), result.getStderr());
@@ -371,7 +382,7 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
         ? new String[]{executableIpaGetKeytab, "-r", "-s", getAdminServerHost(true), "-p", principal, "-k", path}
         : new String[]{executableIpaGetKeytab, "-r", "-s", getAdminServerHost(true), "-e", encryptionTypeSpec, "-p", principal, "-k", path};
 
-    ShellCommandUtil.Result result = executeCommand(command);
+    ShellCommandUtil.Result result = executeCommand(withIsolatedOptions(command));
     if (!result.isSuccessful()) {
       String message = String.format("Failed to retrieve (no-rekey) the keytab file for %s:\n\tExitCode: %s\n\tSTDOUT: %s\n\tSTDERR: %s",
           principal, result.getExitCode(), result.getStdout(), result.getStderr());
@@ -399,15 +410,11 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
     }
 
     // For a FreeIPA domain this host is not enrolled in, ipa is given that domain's configuration.
-    String isolatedConfig = getIsolatedIpaConfigPath();
-    int options = isolatedConfig == null ? 0 : 2;
-    String[] command = new String[query.length + 1 + options];
+    String[] isolated = getIsolatedIpaOptions();
+    String[] command = new String[query.length + 1 + isolated.length];
     command[0] = executableIpa;
-    if (isolatedConfig != null) {
-      command[1] = "-c";
-      command[2] = isolatedConfig;
-    }
-    System.arraycopy(query, 0, command, 1 + options, query.length);
+    System.arraycopy(isolated, 0, command, 1, isolated.length);
+    System.arraycopy(query, 0, command, 1 + isolated.length, query.length);
 
     ShellCommandUtil.Result result = executeCommand(command);
 

@@ -127,6 +127,29 @@ final class IsolatedKerberosClientConfig {
     return ipaConf == null ? null : ipaConf.toString();
   }
 
+  /**
+   * The options that make the {@code ipa} command use this configuration, or none when it was not asked for. The CA
+   * file is given as an option of its own: the command does not take {@code tls_ca_cert} from the file it is given
+   * with {@code -c} (checked with ipa 4.13).
+   */
+  String[] ipaOptions() {
+    if (ipaConf == null) {
+      return new String[0];
+    }
+    return new String[]{"-c", ipaConf.toString(), "-e", "tls_ca_cert=" + directory.resolve("ca.crt")};
+  }
+
+  /**
+   * The options that make {@code ipa-getkeytab} trust this FreeIPA server, or none when no ipa configuration was
+   * asked for: without them it checks the server against the host's own {@code /etc/ipa/ca.crt}.
+   */
+  String[] ipaGetKeytabOptions() {
+    if (ipaConf == null) {
+      return new String[0];
+    }
+    return new String[]{"--cacert", directory.resolve("ca.crt").toString()};
+  }
+
   /** Removes the files. */
   void delete() {
     File[] files = directory.toFile().listFiles();

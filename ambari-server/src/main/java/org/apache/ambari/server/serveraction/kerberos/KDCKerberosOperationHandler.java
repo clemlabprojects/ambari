@@ -274,9 +274,14 @@ abstract class KDCKerberosOperationHandler extends KerberosOperationHandler {
     return false;
   }
 
-  /** The configuration file the {@code ipa} command is given for this session, or null for the host's own. */
-  protected String getIsolatedIpaConfigPath() {
-    return isolatedClientConfig == null ? null : isolatedClientConfig.ipaConfPath();
+  /** The options {@code ipa-getkeytab} is given for this session; none when it uses the host's own setup. */
+  protected String[] getIsolatedIpaGetKeytabOptions() {
+    return isolatedClientConfig == null ? new String[0] : isolatedClientConfig.ipaGetKeytabOptions();
+  }
+
+  /** The options the {@code ipa} command is given for this session; none when it uses the host's own setup. */
+  protected String[] getIsolatedIpaOptions() {
+    return isolatedClientConfig == null ? new String[0] : isolatedClientConfig.ipaOptions();
   }
 
   String getCredentialCacheFilePath() {
