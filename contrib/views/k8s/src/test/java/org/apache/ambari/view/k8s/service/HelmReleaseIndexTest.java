@@ -172,4 +172,17 @@ class HelmReleaseIndexTest {
         assertNull(HelmReleaseIndex.chartInfo(null).chart);
         assertNull(HelmReleaseIndex.chartInfo("").chart);
     }
+
+    @Test
+    void aClusterThatDoesNotAnswerIsToldFromAListingThatFailed() {
+        assertTrue(HelmReleaseIndex.isUnreachable(new io.fabric8.kubernetes.client.KubernetesClientException(
+                "Could not list the Helm release Secrets", new java.util.concurrent.ExecutionException(
+                        new java.net.ConnectException("Failed to connect to k8s21/192.168.1.2:6443")))));
+        assertTrue(HelmReleaseIndex.isUnreachable(new RuntimeException(new java.net.UnknownHostException("k8s21"))));
+        assertTrue(HelmReleaseIndex.isUnreachable(new RuntimeException(new java.util.concurrent.TimeoutException())));
+        // Refused for lack of rights, or an answer that cannot be read: the cluster is there, Helm may still list.
+        assertFalse(HelmReleaseIndex.isUnreachable(
+                new io.fabric8.kubernetes.client.KubernetesClientException("forbidden", 403, null)));
+        assertFalse(HelmReleaseIndex.isUnreachable(new IllegalStateException("unreadable")));
+    }
 }

@@ -70,22 +70,58 @@ const reasonOf = (reason: any): string => {
  * @param clusters the clusters KDPS knows, the default one first
  * @param read     reads one cluster's releases ({@code undefined} names the default cluster)
  */
+/** Where the listing of one cluster stands: asked, answered with so many releases, or not read. */
+export interface ClusterProgress {
+  id: string;
+  name: string;
+  state: 'loading' | 'done' | 'failed';
+  /** When the cluster was asked, as Date.now(). */
+  startedAt: number;
+  /** How long it took to answer or to fail. */
+  ms?: number;
+  count?: number;
+  error?: string;
+}
+
+/**
+ * The releases of every cluster. Each cluster is asked at once and none waits for another: `onProgress` is called
+ * when the clusters are asked and again each time one answers or fails, with where each cluster stands and the
+ * releases read so far (in the order of the clusters), so a cluster that is slow or down does not hold back the
+ * rows of the others.
+ */
 export async function listReleasesAcrossClusters<T extends ClusterRelease>(
   clusters: ListedCluster[],
   read: (cluster: string | undefined) => Promise<{ items?: T[] }>,
+  onProgress?: (progress: ClusterProgress[], soFar: { items: T[]; unlisted: UnlistedCluster[] }) => void,
 ): Promise<{ items: T[]; unlisted: UnlistedCluster[] }> {
-  const answers = await Promise.allSettled(clusters.map(c => read(c.default ? undefined : c.id)));
-  const items: T[] = [];
-  const unlisted: UnlistedCluster[] = [];
-  answers.forEach((answer, i) => {
-    const cluster = clusters[i];
-    if (answer.status === 'fulfilled') {
-      for (const release of answer.value?.items || []) {
-        items.push({ ...release, kubernetesCluster: release.kubernetesCluster || cluster.id });
+  const started = Date.now();
+  const progress: ClusterProgress[] = clusters.map(c => ({
+    id: c.id, name: c.name || c.id, state: 'loading', startedAt: started,
+  }));
+  const read_: Array<T[] | undefined> = clusters.map(() => undefined);
+  const soFar = () => {
+    const items: T[] = [];
+    const unlisted: UnlistedCluster[] = [];
+    clusters.forEach((cluster, i) => {
+      if (progress[i].state === 'done') items.push(...(read_[i] || []));
+      if (progress[i].state === 'failed') {
+        unlisted.push({ id: cluster.id, name: cluster.name || cluster.id, error: progress[i].error || '' });
       }
-    } else {
-      unlisted.push({ id: cluster.id, name: cluster.name || cluster.id, error: reasonOf(answer.reason) });
+    });
+    return { items, unlisted };
+  };
+  const tell = () => { if (onProgress) onProgress(progress.map(p => ({ ...p })), soFar()); };
+  tell();
+  await Promise.all(clusters.map(async (cluster, i) => {
+    try {
+      const answer = await read(cluster.default ? undefined : cluster.id);
+      read_[i] = (answer?.items || []).map(release => (
+        { ...release, kubernetesCluster: release.kubernetesCluster || cluster.id }));
+      progress[i] = { ...progress[i], state: 'done', ms: Date.now() - started, count: read_[i]!.length };
+    } catch (reason) {
+      progress[i] = { ...progress[i], state: 'failed', ms: Date.now() - started, error: reasonOf(reason) };
     }
-  });
-  return { items, unlisted };
+    tell();
+  }));
+  return soFar();
 }

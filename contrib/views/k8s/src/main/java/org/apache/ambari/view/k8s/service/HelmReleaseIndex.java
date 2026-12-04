@@ -129,6 +129,13 @@ public class HelmReleaseIndex {
         String read(String namespace, String secretName);
     }
 
+    /** How long a cluster is given to answer the metadata listing, which takes milliseconds on a cluster that is up. */
+    static final int ANSWER_WITHIN_SECONDS = 10;
+    /** How long a cluster that did not answer is left alone before it is asked again. */
+    static final int NOT_ASKED_AGAIN_SECONDS = 30;
+    /** API server address to the time ({@link System#nanoTime()}) before which it is not asked again. */
+    private static final Map<String, Long> UNREACHABLE_UNTIL = new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final int MAX_REMEMBERED = 4000;
     /** Chart columns by Secret uid, shared by every index: a uid names one revision of one release for ever. */
     private static final Map<String, ChartInfo> CHART_BY_UID = Collections.synchronizedMap(
@@ -287,6 +294,20 @@ public class HelmReleaseIndex {
         return ChartInfo.UNKNOWN;
     }
 
+    /** Whether a listing failed because the cluster's API server could not be reached at all. */
+    public static boolean isUnreachable(Throwable failure) {
+        Throwable t = failure;
+        for (int depth = 0; t != null && depth < 12; depth++, t = t.getCause()) {
+            if (t instanceof java.net.ConnectException || t instanceof java.net.UnknownHostException
+                    || t instanceof java.net.NoRouteToHostException || t instanceof java.net.SocketTimeoutException
+                    || t instanceof java.util.concurrent.TimeoutException
+                    || t instanceof java.nio.channels.UnresolvedAddressException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
         return value == null || value.isNull() || value.asText().isEmpty() ? null : value.asText();
@@ -303,6 +324,17 @@ public class HelmReleaseIndex {
         }
         String path = namespace == null ? "api/v1/secrets"
                 : "api/v1/namespaces/" + URLEncoder.encode(namespace, StandardCharsets.UTF_8) + "/secrets";
+        Long retryAt = UNREACHABLE_UNTIL.get(base);
+        if (retryAt != null) {
+            long left = retryAt - System.nanoTime();
+            if (left > 0) {
+                // Asked a moment ago without an answer: the page is refreshed often, each time waiting again.
+                throw new KubernetesClientException("The cluster at " + base + " did not answer a moment ago; it is "
+                        + "asked again in " + (TimeUnit.NANOSECONDS.toSeconds(left) + 1) + " s",
+                        new java.net.ConnectException("not asked again yet"));
+            }
+            UNREACHABLE_UNTIL.remove(base);
+        }
         HttpClient http = client.getHttpClient();
         ObjectMapper mapper = new ObjectMapper();
         List<Revision> out = new ArrayList<>();
@@ -315,12 +347,17 @@ public class HelmReleaseIndex {
                     .build();
             HttpResponse<String> response;
             try {
-                response = http.sendAsync(request, String.class).get(60, TimeUnit.SECONDS);
+                response = http.sendAsync(request, String.class).get(ANSWER_WITHIN_SECONDS, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new KubernetesClientException("Interrupted while listing the Helm release Secrets", e);
             } catch (Exception e) {
-                throw new KubernetesClientException("Could not list the Helm release Secrets: " + e.getMessage(), e);
+                KubernetesClientException failure = new KubernetesClientException(
+                        "Could not list the Helm release Secrets: " + e.getMessage(), e);
+                if (isUnreachable(failure)) {
+                    UNREACHABLE_UNTIL.put(base, System.nanoTime() + TimeUnit.SECONDS.toNanos(NOT_ASKED_AGAIN_SECONDS));
+                }
+                throw failure;
             }
             if (!response.isSuccessful()) {
                 // Carries the HTTP code, which is how a refusal for lack of rights (403) is told from a failure.

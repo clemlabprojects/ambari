@@ -530,6 +530,10 @@ public class HelmResource {
             HelmReleaseIndex index = kubernetesService.helmReleaseIndex();
             return index == null ? null : index.list(namespace);
         } catch (RuntimeException e) {
+            if (HelmReleaseIndex.isUnreachable(e)) {
+                // A cluster that does not answer would not answer Helm either: asking again only doubles the wait.
+                throw e;
+            }
             LOG.warn("Could not list the Helm releases from their Secrets' metadata, listing them with Helm: {}",
                     e.toString());
             return null;

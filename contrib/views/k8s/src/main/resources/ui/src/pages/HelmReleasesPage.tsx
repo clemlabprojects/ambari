@@ -38,7 +38,8 @@ import type { MenuProps } from 'antd';
 import { PlusOutlined, MoreOutlined, SyncOutlined, DeleteOutlined, ReloadOutlined, InfoCircleOutlined, KeyOutlined, SafetyCertificateOutlined, ExperimentOutlined, ArrowUpOutlined, RollbackOutlined, DatabaseOutlined } from '@ant-design/icons';
 import { useClusterStatus } from '../context/ClusterStatusContext';
 import { useViewedCluster } from '../context/ViewedClusterContext';
-import { ALL_CLUSTERS, RELEASES_PER_CLUSTER, listReleasesAcrossClusters, releaseRowKey, type UnlistedCluster } from './releasesAcrossClusters';
+import ClusterLoadProgress from '../components/releases/ClusterLoadProgress';
+import { ALL_CLUSTERS, RELEASES_PER_CLUSTER, listReleasesAcrossClusters, releaseRowKey, type ClusterProgress, type UnlistedCluster } from './releasesAcrossClusters';
 import StatusTag from '../components/common/StatusTag';
 import PermissionGuard from '../components/common/PermissionGuard';
 import BackgroundOperationsModal from '../components/common/BackgroundOperationsModal';
@@ -102,6 +103,9 @@ const HelmReleasesPage: React.FC = () => {
   // Every release of every cluster, read at once, paged here (one request per cluster).
   const [allClusterRows, setAllClusterRows] = useState<HelmRelease[]>([]);
   const [unlistedClusters, setUnlistedClusters] = useState<UnlistedCluster[]>([]);
+  // Where each cluster's listing stands while every cluster is listed, and which listing is the current one.
+  const [clusterProgress, setClusterProgress] = useState<ClusterProgress[]>([]);
+  const listingRef = React.useRef(0);
   const clusterName = (id?: string) => {
     const c = clusters.find(k => k.id === (id || 'default'));
     return c?.name || id || 'default';
@@ -253,8 +257,23 @@ const HelmReleasesPage: React.FC = () => {
       let items: HelmRelease[];
       if (listed === ALL_CLUSTERS && clusters.length > 1) {
         // Every cluster at once, paged here: a release deployed to another cluster is not missing from the list.
+        // Rows are shown as each cluster answers: a cluster that is slow or down does not hold back the others.
+        const listing = ++listingRef.current;
         const across = await listReleasesAcrossClusters<HelmRelease>(clusters,
-          (cluster) => getHelmReleases(RELEASES_PER_CLUSTER, 0, managedOnly, cluster));
+          (cluster) => getHelmReleases(RELEASES_PER_CLUSTER, 0, managedOnly, cluster),
+          (progress, soFar) => {
+            if (listing !== listingRef.current) return; // a newer listing took over
+            setClusterProgress(progress);
+            if (progress.every(p => p.state === 'loading')) return;
+            setAllClusterRows(soFar.items);
+            setUnlistedClusters(soFar.unlisted);
+            setHelmReleases(soFar.items.slice(offset, offset + size));
+            setTotalReleases(soFar.items.length);
+            setPageIndex(pageNum);
+            setPageSize(size);
+            setIsLoading(false);
+          });
+        if (listing !== listingRef.current) return;
         setAllClusterRows(across.items);
         setUnlistedClusters(across.unlisted);
         items = across.items.slice(offset, offset + size);
@@ -265,6 +284,8 @@ const HelmReleasesPage: React.FC = () => {
         const releasesResponse = await getHelmReleases(size, offset, managedOnly,
           listed === 'default' || listed === ALL_CLUSTERS ? undefined : listed);
         items = (releasesResponse.items || []) as HelmRelease[];
+        listingRef.current++;
+        setClusterProgress([]);
         setAllClusterRows([]);
         setUnlistedClusters([]);
         setTotalReleases(releasesResponse.total || 0);
@@ -1467,6 +1488,8 @@ const HelmReleasesPage: React.FC = () => {
                 message={`The releases of ${unlistedClusters.map(c => c.name).join(', ')} could not be read: they are not listed.`}
                 description={unlistedClusters.map(c => `${c.name}: ${c.error}`).join(' · ')} />
             )}
+            <div style={{ position: 'relative' }}>
+            {listsAllClusters && <ClusterLoadProgress progress={clusterProgress} />}
             <Table
               columns={columns}
               dataSource={displayed}
@@ -1502,6 +1525,7 @@ const HelmReleasesPage: React.FC = () => {
                 showTotal: (t, range) => `${range[0]}-${range[1]} of ${t}`
               }}
             />
+            </div>
 
             <Modal
               title={`Release status — ${statusModalRelease?.namespace || ''}/${statusModalRelease?.name || ''}`}
