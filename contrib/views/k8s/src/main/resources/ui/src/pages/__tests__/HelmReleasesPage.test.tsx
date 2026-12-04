@@ -21,6 +21,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 
 jest.mock('../../api/client', () => ({
+  getServiceSummaries: jest.fn(),
   getAvailableServices: jest.fn(),
   getClusterCapabilities: jest.fn(),
   getHelmReleases: jest.fn(),
@@ -40,7 +41,7 @@ jest.mock('../../context/ClusterStatusContext', () => ({
 }));
 
 import {
-  getAvailableServices, getClusterCapabilities, getHelmReleases, getReleaseActionRefusals, getReleaseHistory,
+  getServiceSummaries, getClusterCapabilities, getHelmReleases, getReleaseActionRefusals, getReleaseHistory,
   getReleaseExternalRegistrations, getReleaseKdpsObjects, getReleaseStatus, getReleaseTlsState,
   renewReleaseTls, rollbackReleaseToRevision, uninstallHelm,
 } from '../../api/client';
@@ -61,7 +62,7 @@ describe('HelmReleasesPage install picker', () => {
 
   /** Renders the page on a cluster of that platform (undefined: the probe failed) and opens the picker. */
   const openPicker = async (platform?: 'kubernetes' | 'openshift') => {
-    (getAvailableServices as jest.Mock).mockResolvedValue(services);
+    (getServiceSummaries as jest.Mock).mockResolvedValue(services);
     if (platform) {
       (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform });
     } else {
@@ -73,7 +74,7 @@ describe('HelmReleasesPage install picker', () => {
         <MemoryRouter><HelmReleasesPage /></MemoryRouter>
       </PermissionsContext.Provider>);
     await waitFor(() => expect(getClusterCapabilities).toHaveBeenCalled());
-    await waitFor(() => expect(getAvailableServices).toHaveBeenCalled());
+    await waitFor(() => expect(getServiceSummaries).toHaveBeenCalled());
     // Let the probe and the service list settle, so the picker shows what the operator would see.
     await act(async () => { await Promise.resolve(); });
     await user.click(screen.getByRole('button', { name: /Install Service/i }));
@@ -122,7 +123,7 @@ describe('HelmReleasesPage uninstall through a pull request', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     invalidateCapabilities();
-    (getAvailableServices as jest.Mock).mockResolvedValue({});
+    (getServiceSummaries as jest.Mock).mockResolvedValue({});
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
     (getHelmReleases as jest.Mock).mockResolvedValue({ items: [trino], total: 1 });
     (getReleaseTlsState as jest.Mock).mockResolvedValue([]);
@@ -172,7 +173,7 @@ describe('HelmReleasesPage uninstall outcome', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     invalidateCapabilities();
-    (getAvailableServices as jest.Mock).mockResolvedValue({});
+    (getServiceSummaries as jest.Mock).mockResolvedValue({});
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
     (getReleaseTlsState as jest.Mock).mockResolvedValue([]);
     (getReleaseStatus as jest.Mock).mockResolvedValue({});
@@ -297,7 +298,7 @@ describe('HelmReleasesPage repair actions', () => {
   });
 
   it('disables an action the release\'s platform context cannot perform, and keeps the others', async () => {
-    (getAvailableServices as jest.Mock).mockResolvedValue({
+    (getServiceSummaries as jest.Mock).mockResolvedValue({
       TRINO: { label: 'Trino', chart: 'trinodb/trino', kerberos: [{ key: 'coordinator' }], oidc: [{ key: 'trino' }] },
     });
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
@@ -315,7 +316,7 @@ describe('HelmReleasesPage repair actions', () => {
         <MemoryRouter><HelmReleasesPage /></MemoryRouter>
       </PermissionsContext.Provider>);
     await screen.findByText('trino');
-    await waitFor(() => expect(getAvailableServices).toHaveBeenCalled());
+    await waitFor(() => expect(getServiceSummaries).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
 
     const row = screen.getByText('trino').closest('tr') as HTMLElement;
@@ -342,7 +343,7 @@ describe('HelmReleasesPage revision history of a GitOps release', () => {
   ];
 
   const openHistory = async (deploymentMode: string) => {
-    (getAvailableServices as jest.Mock).mockResolvedValue({});
+    (getServiceSummaries as jest.Mock).mockResolvedValue({});
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
     (getHelmReleases as jest.Mock).mockResolvedValue({
       items: [{
@@ -407,7 +408,7 @@ describe('HelmReleasesPage GitOps release not installed by Flux yet', () => {
   });
 
   it('offers no redeploy action on a release waiting for its pull request', async () => {
-    (getAvailableServices as jest.Mock).mockResolvedValue({ TRINO: { label: 'Trino', chart: 'trinodb/trino' } });
+    (getServiceSummaries as jest.Mock).mockResolvedValue({ TRINO: { label: 'Trino', chart: 'trinodb/trino' } });
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
     (getHelmReleases as jest.Mock).mockResolvedValue({
       items: [{
@@ -431,7 +432,7 @@ describe('HelmReleasesPage GitOps release not installed by Flux yet', () => {
         <MemoryRouter><HelmReleasesPage /></MemoryRouter>
       </PermissionsContext.Provider>);
     await screen.findByText('trino');
-    await waitFor(() => expect(getAvailableServices).toHaveBeenCalled());
+    await waitFor(() => expect(getServiceSummaries).toHaveBeenCalled());
     await waitFor(() => expect(getReleaseStatus).toHaveBeenCalledWith('analytics', 'trino', undefined));
     await act(async () => { await Promise.resolve(); });
 
@@ -461,7 +462,7 @@ describe('HelmReleasesPage release of a service this build no longer ships', () 
   });
 
   it('offers only its history and its uninstall', async () => {
-    (getAvailableServices as jest.Mock).mockResolvedValue({ TRINO: { label: 'Trino', chart: 'trinodb/trino' } });
+    (getServiceSummaries as jest.Mock).mockResolvedValue({ TRINO: { label: 'Trino', chart: 'trinodb/trino' } });
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'kubernetes' });
     (getHelmReleases as jest.Mock).mockResolvedValue({
       items: [{
@@ -481,7 +482,7 @@ describe('HelmReleasesPage release of a service this build no longer ships', () 
         <MemoryRouter><HelmReleasesPage /></MemoryRouter>
       </PermissionsContext.Provider>);
     await screen.findByText('hub');
-    await waitFor(() => expect(getAvailableServices).toHaveBeenCalled());
+    await waitFor(() => expect(getServiceSummaries).toHaveBeenCalled());
     await act(async () => { await Promise.resolve(); });
 
     const row = screen.getByText('hub').closest('tr') as HTMLElement;
@@ -510,7 +511,7 @@ describe('HelmReleasesPage TLS of a release exposed by an OpenShift Route', () =
   beforeEach(() => {
     jest.clearAllMocks();
     invalidateCapabilities();
-    (getAvailableServices as jest.Mock).mockResolvedValue({});
+    (getServiceSummaries as jest.Mock).mockResolvedValue({});
     (getClusterCapabilities as jest.Mock).mockResolvedValue({ platform: 'openshift' });
     (getHelmReleases as jest.Mock).mockResolvedValue({ items: [trino], total: 1 });
     (getReleaseStatus as jest.Mock).mockResolvedValue({});

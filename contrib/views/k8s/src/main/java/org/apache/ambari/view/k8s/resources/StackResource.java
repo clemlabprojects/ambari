@@ -43,10 +43,10 @@ public class StackResource {
     @GET
     @Path("/services")
     @Produces(MediaType.APPLICATION_JSON)
-    public Response listServices() {
+    public Response listServices(@QueryParam("summary") boolean summary) {
         try {
             
-            return Response.ok(ServiceDefinitionJson.plain(stackService.listServiceDefinitions())).build();
+            return Response.ok(summary ? ServiceDefinitionJson.summary(stackService.listServiceDefinitions()) : ServiceDefinitionJson.plain(stackService.listServiceDefinitions())).build();
         } catch (Exception e) {
             return Response.status(500).entity(e.getMessage()).build();
         }

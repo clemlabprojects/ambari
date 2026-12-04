@@ -31,7 +31,12 @@ import com.google.gson.stream.JsonWriter;
 import org.apache.ambari.view.k8s.model.FormField;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Service definitions as the view's API answers them. The Ambari server writes the answers with a Gson of its own,
@@ -57,6 +62,64 @@ public final class ServiceDefinitionJson {
      */
     public static Object plain(Object definitions) {
         return GSON.fromJson(GSON.toJsonTree(definitions), Object.class);
+    }
+
+    /** The parts of a definition only the install wizard and the deploy need; together most of its size. */
+    static final Set<String> WIZARD_ONLY = Set.of("form", "bindings", "variables");
+
+    /**
+     * The definitions as {@link #plain(Object)} gives them, without what only the install wizard reads
+     * ({@link #WIZARD_ONLY}), for pages that list services. What such a page needs from the form, which cluster
+     * capabilities its options ask for, is kept as {@code formCapabilities}.
+     *
+     * @param definitions service definitions by name
+     * @return null for null
+     */
+    public static Object summary(Object definitions) {
+        Object plain = plain(definitions);
+        if (!(plain instanceof Map)) {
+            return plain;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> service : ((Map<?, ?>) plain).entrySet()) {
+            if (!(service.getValue() instanceof Map)) {
+                out.put(String.valueOf(service.getKey()), service.getValue());
+                continue;
+            }
+            Map<String, Object> light = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) service.getValue()).entrySet()) {
+                if (!WIZARD_ONLY.contains(String.valueOf(entry.getKey()))) {
+                    light.put(String.valueOf(entry.getKey()), entry.getValue());
+                }
+            }
+            Set<String> capabilities = new TreeSet<>();
+            collectCapabilities(((Map<?, ?>) service.getValue()).get("form"), capabilities);
+            light.put("formCapabilities", new ArrayList<>(capabilities));
+            out.put(String.valueOf(service.getKey()), light);
+        }
+        return out;
+    }
+
+    /** Adds the {@code capability} of every option of these form fields, nested fields included. */
+    private static void collectCapabilities(Object fields, Set<String> into) {
+        if (!(fields instanceof List)) {
+            return;
+        }
+        for (Object field : (List<?>) fields) {
+            if (!(field instanceof Map)) {
+                continue;
+            }
+            collectCapabilities(((Map<?, ?>) field).get("fields"), into);
+            Object options = ((Map<?, ?>) field).get("options");
+            if (options instanceof List) {
+                for (Object option : (List<?>) options) {
+                    Object capability = option instanceof Map ? ((Map<?, ?>) option).get("capability") : null;
+                    if (capability instanceof String && !((String) capability).isEmpty()) {
+                        into.add((String) capability);
+                    }
+                }
+            }
+        }
     }
 
     /** Writes a form entry with its declared fields, then the keys it does not declare; a declared field wins. */

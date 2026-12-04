@@ -156,6 +156,45 @@ class ServiceDefinitionJsonTest {
     }
 
     @Test
+    void theSummaryLeavesOutWhatOnlyTheWizardReadsAndKeepsEverythingElse() {
+        Map<String, StackServiceDef> definitions = definitions().listServiceDefinitions();
+        JsonObject full = SERVER.toJsonTree(ServiceDefinitionJson.plain(definitions)).getAsJsonObject();
+        JsonObject summary = SERVER.toJsonTree(ServiceDefinitionJson.summary(definitions)).getAsJsonObject();
+
+        assertEquals(full.keySet(), summary.keySet());
+        for (String service : full.keySet()) {
+            JsonObject light = summary.getAsJsonObject(service);
+            for (Map.Entry<String, JsonElement> entry : full.getAsJsonObject(service).entrySet()) {
+                if (ServiceDefinitionJson.WIZARD_ONLY.contains(entry.getKey())) {
+                    assertFalse(light.has(entry.getKey()), service + " summary still carries " + entry.getKey());
+                } else {
+                    assertEquals(entry.getValue(), light.get(entry.getKey()), service + "." + entry.getKey());
+                }
+            }
+            assertTrue(light.get("formCapabilities").isJsonArray(), service);
+        }
+        assertTrue(summary.toString().length() * 3 < full.toString().length(),
+                "the summary is meant to be well under a third of the full list");
+    }
+
+    @Test
+    void theSummaryNamesTheCapabilitiesTheFormOptionsAskFor() {
+        JsonObject summary = SERVER.toJsonTree(ServiceDefinitionJson.summary(definitions().listServiceDefinitions()))
+                .getAsJsonObject();
+        JsonObject full = SERVER.toJsonTree(ServiceDefinitionJson.plain(definitions().listServiceDefinitions()))
+                .getAsJsonObject();
+
+        for (String service : full.keySet()) {
+            String form = String.valueOf(full.getAsJsonObject(service).get("form"));
+            String capabilities = summary.getAsJsonObject(service).get("formCapabilities").toString();
+            assertEquals(form.contains("\"capability\":\"certManager\""), capabilities.contains("certManager"), service);
+            assertEquals(form.contains("\"capability\":\"externalSecrets\""), capabilities.contains("externalSecrets"),
+                    service);
+        }
+        assertTrue(summary.toString().contains("certManager"), "at least one shipped service offers cert-manager TLS");
+    }
+
+    @Test
     void aDeclaredFieldWinsOverAnUndeclaredKeyAndNumbersKeepTheirForm() throws Exception {
         FormField field = new ObjectMapper().readValue("{\"name\":\"server.workers\",\"type\":\"number\",\"min\":1,"
                 + "\"defaultValue\":2,\"rows\":10.5,\"collapsed\":true,\"requiredWhenContext\":{\"field\":\"a\"}}",

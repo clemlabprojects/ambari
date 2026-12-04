@@ -2021,6 +2021,18 @@ export const getAvailableServices = async () => {
   return handleApiResponse(response);
 }
 
+/**
+ * The service definitions without their install form, bindings and variables, about a fifth of the size: for pages
+ * that list services. `formCapabilities` names the cluster capabilities the form's options ask for.
+ */
+export const getServiceSummaries = async () => {
+  if (IS_DEV) {
+    return getChartsJSON();
+  }
+  const response = await apiFetch(`${API_BASE_URL}/services?summary=true`);
+  return handleApiResponse(response);
+}
+
 /** One CRD as exposed by GET /crds. Shape mirrors KubernetesService.CrdSummary. */
 export interface CrdSummary {
   name: string;

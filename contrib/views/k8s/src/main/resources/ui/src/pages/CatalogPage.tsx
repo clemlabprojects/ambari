@@ -26,7 +26,7 @@ import {
   DatabaseOutlined,
   ShopOutlined,
 } from '@ant-design/icons';
-import { getAvailableServices, getClusterCapabilities, getCatalogAppVersions, type ClusterCapabilities } from '../api/client';
+import { getServiceSummaries, getClusterCapabilities, getCatalogAppVersions, type ClusterCapabilities } from '../api/client';
 import { serviceIcon } from '../assets/services';
 import { offeredOnPlatform } from './catalogPlatforms';
 
@@ -37,7 +37,7 @@ const { Title, Paragraph } = Typography;
  *  tagged with capability "certManager"; same for external-secrets. OIDC
  *  is implied by a non-empty `oidc` array in the service.json. Kept loose
  *  on purpose — the wizard does authoritative gating, this is just badges. */
-const detectCapabilities = (svc: any): { oidc: boolean; certManager: boolean; externalSecrets: boolean; chartManagedTls: boolean } => {
+export const detectCapabilities = (svc: any): { oidc: boolean; certManager: boolean; externalSecrets: boolean; chartManagedTls: boolean } => {
   const r = { oidc: false, certManager: false, externalSecrets: false, chartManagedTls: false };
   if (Array.isArray(svc?.oidc) && svc.oidc.length > 0) r.oidc = true;
   const sc = svc?.securityCoupling;
@@ -54,6 +54,11 @@ const detectCapabilities = (svc: any): { oidc: boolean; certManager: boolean; ex
       }
     }
   };
+  // The listing sends formCapabilities in place of the form; a full definition still has the form.
+  if (Array.isArray(svc?.formCapabilities)) {
+    if (svc.formCapabilities.includes('certManager')) r.certManager = true;
+    if (svc.formCapabilities.includes('externalSecrets')) r.externalSecrets = true;
+  }
   walkOptions(svc?.form);
   return r;
 };
@@ -87,7 +92,7 @@ const CatalogPage: React.FC = () => {
     let cancelled = false;
     setLoading(true);
     Promise.all([
-      getAvailableServices().catch(e => { throw e; }),
+      getServiceSummaries().catch(e => { throw e; }),
       getClusterCapabilities().catch(() => undefined),
     ]).then(([svcs, caps]) => {
       if (cancelled) return;

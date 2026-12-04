@@ -173,8 +173,8 @@ public class KubeService {
     @GET
     @Path("/services")
     @Produces(MediaType.APPLICATION_JSON)
-    public Response listStackServices() {
-        return Response.ok(ServiceDefinitionJson.plain(getStackDefinitionService().listServiceDefinitions())).build();
+    public Response listStackServices(@QueryParam("summary") boolean summary) {
+        return Response.ok(summary ? ServiceDefinitionJson.summary(getStackDefinitionService().listServiceDefinitions()) : ServiceDefinitionJson.plain(getStackDefinitionService().listServiceDefinitions())).build();
     }
 
     @GET

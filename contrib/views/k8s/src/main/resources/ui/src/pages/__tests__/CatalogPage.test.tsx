@@ -20,14 +20,15 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 jest.mock('../../api/client', () => ({
+  getServiceSummaries: jest.fn(),
   getAvailableServices: jest.fn(),
   getClusterCapabilities: jest.fn(),
   getCatalogAppVersions: jest.fn(),
 }));
 jest.mock('../../assets/services', () => ({ serviceIcon: () => '' }));
 
-import { getAvailableServices, getClusterCapabilities, getCatalogAppVersions } from '../../api/client';
-import CatalogPage from '../CatalogPage';
+import { getServiceSummaries, getClusterCapabilities, getCatalogAppVersions } from '../../api/client';
+import CatalogPage, { detectCapabilities } from '../CatalogPage';
 
 /** The service catalog leaves out a service that cannot run on the cluster's platform (a Kubernetes-only chart on OpenShift). */
 describe('CatalogPage', () => {
@@ -43,7 +44,7 @@ describe('CatalogPage', () => {
   });
 
   const renderOn = async (platform?: 'kubernetes' | 'openshift') => {
-    (getAvailableServices as jest.Mock).mockResolvedValue(services);
+    (getServiceSummaries as jest.Mock).mockResolvedValue(services);
     if (platform) {
       (getClusterCapabilities as jest.Mock).mockResolvedValue(capabilities(platform));
     } else {
@@ -69,5 +70,19 @@ describe('CatalogPage', () => {
   it('hides nothing when the platform could not be detected', async () => {
     await renderOn(undefined);
     expect(screen.getByText('Kubernetes-only service')).toBeTruthy();
+  });
+});
+
+describe('detectCapabilities', () => {
+  it('reads the capabilities the listing sends in place of the form', () => {
+    const caps = detectCapabilities({ oidc: [{}], formCapabilities: ['certManager'] });
+    expect(caps).toMatchObject({ oidc: true, certManager: true, externalSecrets: false });
+  });
+
+  it('still reads them from the form of a full definition', () => {
+    const caps = detectCapabilities({
+      form: [{ name: 'tls', fields: [{ name: 'mode', options: [{ value: 'es', capability: 'externalSecrets' }] }] }],
+    });
+    expect(caps).toMatchObject({ oidc: false, certManager: false, externalSecrets: true });
   });
 });
