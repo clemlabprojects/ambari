@@ -20982,6 +20982,26 @@ public class CommandService {
      * override is blank — internal-cluster paths are byte-identical to before
      * this method existed.
      */
+    /**
+     * Whether a Kerberos auth mode left without a keytab Secret gets its keytab from the selected platform context:
+     * the mode only wires a keytab into the chart, the service declares a Kerberos identity, and the context holds a
+     * KDC account that creates it (see the context KDC rule in the deploy planning).
+     */
+    private boolean contextIssuesTheKeytab(HelmDeployRequest request, Map<String, Object> formValues,
+                                           org.apache.ambari.view.k8s.model.stack.ExternalServiceTarget.AuthMode mode) {
+        if (mode.applyTo == null || mode.applyTo.isEmpty()
+                || !mode.applyTo.keySet().stream().allMatch(key -> key.startsWith("global.security.kerberos."))) {
+            return false;
+        }
+        if (normalizeKerberosEntries(request.getKerberos()).isEmpty()) {
+            return false;
+        }
+        Object selected = formValues.get("platformContextId");
+        String contextId = selected == null ? "" : String.valueOf(selected).trim();
+        return !contextId.isEmpty() && !ContextService.DEFAULT_CONTEXT_ID.equals(contextId)
+                && holdsKdcAccount(contextId);
+    }
+
     @SuppressWarnings("unchecked")
     void applyExternalServiceCredentials(HelmDeployRequest request, Map<String, Object> params) {
         String serviceKey = request.getServiceKey();
@@ -21045,6 +21065,13 @@ public class CommandService {
             if (mode.secretField != null && !mode.secretField.isBlank()) {
                 Object secretRaw = ConfigResolutionService.getByDottedPath(formValues, mode.secretField);
                 secretName = secretRaw == null ? "" : String.valueOf(secretRaw).trim();
+                if (secretName.isEmpty() && contextIssuesTheKeytab(request, formValues, mode)) {
+                    // No keytab Secret attached, and none needed: the selected context holds a KDC account, so the
+                    // release's principal and keytab are created in that KDC further on, as on a managed cluster.
+                    LOG.info("External target '{}' of {}/{}: no keytab Secret selected, the keytab is issued from the "
+                            + "KDC of the platform context", targetKey, request.getNamespace(), request.getReleaseName());
+                    continue;
+                }
                 if (secretName.isEmpty()) {
                     throw new IllegalStateException(
                             "The selected platform context's " + targetKey + " (" + url + ") uses " + modeName
