@@ -29,10 +29,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 /**
@@ -242,7 +245,42 @@ public class MasterKeyServiceImpl implements MasterKeyService {
     return properties::getProperty;
   }
 
+  /**
+   * The master keys already read, by key file, each with the state of the file it was read from. The view creates a
+   * master key service wherever it reads a credential or decrypts a value, and each used to read and decrypt the key
+   * file again; the key is read once instead, and again when the file changes. Ambari server itself holds its master
+   * key in memory in the same way.
+   */
+  private static final ConcurrentMap<String, Loaded> LOADED = new ConcurrentHashMap<>();
+
+  private static final class Loaded {
+    private final String state;
+    private final char[] master;
+
+    private Loaded(String state, char[] master) {
+      this.state = state;
+      this.master = master;
+    }
+  }
+
+  /** The key file's identity, size and modification time; null when it cannot be read. */
+  private static String stateOf(File file) {
+    try {
+      BasicFileAttributes attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+      return attributes.fileKey() + "|" + attributes.size() + "|" + attributes.lastModifiedTime();
+    } catch (IOException | RuntimeException e) {
+      return null;
+    }
+  }
+
   private void initializeFromFile(File masterFile) throws Exception {
+    String path = masterFile.getAbsolutePath();
+    String state = stateOf(masterFile);
+    Loaded loaded = LOADED.get(path);
+    if (state != null && loaded != null && loaded.state.equals(state)) {
+      master = loaded.master.clone();
+      return;
+    }
     try {
       List<String> lines = FileUtils.readLines(masterFile, "UTF8");
       String tag = lines.get(0);
@@ -252,7 +290,13 @@ public class MasterKeyServiceImpl implements MasterKeyService {
       master = new String(aes.decrypt(Base64.decodeBase64(parts[0]),
           Base64.decodeBase64(parts[1]), Base64.decodeBase64(parts[2])),
           "UTF8").toCharArray();
+      if (state != null && state.equals(stateOf(masterFile))) {
+        LOADED.put(path, new Loaded(state, master.clone()));
+      } else {
+        LOADED.remove(path);
+      }
     } catch (Exception e) {
+      LOADED.remove(path);
       LOG.debug("Cannot decode the master key file {}", masterFile, e);
       throw e;
     }

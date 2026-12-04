@@ -26,7 +26,16 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * FileBasedCredentialStore is a CredentialStore implementation that creates and manages
@@ -86,15 +95,80 @@ public class FileBasedCredentialStore extends AbstractCredentialStore {
   }
 
 
+  /**
+   * The key store files already read, by path, each with the state of the file it was read from. Every part of the
+   * view opens its own FileBasedCredentialStore and each read of a credential used to read and check the whole file
+   * again; the opened store is shared instead until the file changes. Only the opened store is kept: a credential is
+   * still decrypted with the master key each time it is read, and no decrypted value is held here.
+   */
+  private static final ConcurrentMap<String, Opened> OPENED = new ConcurrentHashMap<>();
+
+  private static final class Opened {
+    private final String state;
+    private final KeyStore keyStore;
+
+    private Opened(String state, KeyStore keyStore) {
+      this.state = state;
+      this.keyStore = keyStore;
+    }
+  }
+
   @Override
   protected void persistCredentialStore(KeyStore keyStore) throws AmbariException {
-    putKeyStore(keyStore, this.keyStoreFile);
+    try {
+      putKeyStore(keyStore, this.keyStoreFile);
+    } finally {
+      // Written or not, the store in memory is no longer known to be what the file holds.
+      OPENED.remove(this.keyStoreFile.getAbsolutePath());
+    }
   }
 
 
   @Override
   protected KeyStore loadCredentialStore() throws AmbariException {
-    return getKeyStore(this.keyStoreFile, DEFAULT_STORE_TYPE);
+    String path = this.keyStoreFile.getAbsolutePath();
+    String state = stateOf(this.keyStoreFile);
+    if (state == null) {
+      OPENED.remove(path);
+      return getKeyStore(this.keyStoreFile, DEFAULT_STORE_TYPE);
+    }
+    Opened opened = OPENED.get(path);
+    if (opened != null && opened.state.equals(state)) {
+      return opened.keyStore;
+    }
+    KeyStore keyStore = getKeyStore(this.keyStoreFile, DEFAULT_STORE_TYPE);
+    // Kept only when the file did not change while it was read.
+    if (state.equals(stateOf(this.keyStoreFile))) {
+      OPENED.put(path, new Opened(state, keyStore));
+    }
+    return keyStore;
+  }
+
+  /**
+   * What tells one content of the key store file from another, and one master key from another: the file's identity,
+   * size and modification time (to the precision the file system keeps) and a digest of the master key. Null when
+   * there is no file to read or no master key, in which case nothing is shared.
+   */
+  private String stateOf(File file) {
+    MasterKeyService masterKeyService = getMasterKeyService();
+    char[] master = masterKeyService == null ? null : masterKeyService.getMasterSecret();
+    if (master == null) {
+      return null;
+    }
+    try {
+      BasicFileAttributes attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+      if (!attributes.isRegularFile() || attributes.size() == 0) {
+        return null;
+      }
+      byte[] bytes = new String(master).getBytes(StandardCharsets.UTF_8);
+      String digest = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes));
+      Arrays.fill(bytes, (byte) 0);
+      return attributes.fileKey() + "|" + attributes.size() + "|" + attributes.lastModifiedTime() + "|" + digest;
+    } catch (IOException | java.security.NoSuchAlgorithmException e) {
+      return null;
+    } finally {
+      Arrays.fill(master, '\0');
+    }
   }
 
   /**

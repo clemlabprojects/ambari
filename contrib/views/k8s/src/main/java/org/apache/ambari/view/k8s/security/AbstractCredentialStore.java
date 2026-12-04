@@ -203,6 +203,11 @@ public abstract class AbstractCredentialStore implements CredentialStore {
     this.masterKeyService = masterKeyService;
   }
 
+  /** The master key service the credentials are encrypted with, or null when none was set. */
+  protected MasterKeyService getMasterKeyService() {
+    return masterKeyService;
+  }
+
   /**
    * Adds a new credential to the supplied KeyStore
    * <p/>
