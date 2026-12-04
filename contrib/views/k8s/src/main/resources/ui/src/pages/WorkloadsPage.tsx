@@ -47,6 +47,7 @@ import { useViewedCluster } from '../context/ViewedClusterContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { DownloadOutlined } from '@ant-design/icons';
 import { ReloadOutlined } from '@ant-design/icons';
+import { startVisibleInterval } from '../utils/visibleInterval';
 
 const { Option } = Select;
 
@@ -190,10 +191,10 @@ const WorkloadsPage: React.FC = () => {
 
   useEffect(() => {
     if (!autoRefreshWorkloads) return undefined;
-    const interval = setInterval(() => {
+    // Only while the tab is visible: a hidden tab polls nothing and catches up when shown again.
+    return startVisibleInterval(() => {
       refreshAll();
     }, 30_000);
-    return () => clearInterval(interval);
   }, [autoRefreshWorkloads, refreshAll]);
 
   const showDescribe = async (kind: 'pod' | 'service', name: string) => {

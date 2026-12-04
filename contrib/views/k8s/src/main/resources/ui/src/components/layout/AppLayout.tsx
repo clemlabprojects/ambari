@@ -56,6 +56,7 @@ import ClusterSelector from './ClusterSelector';
 import ProductTour, { markTourSeen, shouldStartTour } from './ProductTour';
 import { listCommands, getClusterCapabilities, pingSession } from '../../api/client';
 import './AppLayout.css';
+import { startVisibleInterval } from '../../utils/visibleInterval';
 
 const { Header, Content, Sider } = Layout;
 
@@ -150,37 +151,37 @@ const AppLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [isOperationsModalOpen, setIsOperationsModalOpen] = React.useState(false);
   const [operationsCount, setOperationsCount] = React.useState<number>(0);
 
-  React.useEffect(() => {
-    // Light poll of background operations so the bell shows a live count.
-    // We refresh on modal close to reflect just-finished work without a
-    // dedicated interval (UI is generally low-traffic).
-    const loadOperationsCount = async () => {
-      try {
-        const commands = await listCommands(20, 0);
-        const runningOrPending = (commands || []).filter((command: any) =>
-          command.state === 'RUNNING' || command.state === 'PENDING').length;
-        setOperationsCount(runningOrPending);
-      } catch {
-        setOperationsCount(0);
-      }
-    };
-    void loadOperationsCount();
-    const id = window.setInterval(loadOperationsCount, 15000);
-    return () => window.clearInterval(id);
-  }, [isOperationsModalOpen]);
+  // The bell's count of running operations. Read on mount and when the operations modal opens or closes (work
+  // may just have finished), and kept fresh by the heartbeat below.
+  const loadOperationsCount = React.useCallback(async () => {
+    try {
+      const commands = await listCommands(20, 0);
+      const runningOrPending = (commands || []).filter((command: any) =>
+        command.state === 'RUNNING' || command.state === 'PENDING').length;
+      setOperationsCount(runningOrPending);
+    } catch {
+      setOperationsCount(0);
+    }
+  }, []);
 
-  // Continuous heartbeat (like the main Ambari dashboard). Two independent, cheap checks every 8s so
-  // both failure modes are caught on ANY page (even idle ones) without a user action or page refresh:
+  React.useEffect(() => {
+    void loadOperationsCount();
+  }, [isOperationsModalOpen, loadOperationsCount]);
+
+  // One heartbeat for the whole layout, every 8s and only while the tab is visible (a hidden tab polls nothing and
+  // catches up when shown again, see startVisibleInterval):
   //  - pingSession: an expired AMBARI session -> redirect to the Ambari login (via handleAuthExpiry).
   //  - checkLiveness: a dead CLUSTER connection (token revoked/expired) -> flip the badge to
   //    'disconnected', and auto-heal + refresh dependent data the moment it recovers.
+  //  - every other beat, the count of running operations for the bell.
   React.useEffect(() => {
-    const id = window.setInterval(() => {
+    let beat = 0;
+    return startVisibleInterval(() => {
       void pingSession();
       void checkLiveness();
+      if (++beat % 2 === 0) void loadOperationsCount();
     }, 8000);
-    return () => window.clearInterval(id);
-  }, [checkLiveness]);
+  }, [checkLiveness, loadOperationsCount]);
 
   /**
    * Build the sidebar menu. We use sub-menus (groups) to keep the top-level

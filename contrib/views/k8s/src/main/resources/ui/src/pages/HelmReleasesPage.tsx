@@ -52,6 +52,7 @@ import TrinoAutoscalingModal from '../components/common/TrinoAutoscalingModal';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import { atlasFixRestartOffered } from './atlasFederationAuth';
 import './Page.css';
+import { startVisibleInterval } from '../utils/visibleInterval';
 
 const { Title, Text } = Typography;
 const { Search } = Input;
@@ -233,10 +234,10 @@ const HelmReleasesPage: React.FC = () => {
 
   useEffect(() => {
     if (!autoRefreshEnabled) return undefined;
-    const interval = setInterval(() => {
+    // Only while the tab is visible: a hidden tab polls nothing and catches up when shown again.
+    return startVisibleInterval(() => {
       refreshAllStatuses();
     }, 30_000);
-    return () => clearInterval(interval);
   }, [autoRefreshEnabled, refreshAllStatuses]);
 
   /**
