@@ -2401,9 +2401,9 @@ public class Configuration {
    * The value that will be used to set the {@code Cache-Control} HTTP response header.
    * HTTP response header for Ambari View requests.
    */
-  @Markdown(description = "The value that will be used to set the `Cache-Control` HTTP response header for Ambari View requests.")
+  @Markdown(description = "The value that will be used to set the `Cache-Control` HTTP response header for Ambari View requests. `no-cache` lets a browser keep a view's files and revalidate them on each use, so an unchanged file is not downloaded again; `no-store` forbids keeping them.")
   public static final ConfigurationProperty<String> VIEWS_HTTP_CACHE_CONTROL_HEADER_VALUE = new ConfigurationProperty<>(
-      "views.http.cache-control", "no-store");
+      "views.http.cache-control", "no-cache");
 
   /**
    * The value that is additional classpath for the views. It will take comma separated paths. If the individual path is jar

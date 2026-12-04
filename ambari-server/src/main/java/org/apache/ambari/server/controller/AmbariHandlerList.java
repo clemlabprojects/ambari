@@ -33,6 +33,7 @@ import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
 
 import org.apache.ambari.server.api.AmbariPersistFilter;
+import org.apache.ambari.server.configuration.Configuration;
 import org.apache.ambari.server.orm.entities.ViewEntity;
 import org.apache.ambari.server.orm.entities.ViewInstanceEntity;
 import org.apache.ambari.server.security.AmbariViewsSecurityHeaderFilter;
@@ -44,6 +45,7 @@ import org.apache.ambari.view.ViewContext;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.Request;
 import org.eclipse.jetty.server.handler.HandlerCollection;
+import org.eclipse.jetty.server.handler.gzip.GzipHandler;
 import org.eclipse.jetty.server.session.SessionCache;
 import org.eclipse.jetty.server.session.SessionHandler;
 import org.eclipse.jetty.servlet.FilterHolder;
@@ -100,6 +102,12 @@ public class AmbariHandlerList extends HandlerCollection implements ViewInstance
    */
   @Inject
   AmbariViewsSecurityHeaderFilter ambariViewsSecurityHeaderFilter;
+
+  /**
+   * The server configuration, which says whether responses are compressed.
+   */
+  @Inject
+  Configuration configuration;
 
   @Inject
   SessionHandlerConfigurer sessionHandlerConfigurer;
@@ -250,8 +258,25 @@ public class AmbariHandlerList extends HandlerCollection implements ViewInstance
     webAppContext.addFilter(new FilterHolder(persistFilter), "/*", AmbariServer.DISPATCHER_TYPES);
     webAppContext.addFilter(new FilterHolder(springSecurityFilter), "/*", AmbariServer.DISPATCHER_TYPES);
     webAppContext.setAllowNullPathInfo(true);
+    if (configuration != null && configuration.isGzipHandlerEnabledForJetty()) {
+      // A view is its own web application: the server's gzip handler wraps the Ambari web UI only, so without one
+      // of its own a view's scripts and style sheets travel uncompressed (three times their size for a JS bundle).
+      webAppContext.setGzipHandler(viewGzipHandler());
+    }
 
     return webAppContext;
+  }
+
+  /**
+   * The gzip handler of a view's web application: text formats only, images and fonts being compressed already.
+   */
+  static GzipHandler viewGzipHandler() {
+    GzipHandler gzipHandler = new GzipHandler();
+    gzipHandler.setIncludedMimeTypes("text/html", "text/plain", "text/xml", "text/css", "text/javascript",
+        "application/javascript", "application/x-javascript", "application/xml", "application/json",
+        "image/svg+xml");
+    gzipHandler.setIncludedMethods("GET", "POST", "PUT", "DELETE");
+    return gzipHandler;
   }
 
   /**
