@@ -27,6 +27,7 @@ import org.apache.ambari.view.k8s.security.MasterKeyUnavailableException;
 import org.apache.ambari.view.k8s.service.CommandService;
 import org.apache.ambari.view.k8s.service.ConfigurationBootstrapService;
 import org.apache.ambari.view.k8s.service.ContextService;
+import org.apache.ambari.view.k8s.service.ResolvedContextCache;
 import org.apache.ambari.view.k8s.service.KubernetesService;
 import org.apache.ambari.view.k8s.service.ReleaseMetadataService;
 import org.apache.ambari.view.k8s.service.SecurityProfileService;
@@ -324,6 +325,8 @@ public class ConfigurationResource {
         }
     }
 
+    private static final String DERIVED_PROFILE_RECONCILE = "derived-oidc-profile";
+
     @GET
     @Path("/security")
     public Response getSecurityConfig(@Context HttpHeaders headers, @Context UriInfo ui) {
@@ -338,14 +341,20 @@ public class ConfigurationResource {
             // profile, and only when it changed, so the wizard and this page can read as often as they like.
             // The loopback uses the local FQDN — not the inbound baseUri — because a public proxy in front
             // of Ambari would PKIX-fail here and the catch below silently swallows it.
+            // Reading the cluster for it takes about a second, and every page that lists the profiles lands here: the
+            // reconcile runs at most once per cache period for the instance, and again at once after a failure.
+            String instance = viewContext.getInstanceName();
             try {
-                String ambariBase = AmbariLoopbackUrlResolver.resolveApiBase(viewContext);
-                String cluster = resolveClusterName(ambariBase, headers);
-                AmbariActionClient ambariClient = new AmbariActionClient(
-                        viewContext, ambariBase, cluster,
-                        AmbariActionClient.toAuthHeaders(headers.getRequestHeaders()));
-                new ContextService(viewContext)
-                        .reconcileDerivedOidcProfile(ContextService.DEFAULT_CONTEXT_ID, ambariClient, cluster);
+                if (ResolvedContextCache.due(instance, DERIVED_PROFILE_RECONCILE)) {
+                    String ambariBase = AmbariLoopbackUrlResolver.resolveApiBase(viewContext);
+                    String cluster = resolveClusterName(ambariBase, headers);
+                    AmbariActionClient ambariClient = new AmbariActionClient(
+                            viewContext, ambariBase, cluster,
+                            AmbariActionClient.toAuthHeaders(headers.getRequestHeaders()));
+                    new ContextService(viewContext)
+                            .reconcileDerivedOidcProfile(ContextService.DEFAULT_CONTEXT_ID, ambariClient, cluster);
+                    ResolvedContextCache.done(instance, DERIVED_PROFILE_RECONCILE);
+                }
             } catch (Exception ignored) {
                 // Best-effort — never block the GET if Ambari is unreachable
             }

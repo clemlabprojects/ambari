@@ -42,6 +42,7 @@ import org.apache.ambari.view.k8s.security.AuthHelper;
 import org.apache.ambari.view.k8s.security.MasterKeyUnavailableException;
 import org.apache.ambari.view.k8s.service.ContextKdcAccount;
 import org.apache.ambari.view.k8s.service.ContextService;
+import org.apache.ambari.view.k8s.service.ResolvedContextCache;
 import org.apache.ambari.view.k8s.service.ServiceAdvisorService;
 import org.apache.ambari.view.k8s.store.KdpsContextEntity;
 import org.apache.ambari.view.k8s.utils.AmbariActionClient;
@@ -137,7 +138,9 @@ public class ContextResource {
                 LOG.warn("resolved({}): could not resolve local cluster name (fine for EXTERNAL/REMOTE): {}", id, ce.toString());
             }
             AmbariActionClient client = ambariClient(headers);
-            ResolvedContext rc = svc.resolve(id, client, cluster);
+            final String clusterName = cluster;
+            ResolvedContext rc = ResolvedContextCache.resolve(viewContext.getInstanceName(), viewContext.getUsername(),
+                    id, clusterName, () -> svc.resolve(id, client, clusterName));
             // Every user of the view may read a context; none of them may read the credentials it holds.
             return Response.ok(rc.toClientView()).build();
         } catch (Exception e) {
@@ -161,7 +164,9 @@ public class ContextResource {
             ContextService svc = new ContextService(viewContext);
             String cluster = resolveClusterName(headers);
             AmbariActionClient client = ambariClient(headers);
-            ResolvedContext rc = svc.resolve(id, client, cluster);
+            // The wizard asks for the context and then for advice on it: one resolution serves both.
+            ResolvedContext rc = ResolvedContextCache.resolve(viewContext.getInstanceName(), viewContext.getUsername(),
+                    id, cluster, () -> svc.resolve(id, client, cluster));
 
             String service = body == null ? null : java.util.Objects.toString(body.get("service"), null);
             List<java.util.Map<String, String>> fields = new ArrayList<>();
@@ -292,6 +297,7 @@ public class ContextResource {
         auth().checkConfigurationPermission();
         try {
             KdpsContextEntity saved = new ContextService(viewContext).save(request);
+            ResolvedContextCache.invalidate(viewContext.getInstanceName());
             return Response.ok(ContextDTO.fromEntity(saved)).build();
         } catch (IllegalArgumentException iae) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -310,6 +316,7 @@ public class ContextResource {
         auth().checkConfigurationPermission();
         try {
             new ContextService(viewContext).delete(id);
+            ResolvedContextCache.invalidate(viewContext.getInstanceName());
             return Response.ok().build();
         } catch (IllegalStateException ise) {
             return Response.status(Response.Status.CONFLICT)
