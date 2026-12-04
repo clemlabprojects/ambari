@@ -83,6 +83,12 @@ abstract class KDCKerberosOperationHandler extends KerberosOperationHandler {
    */
   private Map<String, String> environmentMap = null;
 
+  /**
+   * The client configuration written for this session when the realm is not one the host is set up for
+   * ({@link KerberosOperationHandler#KERBEROS_ENV_ISOLATED_CLIENT_CONFIG}); else null.
+   */
+  private IsolatedKerberosClientConfig isolatedClientConfig = null;
+
   @Override
   public void open(PrincipalKeyCredential administratorCredentials, String realm, Map<String, String> kerberosConfiguration)
       throws KerberosOperationException {
@@ -122,6 +128,11 @@ abstract class KDCKerberosOperationHandler extends KerberosOperationHandler {
         LOG.debug("Failed to remove the cache file, {}", credentialsCacheFile.getAbsolutePath());
       }
       credentialsCacheFile = null;
+    }
+
+    if (isolatedClientConfig != null) {
+      isolatedClientConfig.delete();
+      isolatedClientConfig = null;
     }
 
     environmentMap = null;
@@ -258,6 +269,16 @@ abstract class KDCKerberosOperationHandler extends KerberosOperationHandler {
     return (includePort) ? adminServerHostAndPort : adminServerHost;
   }
 
+  /** Whether this handler runs the {@code ipa} command, which then needs a configuration of its own too. */
+  protected boolean usesIpaClient() {
+    return false;
+  }
+
+  /** The configuration file the {@code ipa} command is given for this session, or null for the host's own. */
+  protected String getIsolatedIpaConfigPath() {
+    return isolatedClientConfig == null ? null : isolatedClientConfig.ipaConfPath();
+  }
+
   String getCredentialCacheFilePath() {
     return (credentialsCacheFile == null) ? null : credentialsCacheFile.getAbsolutePath();
   }
@@ -316,6 +337,18 @@ abstract class KDCKerberosOperationHandler extends KerberosOperationHandler {
 
     environmentMap = new HashMap<>();
     environmentMap.put("KRB5CCNAME", credentialsCache);
+
+    if (isolatedClientConfig != null) {
+      isolatedClientConfig.delete();
+      isolatedClientConfig = null;
+    }
+    if (kerberosConfiguration != null
+        && "true".equalsIgnoreCase(kerberosConfiguration.get(KERBEROS_ENV_ISOLATED_CLIENT_CONFIG))) {
+      isolatedClientConfig = IsolatedKerberosClientConfig.create(getDefaultRealm(),
+          kerberosConfiguration.get(KERBEROS_ENV_KDC_HOSTS), kerberosConfiguration.get(KERBEROS_ENV_ADMIN_SERVER_HOST),
+          usesIpaClient(), kerberosConfiguration.get(KERBEROS_ENV_CA_CERT));
+      environmentMap.put("KRB5_CONFIG", isolatedClientConfig.krb5ConfPath());
+    }
 
     PrincipalKeyCredential credentials = getAdministratorCredential();
 

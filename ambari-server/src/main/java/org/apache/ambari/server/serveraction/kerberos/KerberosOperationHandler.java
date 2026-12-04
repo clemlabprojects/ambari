@@ -90,6 +90,23 @@ public abstract class KerberosOperationHandler {
   public final static String KERBEROS_ENV_KDC_HOSTS = "kdc_hosts";
 
   /**
+   * Kerberos-env configuration property name: isolated_client_config
+   * <p>
+   * "true" for a realm the Ambari server host is not set up for: the KDC handlers then run their commands with a
+   * krb5.conf (and, for FreeIPA, an ipa configuration) written for the session from kdc_hosts and admin_server_host
+   * instead of the host's own. Only set for a KDC that is not the cluster's.
+   */
+  public final static String KERBEROS_ENV_ISOLATED_CLIENT_CONFIG = "isolated_client_config";
+
+  /**
+   * Kerberos-env configuration property name: ca_cert
+   * <p>
+   * PEM certificates of the authority that signed the FreeIPA server's certificate, trusted for that session in
+   * addition to the authorities the Ambari server trusts. Read with isolated_client_config only.
+   */
+  public final static String KERBEROS_ENV_CA_CERT = "ca_cert";
+
+  /**
    * Kerberos-env configuration property name: admin_server_host
    */
   public final static String KERBEROS_ENV_ADMIN_SERVER_HOST = "admin_server_host";

@@ -252,6 +252,39 @@ public class KerberosAdhocKeytabServiceTest {
   }
 
   @Test
+  public void anActiveDirectoryNeverGetsAClientConfigurationOfItsOwn() {
+    service.issue(request("trino-analytics@AD.EXAMPLE.COM", ALIAS));
+
+    assertFalse(kdc.env.containsKey(KerberosOperationHandler.KERBEROS_ENV_ISOLATED_CLIENT_CONFIG));
+  }
+
+  @Test
+  public void aRealmTheHostIsSetUpForKeepsUsingTheHostsOwnClients() throws Exception {
+    java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("krbhost");
+    java.nio.file.Path krb5 = dir.resolve("krb5.conf");
+    java.nio.file.Path included = java.nio.file.Files.createDirectory(dir.resolve("krb5.conf.d"));
+    java.nio.file.Path ipa = dir.resolve("default.conf");
+    java.nio.file.Files.write(krb5, ("[libdefaults]\n default_realm = OWN.EXAMPLE.COM\n[realms]\n"
+        + "  OWN.EXAMPLE.COM = {\n    kdc = kdc.own.example.com\n  }\n").getBytes(StandardCharsets.UTF_8));
+    java.nio.file.Files.write(included.resolve("extra"), ("[realms]\n  EXTRA.EXAMPLE.COM = {\n    kdc = k\n  }\n")
+        .getBytes(StandardCharsets.UTF_8));
+    java.nio.file.Files.write(ipa, "[global]\nrealm = OWN.EXAMPLE.COM\nserver = ipa.own.example.com\n"
+        .getBytes(StandardCharsets.UTF_8));
+
+    // The cluster's own realm: MIT and FreeIPA both work from the host's files, as before.
+    assertTrue(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.MIT_KDC, "OWN.EXAMPLE.COM", krb5, included, ipa));
+    assertTrue(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.IPA, "OWN.EXAMPLE.COM", krb5, included, ipa));
+    // A realm declared in krb5.conf.d is known to kinit and kadmin, but the host's ipa client is not enrolled in it.
+    assertTrue(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.MIT_KDC, "EXTRA.EXAMPLE.COM", krb5, included, ipa));
+    assertFalse(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.IPA, "EXTRA.EXAMPLE.COM", krb5, included, ipa));
+    // Another realm, another case of the same realm, or a host with no Kerberos client at all.
+    assertFalse(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.IPA, "OTHER.EXAMPLE.COM", krb5, included, ipa));
+    assertFalse(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.MIT_KDC, "own.example.com", krb5, included, ipa));
+    assertFalse(KerberosAdhocKeytabService.hostIsSetUpFor(KDCType.MIT_KDC, "OWN.EXAMPLE.COM",
+        dir.resolve("missing"), dir.resolve("missing.d"), dir.resolve("missing.conf")));
+  }
+
+  @Test
   public void aRequestCannotChooseTheKdcItsSettingsOrItsAccount() {
     // Pointing the stored password at another server, or selecting a program or template, is not possible.
     for (String field : new String[]{"kerberos_env", "ldap_url", "kdc_type", "realm", "admin_principal"}) {

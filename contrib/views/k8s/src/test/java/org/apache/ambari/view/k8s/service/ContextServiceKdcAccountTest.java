@@ -87,6 +87,24 @@ class ContextServiceKdcAccountTest {
     }
 
     @Test
+    void theCaCertificatePastedForAFreeIpaReachesItsKdcRecord() {
+        String pem = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----";
+        Map<String, Object> config = new LinkedHashMap<>(Map.of("realm", "DEV01.EXAMPLE.COM", "kdcType", "ipa",
+                "kdcHost", "ipa.dev01.example.com", "kdcAdminPrincipal", "kdps@DEV01.EXAMPLE.COM", "kdcCaCert", pem));
+
+        KdpsContextEntity saved = contexts.save(cdp(config, "s3cret"));
+
+        // A pasted file is kept apart from the context row, and still part of the record Ambari server reads.
+        assertFalse(saved.getConfigJson() != null && parse(saved.getConfigJson()).has("kdcCaCert")
+                && store.records.isEmpty());
+        assertTrue(store.records.get("kdps.context.cdp-prod.kdc.admin").contains("MIIBszCCAVmgAwIBAgIU"));
+    }
+
+    private static com.google.gson.JsonObject parse(String json) {
+        return com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+    }
+
+    @Test
     void aRefusedKdcAccountLeavesTheContextAsItWas() {
         contexts.save(cdp(activeDirectory(), "s3cret"));
         Map<String, Object> moved = activeDirectory();

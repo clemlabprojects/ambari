@@ -100,6 +100,52 @@ class ContextKdcAccountTest {
         assertEquals("aes256-cts-hmac-sha1-96", record().get("encryption_types").getAsString());
     }
 
+    private static final String PEM = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n-----END CERTIFICATE-----";
+
+    private static Map<String, Object> freeIpa() {
+        Map<String, Object> config = new java.util.LinkedHashMap<>();
+        config.put("kdcType", "ipa");
+        config.put("realm", "DEV01.EXAMPLE.COM");
+        config.put("kdcHost", "ipa.dev01.example.com");
+        config.put("kdcAdminPrincipal", "kdps@DEV01.EXAMPLE.COM");
+        return config;
+    }
+
+    @Test
+    void aFreeIpaOfAnotherDomainIsKeptWithTheCertificateOfItsAuthority() {
+        Map<String, Object> config = freeIpa();
+        config.put("kdcCaCert", PEM + "\n");
+
+        assertTrue(accounts.apply("cdp-prod", config, "s3cret"));
+
+        assertEquals("ipa.dev01.example.com", record().get("kdc_hosts").getAsString());
+        assertEquals("ipa.dev01.example.com", record().get("admin_server_host").getAsString());
+        assertEquals(PEM, record().get("ca_cert").getAsString());
+    }
+
+    @Test
+    void aCaCertificateThatIsNotPemIsRefusedAndOneForAnotherKdcTypeIsNotKept() {
+        Map<String, Object> config = freeIpa();
+        config.put("kdcCaCert", "tls_ca_cert = /etc/passwd");
+        assertThrows(IllegalArgumentException.class, () -> accounts.apply("cdp-prod", config, "s3cret"));
+
+        Map<String, Object> mit = freeIpa();
+        mit.put("kdcType", "mit-kdc");
+        mit.put("kdcCaCert", PEM);
+        assertTrue(accounts.apply("cdp-prod", mit, "s3cret"));
+        assertFalse(record().has("ca_cert"));
+    }
+
+    @Test
+    void theSavedPasswordIsNotSentToAFreeIpaTrustedThroughAnotherCertificate() {
+        Map<String, Object> config = freeIpa();
+        config.put("kdcCaCert", PEM);
+        accounts.apply("cdp-prod", config, "s3cret");
+
+        config.put("kdcCaCert", PEM.replace("MIIB", "MIIC"));
+        assertThrows(IllegalArgumentException.class, () -> accounts.apply("cdp-prod", config, ""));
+    }
+
     @Test
     void settingsTheKdcToolsCouldTakeAsSyntaxAreRefused() {
         for (String[] change : new String[][]{{"kdcAdminPrincipal", "-q delprinc"}, {"kdcLdapUrl", "ldaps://dc01 -x"},

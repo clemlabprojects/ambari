@@ -96,6 +96,15 @@
       "appliesTo": "EXTERNAL,CDP",
       "group": "KDC account (release principals)",
       "help": "FreeIPA and MIT only: the kadmin / IPA server. Left empty: the KDC host above."
+    },
+    {
+      "name": "kdcCaCert",
+      "label": "FreeIPA CA certificate (PEM)",
+      "type": "textarea",
+      "placeholder": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----",
+      "appliesTo": "EXTERNAL,CDP",
+      "group": "KDC account (release principals)",
+      "help": "FreeIPA only, for a domain the Ambari server host is not enrolled in: the CA certificate of that FreeIPA (/etc/ipa/ca.crt on one of its hosts). Not needed when Ambari's truststore already trusts it. Changing it asks for the KDC account password again."
     }
   ]
 }

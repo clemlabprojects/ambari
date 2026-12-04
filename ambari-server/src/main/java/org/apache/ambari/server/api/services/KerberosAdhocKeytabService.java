@@ -117,7 +117,7 @@ public class KerberosAdhocKeytabService {
 
   /** Request fields that would choose the KDC: they come from the stored record only. */
   private static final String[] KDC_FIELDS = {"kerberos_env", "kdc_type", "realm", "admin_principal", "ldap_url",
-      "container_dn", "kdc_hosts", "admin_server_host", "password"};
+      "container_dn", "kdc_hosts", "admin_server_host", "ca_cert", "password"};
 
   private final KerberosOperationHandlerFactory handlerFactory;
   private final AdhocKeytabPrincipalPolicy principalPolicy;
@@ -143,7 +143,7 @@ public class KerberosAdhocKeytabService {
    * administrator password is bound to the KDC it was entered for. Keys: {@code kdc_type} ({@code active-directory},
    * {@code ipa}, {@code mit-kdc}), {@code realm}, {@code admin_principal}, {@code password}, and the KDC settings
    * {@code ldap_url} (AD, {@code ldaps://} only), {@code container_dn} (AD), {@code encryption_types},
-   * {@code kdc_hosts}, {@code admin_server_host} (IPA, MIT).
+   * {@code kdc_hosts}, {@code admin_server_host} (IPA, MIT), {@code ca_cert} (IPA: PEM of the server's authority).
    */
   static final class KdcRecord {
     final KDCType kdcType;
@@ -161,7 +161,7 @@ public class KerberosAdhocKeytabService {
 
     /** The KDC settings the handlers may read, nothing else. */
     private static final String[] SETTINGS = {"ldap_url", "container_dn", "encryption_types", "kdc_hosts",
-        "admin_server_host"};
+        "admin_server_host", "ca_cert"};
 
     private static final String HOST = "[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?";
     static final Pattern REALM = Pattern.compile("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$");
@@ -181,6 +181,9 @@ public class KerberosAdhocKeytabService {
       SETTING_FORMATS.put("encryption_types", Pattern.compile("^[a-z0-9-]+([ ,]+[a-z0-9-]+)*$"));
       SETTING_FORMATS.put("kdc_hosts", Pattern.compile("^" + HOST + "([ ,]+" + HOST + ")*$"));
       SETTING_FORMATS.put("admin_server_host", Pattern.compile("^" + HOST + "$"));
+      // PEM certificates only: the FreeIPA handler writes them to the file its ipa command trusts.
+      SETTING_FORMATS.put("ca_cert", Pattern.compile(
+          "^(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\s]+-----END CERTIFICATE-----\\s*)+$"));
     }
 
     /** @throws IllegalArgumentException saying what is wrong with the stored record, never its password */
@@ -260,8 +263,49 @@ public class KerberosAdhocKeytabService {
             + "\"accountExpires\": \"0\","
             + "\"userAccountControl\": \"66048\""
             + "}");
+      } else if (!hostIsSetUpFor(kdcType, realm, HOST_KRB5_CONF, HOST_KRB5_CONF_DIR, HOST_IPA_CONF)) {
+        // A FreeIPA or MIT realm this host's own Kerberos and ipa clients know nothing about: the handler works
+        // from the KDC named in the record instead of the host's configuration.
+        env.put(KerberosOperationHandler.KERBEROS_ENV_ISOLATED_CLIENT_CONFIG, "true");
       }
       return env;
+    }
+  }
+
+  static final java.nio.file.Path HOST_KRB5_CONF = java.nio.file.Paths.get("/etc/krb5.conf");
+  static final java.nio.file.Path HOST_KRB5_CONF_DIR = java.nio.file.Paths.get("/etc/krb5.conf.d");
+  static final java.nio.file.Path HOST_IPA_CONF = java.nio.file.Paths.get("/etc/ipa/default.conf");
+
+  /**
+   * Whether the Ambari server host's own clients can already reach a realm, as they do for the cluster's KDC: its
+   * krb5.conf (or a file of krb5.conf.d) declares the realm, and for FreeIPA the host is enrolled in that domain.
+   * A host that is set up keeps working exactly as before.
+   */
+  static boolean hostIsSetUpFor(KDCType kdcType, String realm, java.nio.file.Path krb5Conf,
+                                java.nio.file.Path krb5ConfDir, java.nio.file.Path ipaConf) {
+    Pattern declared = Pattern.compile("^\\s*" + Pattern.quote(realm) + "\\s*=\\s*\\{", Pattern.MULTILINE);
+    boolean known = declared.matcher(read(krb5Conf)).find();
+    java.io.File[] included = krb5ConfDir.toFile().listFiles();
+    if (!known && included != null) {
+      for (java.io.File file : included) {
+        if (file.isFile() && declared.matcher(read(file.toPath())).find()) {
+          known = true;
+          break;
+        }
+      }
+    }
+    if (!known || kdcType != KDCType.IPA) {
+      return known;
+    }
+    return Pattern.compile("^\\s*realm\\s*=\\s*" + Pattern.quote(realm) + "\\s*$", Pattern.MULTILINE)
+        .matcher(read(ipaConf)).find();
+  }
+
+  private static String read(java.nio.file.Path file) {
+    try {
+      return new String(java.nio.file.Files.readAllBytes(file), java.nio.charset.StandardCharsets.UTF_8);
+    } catch (java.io.IOException | RuntimeException e) {
+      return "";
     }
   }
 

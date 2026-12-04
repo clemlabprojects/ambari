@@ -451,7 +451,13 @@ public class ContextService {
         // Only a context that names a KDC, or held an account it no longer names, touches the credential store.
         boolean hadKdcAccount = keys.contains(ContextKdcAccount.PASSWORD_KEY);
         boolean namesKdc = ContextKdcAccount.namesKdc(config);
-        boolean holdsKdcAccount = (namesKdc || hadKdcAccount) && kdcAccount().apply(request.id, config, kdcPassword);
+        // The FreeIPA CA certificate is a pasted file, kept apart from the config: the KDC record needs it too.
+        Map<String, Object> kdcConfig = config;
+        if (largeTexts.get(ContextKdcAccount.CA_CERT_KEY) != null) {
+            kdcConfig = new LinkedHashMap<>(config);
+            kdcConfig.put(ContextKdcAccount.CA_CERT_KEY, largeTexts.get(ContextKdcAccount.CA_CERT_KEY));
+        }
+        boolean holdsKdcAccount = (namesKdc || hadKdcAccount) && kdcAccount().apply(request.id, kdcConfig, kdcPassword);
         keys.remove(ContextKdcAccount.PASSWORD_KEY);
         if (holdsKdcAccount) {
             // Shown as a saved password; the value is in Ambari's credential store only.

@@ -296,6 +296,11 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
   }
 
   @Override
+  protected boolean usesIpaClient() {
+    return true;
+  }
+
+  @Override
   protected String[] getKinitCommand(String executableKinit, PrincipalKeyCredential credentials, String credentialsCache, Map<String, String> kerberosConfiguration) throws KerberosOperationException {
     String [] command = new String[]{
         executableKinit,
@@ -393,9 +398,16 @@ public class IPAKerberosOperationHandler extends KDCKerberosOperationHandler imp
       throw new KerberosOperationException("No path for ipa is available - this KerberosOperationHandler may not have been opened.");
     }
 
-    String[] command = new String[query.length + 1];
+    // For a FreeIPA domain this host is not enrolled in, ipa is given that domain's configuration.
+    String isolatedConfig = getIsolatedIpaConfigPath();
+    int options = isolatedConfig == null ? 0 : 2;
+    String[] command = new String[query.length + 1 + options];
     command[0] = executableIpa;
-    System.arraycopy(query, 0, command, 1, query.length);
+    if (isolatedConfig != null) {
+      command[1] = "-c";
+      command[2] = isolatedConfig;
+    }
+    System.arraycopy(query, 0, command, 1 + options, query.length);
 
     ShellCommandUtil.Result result = executeCommand(command);
 

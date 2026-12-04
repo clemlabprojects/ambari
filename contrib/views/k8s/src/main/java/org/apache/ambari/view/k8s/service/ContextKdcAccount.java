@@ -51,6 +51,8 @@ public class ContextKdcAccount {
     public static final String CONTAINER_KEY = "kdcContainerDn";
     public static final String ENCRYPTION_TYPES_KEY = "kdcEncryptionTypes";
     public static final String ADMIN_SERVER_KEY = "kdcAdminServerHost";
+    /** PEM of the authority that signed a FreeIPA server's certificate, for a domain Ambari's host is not enrolled in. */
+    public static final String CA_CERT_KEY = "kdcCaCert";
     static final String REALM_KEY = "realm";
     static final String KDC_HOST_KEY = "kdcHost";
 
@@ -66,7 +68,7 @@ public class ContextKdcAccount {
      * organizational unit may carry rights a context editor should not hand out).
      */
     private static final List<String> BOUND = List.of("kdc_type", "realm", "admin_principal", "ldap_url", "kdc_hosts",
-            "admin_server_host", "container_dn");
+            "admin_server_host", "container_dn", "ca_cert");
 
     private static final String HOST = "[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?";
 
@@ -78,7 +80,9 @@ public class ContextKdcAccount {
             "container_dn", Pattern.compile("^[^\\p{Cntrl}\"]{1,1024}$"),
             "encryption_types", Pattern.compile("^[a-z0-9-]+([ ,]+[a-z0-9-]+)*$"),
             "kdc_hosts", Pattern.compile("^" + HOST + "([ ,]+" + HOST + ")*$"),
-            "admin_server_host", Pattern.compile("^" + HOST + "$"));
+            "admin_server_host", Pattern.compile("^" + HOST + "$"),
+            "ca_cert", Pattern.compile(
+                    "^(-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\\s]+-----END CERTIFICATE-----\\s*)+$"));
 
     private static final Map<String, String> FORMAT_HINTS = Map.of(
             "realm", "letters, digits, dots and dashes",
@@ -87,7 +91,8 @@ public class ContextKdcAccount {
             "container_dn", "one line, without double quotes",
             "encryption_types", "encryption type names separated by spaces",
             "kdc_hosts", "host or host:port names separated by spaces or commas",
-            "admin_server_host", "a host or host:port");
+            "admin_server_host", "a host or host:port",
+            "ca_cert", "one or more PEM certificates (-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----)");
 
     private static final Gson GSON = new Gson();
 
@@ -178,6 +183,10 @@ public class ContextKdcAccount {
             String adminServer = text(config, ADMIN_SERVER_KEY);
             record.addProperty("kdc_hosts", kdcHost);
             record.addProperty("admin_server_host", adminServer.isEmpty() ? kdcHost : adminServer);
+            String caCert = text(config, CA_CERT_KEY);
+            if (!caCert.isEmpty() && "ipa".equals(type)) {
+                record.addProperty("ca_cert", caCert);
+            }
         }
 
         for (Map.Entry<String, Pattern> format : FORMATS.entrySet()) {
