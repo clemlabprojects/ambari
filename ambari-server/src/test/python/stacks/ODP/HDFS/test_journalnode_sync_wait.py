@@ -42,9 +42,11 @@ class TestJournalNodeSyncWait(unittest.TestCase):
   def setUp(self):
     self.params = types.SimpleNamespace(dfs_ha_enabled=True, command_phase="", journalnode_port="8481",
                                         dfs_ha_nameservices="ns1", https_only=True, hostname="jn1.example",
-                                        security_enabled=True, hdfs_user="hdfs")
+                                        security_enabled=True, hdfs_user="hdfs",
+                                        hdfs_kinit_cmd="kinit -kt hdfs.headless.keytab hdfs@EXAMPLE;")
     sys.modules["params"] = self.params
     self.sleep = patch.object(self.m.time, "sleep").start()
+    self.execute = patch.object(self.m, "Execute").start()
     self.addCleanup(patch.stopall)
     self.addCleanup(sys.modules.pop, "params", None)
 
@@ -85,9 +87,31 @@ class TestJournalNodeSyncWait(unittest.TestCase):
     self.assertEqual(18, self.sleep.call_count)
 
   def test_read_journal_lag(self):
-    for body, expected in (("", (self.m.JN_DOWN, None)), ("not json", (self.m.JN_DOWN, None)),
+    unauthorized = "<html><head><title>Error 401 Authentication required</title></head></html>"
+    for body, expected in (("", (self.m.JN_DOWN, "no answer")),
+                           ("not json", (self.m.JN_DOWN, "not a JMX answer: not json")),
+                           (unauthorized, (self.m.JN_DOWN, "HTTP 401: no valid Kerberos ticket for hdfs")),
                            ('{"beans": []}', (self.m.JN_NO_WRITER, None)),
                            ('{"beans": [{"CurrentLagTxns": 3}]}', (self.m.JN_LAG, 3))):
       with self.answers(body) as jmx:
         self.assertEqual(expected, self.m.read_journal_lag("https://jn:8481/jmx", True, "hdfs", True))
       self.assertEqual(['curl', '--negotiate', '-u', ':', '-s', '-k', 'https://jn:8481/jmx'], jmx.call_args[0][0])
+
+  def test_kerberos_ticket_is_obtained_before_the_first_query(self):
+    # a cold start: the HDFS user may have no valid ticket, and the JournalNode would answer 401 to every try
+    order = []
+    self.execute.side_effect = lambda *a, **k: order.append("kinit")
+    def call(cmd, user=None, quiet=False):
+      order.append("jmx")
+      return 0, '{"beans": []}', ""
+    with patch.object(self.m, "get_user_call_output", side_effect=call):
+      self.m.wait_for_this_jn_to_sync(MagicMock())
+    self.execute.assert_called_once_with(self.params.hdfs_kinit_cmd, user="hdfs")
+    self.assertEqual(["kinit", "jmx"], order)
+    self.sleep.assert_not_called()
+
+  def test_no_kinit_without_kerberos(self):
+    self.params.security_enabled = False
+    with self.answers('{"beans": []}'):
+      self.m.wait_for_this_jn_to_sync(MagicMock())
+    self.execute.assert_not_called()

@@ -129,6 +129,12 @@ def wait_for_this_jn_to_sync(env, upgrade_type=None):
     step_secs = 10
   iterations = max(1, int(timeout_secs / step_secs))
 
+  if params.security_enabled:
+    # The JMX query authenticates as the HDFS user with SPNEGO. Without a valid ticket in its cache (a cold start
+    # after the cluster was stopped longer than the ticket lifetime) the JournalNode answers 401 to every try, which
+    # cannot be told from a JournalNode still starting: the wait would last its whole timeout.
+    Execute(params.hdfs_kinit_cmd, user=params.hdfs_user)
+
   Logger.info("Waiting for JournalNode %s to reach CurrentLagTxns=0 (timeout %ds)" % (params.hostname, timeout_secs))
   last_lag = None
   for i in range(iterations):
@@ -138,7 +144,7 @@ def wait_for_this_jn_to_sync(env, upgrade_type=None):
                   % (params.hostname, name_service))
       return
     if state == JN_DOWN:
-      Logger.info("Try %d/%d: JournalNode lag not readable yet" % (i + 1, iterations))
+      Logger.info("Try %d/%d: JournalNode lag not readable yet (%s)" % (i + 1, iterations, lag))
     else:
       last_lag = int(lag)
       if last_lag <= 0:
@@ -164,7 +170,7 @@ JN_LAG = "lag"
 
 def read_journal_lag(qry, security_enabled, run_user, https):
   """
-  :return: (JN_DOWN, None) while the JournalNode does not answer JMX (still starting),
+  :return: (JN_DOWN, reason) while the JournalNode gives no JMX answer (still starting, or refusing the query),
            (JN_NO_WRITER, None) when it answers without the journal bean: no NameNode has written to it yet,
            (JN_LAG, CurrentLagTxns) otherwise
   """
@@ -174,11 +180,19 @@ def read_journal_lag(qry, security_enabled, run_user, https):
   cmd.append(qry)
   try:
     _, data, _ = get_user_call_output(cmd, user=run_user, quiet=True)
-    beans = json.loads(data).get('beans') if data else None
   except Exception:
-    return JN_DOWN, None
+    return JN_DOWN, "no answer"
+  if not data or not data.strip():
+    return JN_DOWN, "no answer"
+  try:
+    beans = json.loads(data).get('beans')
+  except Exception:
+    # an HTTP error page instead of JSON: say which one, so a refused query is not taken for a JournalNode starting
+    if "401" in data:
+      return JN_DOWN, "HTTP 401: no valid Kerberos ticket for %s" % run_user
+    return JN_DOWN, "not a JMX answer: %s" % " ".join(data.split())[:80]
   if beans is None:
-    return JN_DOWN, None
+    return JN_DOWN, "no beans in the JMX answer"
   if not beans or beans[0].get('CurrentLagTxns') is None:
     return JN_NO_WRITER, None
   return JN_LAG, int(beans[0]['CurrentLagTxns'])
