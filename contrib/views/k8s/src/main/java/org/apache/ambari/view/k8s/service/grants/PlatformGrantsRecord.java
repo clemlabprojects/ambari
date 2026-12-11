@@ -46,12 +46,20 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  */
 public final class PlatformGrantsRecord {
 
-    /** The policies of one Ranger service. */
+    /**
+     * The policies of one Ranger service: the release's own, or, with {@code storageUser}, shared KDPS storage policies
+     * the release added that account to ("I added user X to policy P"): it takes back only that account.
+     */
     public record Policies(String contextId, String service, String type, List<String> names, boolean keepWithData,
-                           List<String> volumes) {
+                           List<String> volumes, String storageUser) {
         public Policies {
             names = List.copyOf(names);
             volumes = volumes == null ? List.of() : List.copyOf(volumes);
+        }
+
+        public Policies(String contextId, String service, String type, List<String> names, boolean keepWithData,
+                        List<String> volumes) {
+            this(contextId, service, type, names, keepWithData, volumes, null);
         }
     }
 
@@ -167,29 +175,40 @@ public final class PlatformGrantsRecord {
     public void intendPolicies(Policies set) {
         Policies merged = set;
         for (Policies p : policies) {
-            if (sameService(p, set.contextId(), set.service())) {
+            if (sameService(p, set.contextId(), set.service(), set.storageUser())) {
                 Set<String> names = new LinkedHashSet<>(p.names());
                 names.addAll(set.names());
                 Set<String> volumes = new LinkedHashSet<>(p.volumes());
                 volumes.addAll(set.volumes());
                 merged = new Policies(set.contextId(), set.service(), set.type(), new ArrayList<>(names),
-                        set.keepWithData() || p.keepWithData(), new ArrayList<>(volumes));
+                        set.keepWithData() || p.keepWithData(), new ArrayList<>(volumes), set.storageUser());
             }
         }
-        policies.removeIf(p -> sameService(p, set.contextId(), set.service()));
+        policies.removeIf(p -> sameService(p, set.contextId(), set.service(), set.storageUser()));
         policies.add(merged);
     }
 
     /** Settles the policies of a service once applied: only {@code kept} stay recorded (with {@code volumes}). */
     public void settlePolicies(String contextId, String service, String type, List<String> kept, boolean keepWithData,
                                List<String> volumes) {
-        policies.removeIf(p -> sameService(p, contextId, service));
-        if (!kept.isEmpty()) policies.add(new Policies(contextId, service, type, kept, keepWithData, volumes));
+        settlePolicies(new Policies(contextId, service, type, kept, keepWithData, volumes));
     }
 
-    /** Whether the policies of the recorded set are those of another one (same context, service). */
+    /** Settles a set of policies once applied: only its names stay recorded, none when it is empty. */
+    public void settlePolicies(Policies set) {
+        policies.removeIf(p -> sameService(p, set.contextId(), set.service(), set.storageUser()));
+        if (!set.names().isEmpty()) policies.add(set);
+    }
+
+    /** Whether the policies of the recorded set are the release's own in that context and service. */
     static boolean sameService(Policies a, String contextId, String service) {
-        return Objects.equals(a.contextId(), contextId) && Objects.equals(a.service(), service);
+        return sameService(a, contextId, service, null);
+    }
+
+    /** Whether the recorded set is the one of that context, service and storage account (null: the release's own). */
+    static boolean sameService(Policies a, String contextId, String service, String storageUser) {
+        return Objects.equals(a.contextId(), contextId) && Objects.equals(a.service(), service)
+                && Objects.equals(a.storageUser(), storageUser);
     }
 
     /**
@@ -208,8 +227,40 @@ public final class PlatformGrantsRecord {
         });
         for (PlatformGrants.PolicySet set : plan.policySets) {
             r.intendPolicies(new Policies(contextId, set.serviceName(), set.serviceType(), set.names(),
-                    set.keepWithData(), set.volumes()));
+                    set.keepWithData(), set.volumes(), set.storageUser()));
         }
+        return r;
+    }
+
+    /**
+     * A copy without the shared storage policies that {@code others} also record for the same account (a release of
+     * the same service in a namespace of the same name): the account they hold there is theirs too, so it stays. Only
+     * the Ranger service and the account are compared, as the uninstall does: two releases may record different
+     * context ids for the same Ranger. With
+     * {@code others} unknown (null), none of the shared storage policies is taken. {@code kept} gets what stays.
+     */
+    public PlatformGrantsRecord withoutStorageGrantsHeldBy(java.util.Collection<PlatformGrantsRecord> others,
+                                                           List<String> kept) {
+        PlatformGrantsRecord r = copy();
+        List<Policies> out = new ArrayList<>();
+        for (Policies p : r.policies) {
+            if (p.storageUser() == null) { out.add(p); continue; }
+            List<String> names = new ArrayList<>(p.names());
+            names.removeIf(n -> {
+                boolean held = others == null || others.stream().filter(Objects::nonNull)
+                        .flatMap(o -> o.policies.stream())
+                        .anyMatch(o -> Objects.equals(o.service(), p.service())
+                                && Objects.equals(o.storageUser(), p.storageUser()) && o.names().contains(n));
+                if (held) kept.add(n);
+                return held;
+            });
+            if (!names.isEmpty()) {
+                out.add(new Policies(p.contextId(), p.service(), p.type(), names, p.keepWithData(), p.volumes(),
+                        p.storageUser()));
+            }
+        }
+        r.policies.clear();
+        r.policies.addAll(out);
         return r;
     }
 
@@ -261,6 +312,7 @@ public final class PlatformGrantsRecord {
                 o.put("svc", p.service());
                 o.put("type", p.type());
                 if (p.keepWithData()) o.put("data", true);
+                if (p.storageUser() != null) o.put("u", p.storageUser());
                 if (!p.volumes().isEmpty()) { ArrayNode v = o.putArray("v"); p.volumes().forEach(v::add); }
                 // The names share the release's prefix: written once.
                 String prefix = p.names().isEmpty() ? "" : p.names().get(0);
@@ -297,7 +349,8 @@ public final class PlatformGrantsRecord {
             List<String> names = new ArrayList<>();
             texts(p.path("n")).forEach(n -> names.add(prefix + n));
             r.policies.add(new Policies(p.hasNonNull("ctx") ? p.get("ctx").asText() : null, p.path("svc").asText(),
-                    p.path("type").asText(), names, p.path("data").asBoolean(false), texts(p.path("v"))));
+                    p.path("type").asText(), names, p.path("data").asBoolean(false), texts(p.path("v")),
+                    p.hasNonNull("u") ? p.get("u").asText() : null));
         }
         return r;
     }

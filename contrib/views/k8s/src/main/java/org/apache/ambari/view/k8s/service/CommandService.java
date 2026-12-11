@@ -19991,30 +19991,68 @@ public class CommandService {
     /** The Ranger of a platform context: with its own administrator when it has one, else through the Ambari server. */
     org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Ranger grantsRanger(
             org.apache.ambari.view.k8s.model.ResolvedContext rc, AmbariActionClient ambari, String release) {
-        return (service, type, marker, policies, remove) -> {
-            if (rc != null && rc.hasDirectRangerCreds()) {
-                return org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.ensureNamedPolicies(tlsOf(rc, "Ranger"),
-                        rc.getRangerUrl().trim(), rc.getRangerAdminUsername(), rc.getRangerAdminPassword(), service,
-                        type, marker, policies, remove);
+        return new org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Ranger() {
+            @Override
+            public Map<String, List<String>> apply(String service, String type, String marker,
+                                                   List<com.google.gson.JsonObject> policies, List<String> remove)
+                    throws Exception {
+                if (direct()) {
+                    return org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.ensureNamedPolicies(
+                            tlsOf(rc, "Ranger"), rc.getRangerUrl().trim(), rc.getRangerAdminUsername(),
+                            rc.getRangerAdminPassword(), service, type, marker, policies, remove);
+                }
+                int req = ambari.submitRangerNamedPolicies(service, type, marker, json(policies), removed(remove), 120,
+                        "KDPS: Ranger policies of " + release);
+                return outcome(req, List.of("created", "updated", "unchanged", "deleted"));
             }
-            if (rc != null && !rc.isRangerManaged()) {
-                throw new IllegalStateException("KDPS holds no Ranger administrator for the platform context '"
-                        + stringValue(rc.getName()) + "'");
+
+            @Override
+            public Map<String, List<String>> storageUsers(String service, String type, String account,
+                                                          List<com.google.gson.JsonObject> add, List<String> remove)
+                    throws Exception {
+                if (direct()) {
+                    return org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.storagePolicyUsers(
+                            tlsOf(rc, "Ranger"), rc.getRangerUrl().trim(), rc.getRangerAdminUsername(),
+                            rc.getRangerAdminPassword(), service, type, account, add, remove);
+                }
+                int req = ambari.submitRangerStorageUsers(service, type, account, json(add), removed(remove), 120,
+                        "KDPS: shared storage policies of " + release);
+                return outcome(req, List.of("added", "unchanged", "removed", "deleted"));
             }
-            if (ambari == null) throw new IllegalStateException("KDPS has no access to the Ambari server");
-            com.google.gson.JsonArray asked = new com.google.gson.JsonArray();
-            policies.forEach(asked::add);
-            int req = ambari.submitRangerNamedPolicies(service, type, marker, asked.isEmpty() ? null : asked.toString(),
-                    remove.isEmpty() ? null : gson.toJson(remove), 120, "KDPS: Ranger policies of " + release);
-            if (!ambari.waitUntilComplete(req, 300, TimeUnit.SECONDS)) {
-                throw new IllegalStateException(requestDidNotComplete(ambari, req));
+
+            /** With the context's own Ranger administrator; else the Ambari server, which must be there. */
+            private boolean direct() {
+                if (rc != null && rc.hasDirectRangerCreds()) return true;
+                if (rc != null && !rc.isRangerManaged()) {
+                    throw new IllegalStateException("KDPS holds no Ranger administrator for the platform context '"
+                            + stringValue(rc.getName()) + "'");
+                }
+                if (ambari == null) throw new IllegalStateException("KDPS has no access to the Ambari server");
+                return false;
             }
-            Map<String, List<String>> out = new LinkedHashMap<>();
-            com.google.gson.JsonObject structured = ambari.taskStructuredOut(req).orElse(new com.google.gson.JsonObject());
-            for (String k : List.of("created", "updated", "unchanged", "deleted")) {
-                out.put(k, org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.strings(structured.get(k)));
+
+            private String json(List<com.google.gson.JsonObject> policies) {
+                com.google.gson.JsonArray asked = new com.google.gson.JsonArray();
+                policies.forEach(asked::add);
+                return asked.isEmpty() ? null : asked.toString();
             }
-            return out;
+
+            private String removed(List<String> remove) {
+                return remove.isEmpty() ? null : gson.toJson(remove);
+            }
+
+            private Map<String, List<String>> outcome(int req, List<String> keys) throws Exception {
+                if (!ambari.waitUntilComplete(req, 300, TimeUnit.SECONDS)) {
+                    throw new IllegalStateException(requestDidNotComplete(ambari, req));
+                }
+                Map<String, List<String>> out = new LinkedHashMap<>();
+                com.google.gson.JsonObject structured = ambari.taskStructuredOut(req)
+                        .orElse(new com.google.gson.JsonObject());
+                for (String k : keys) {
+                    out.put(k, org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.strings(structured.get(k)));
+                }
+                return out;
+            }
         };
     }
 
@@ -20060,9 +20098,8 @@ public class CommandService {
             }
 
             @Override
-            public void settlePolicies(String contextId, String service, String type, List<String> kept,
-                                       boolean keepWithData, List<String> volumes) {
-                change(r -> r.settlePolicies(contextId, service, type, kept, keepWithData, volumes));
+            public void settlePolicies(PlatformGrantsRecord.Policies policies) {
+                change(r -> r.settlePolicies(policies));
             }
         };
     }
@@ -20237,6 +20274,23 @@ public class CommandService {
             r.groups().putAll(plan.groups);
             ledger.setPlatformGrants(r);
         });
+        if (recorded != null) {
+            // The account a release of the same service in a namespace of the same name holds in a shared storage
+            // policy is the same: it stays while that release records it.
+            Map<String, ProvisioningLedger> others = releases().otherReleasesProvisioning(
+                    stringValue(p.get("namespace")), stringValue(p.get("releaseName")));
+            List<String> held = new ArrayList<>();
+            recorded = recorded.withoutStorageGrantsHeldBy(others == null ? null
+                    : others.values().stream().map(ProvisioningLedger::platformGrants).toList(), held);
+            Set<String> wanted = new LinkedHashSet<>();
+            plan.policySets.forEach(set -> wanted.addAll(set.names()));
+            held.removeAll(wanted);
+            if (!held.isEmpty()) {
+                appendCommandLog(stepId, "Left the account in the shared Ranger policies " + String.join(", ", held)
+                        + (others == null ? ": KDPS could not read the other releases, one may use the same account"
+                        : ": another release uses the same account there"));
+            }
+        }
         var result = org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applyPolicies(plan, recorded, ctxId,
                 ownerMarkerOf(p), grantsRanger(platformGrantsContext(p, contextId), ambariOfParams(p), release),
                 grantsJournal(p), line -> appendCommandLog(stepId, line));

@@ -55,6 +55,12 @@ final class FakeRangerAdmin implements AutoCloseable {
   final Map<String, JsonObject> users = new LinkedHashMap<>();
   /** Service types by service name, for the service lookup; a service not named here is answered with 404. */
   final Map<String, String> services = new LinkedHashMap<>();
+  /** Run once just before the next policy creation is handled: another writer gets there first. */
+  volatile Runnable beforeNextPost;
+  /** Run once just after the next policy update is stored: another writer overwrites it. */
+  volatile Runnable afterNextPut;
+  /** Run once just after the next policy read is answered: another writer changes what was read. */
+  volatile Runnable afterNextPolicyRead;
   /** Groups by name. */
   final Map<String, JsonObject> groups = new LinkedHashMap<>();
   /** Whether the user lookup reads {@link #users} rather than answering that every user exists. */
@@ -132,6 +138,14 @@ final class FakeRangerAdmin implements AutoCloseable {
     it.add("accesses", a);
     it.addProperty("delegateAdmin", false);
     return it.toString();
+  }
+
+  private void afterPolicyRead() {
+    Runnable hook = afterNextPolicyRead;
+    afterNextPolicyRead = null;
+    if (hook != null) {
+      hook.run();
+    }
   }
 
   synchronized JsonObject byName(String service, String name) {
@@ -245,14 +259,23 @@ final class FakeRangerAdmin implements AutoCloseable {
         for (int i = start; i < Math.min(all.size(), start + size); i++) {
           page.add(all.get(i).deepCopy());
         }
-        answer(ex, 200, page.toString());
+        String listed = page.toString();
+        afterPolicyRead();
+        answer(ex, 200, listed);
         return;
       }
       JsonObject found = byName(service, name);
-      answer(ex, found == null ? 404 : 200, found == null ? "{\"msgDesc\":\"no policy\"}" : found.toString());
+      String read = found == null ? "{\"msgDesc\":\"no policy\"}" : found.toString();
+      afterPolicyRead();
+      answer(ex, found == null ? 404 : 200, read);
       return;
     }
     if (path.equals(policyPrefix) && "POST".equals(method)) {
+      Runnable hook = beforeNextPost;
+      beforeNextPost = null;
+      if (hook != null) {
+        hook.run();
+      }
       JsonObject p = JsonParser.parseString(body).getAsJsonObject();
       String service = p.get("service").getAsString();
       for (JsonObject other : policies.values()) {
@@ -280,6 +303,11 @@ final class FakeRangerAdmin implements AutoCloseable {
         JsonObject updated = JsonParser.parseString(body).getAsJsonObject();
         updated.addProperty("id", id);
         policies.put(id, updated);
+        Runnable hook = afterNextPut;
+        afterNextPut = null;
+        if (hook != null) {
+          hook.run();
+        }
         answer(ex, 200, updated.toString());
       } else if ("DELETE".equals(method)) {
         policies.remove(id);

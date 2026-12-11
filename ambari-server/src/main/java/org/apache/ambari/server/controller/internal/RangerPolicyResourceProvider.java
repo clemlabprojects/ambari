@@ -81,7 +81,9 @@ import com.google.inject.Inject;
  * <p>With {@code namedPolicies} (a JSON array of policies) and/or {@code removeNamedPolicies} (a JSON array of names),
  * the request keeps those policies of the service by their name: created, updated or deleted, nothing else touched;
  * with {@code serviceType} the service must be of that type, and {@code ownerMarker} names the owner every policy
- * carries in its description: a stored policy without it is never changed. It takes no user, group, access type or resources of its
+ * carries in its description: a stored policy without it is never changed. With {@code storageUser} instead of
+ * {@code ownerMarker}, the request adds that account to the shared KDPS storage policies of {@code namedPolicies}
+ * and takes it away from those of {@code removeNamedPolicies} (see {@code RangerStoragePolicies}). It takes no user, group, access type or resources of its
  * own. An Ambari server older than this mode refuses the properties, so a caller is never misread.
  *
  * <p>Because the grant is made with those administrator credentials, only cluster administrators
@@ -148,6 +150,8 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
     private static final String PROPERTY_SERVICE_TYPE_NS       = "RangerPolicy/serviceType";
     private static final String PROPERTY_OWNER_MARKER          = "ownerMarker";
     private static final String PROPERTY_OWNER_MARKER_NS       = "RangerPolicy/ownerMarker";
+    private static final String PROPERTY_STORAGE_USER          = "storageUser";
+    private static final String PROPERTY_STORAGE_USER_NS       = "RangerPolicy/storageUser";
 
     private static final String PROPERTY_CONTEXT               = "context";
     private static final String PROPERTY_CONTEXT_NS            = "RequestInfo/context";
@@ -182,7 +186,8 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
                 PROPERTY_NAMED_POLICIES, PROPERTY_NAMED_POLICIES_NS,
                 PROPERTY_REMOVE_NAMED, PROPERTY_REMOVE_NAMED_NS,
                 PROPERTY_SERVICE_TYPE, PROPERTY_SERVICE_TYPE_NS,
-                PROPERTY_OWNER_MARKER, PROPERTY_OWNER_MARKER_NS
+                PROPERTY_OWNER_MARKER, PROPERTY_OWNER_MARKER_NS,
+                PROPERTY_STORAGE_USER, PROPERTY_STORAGE_USER_NS
         );
         PROPERTY_IDS = Collections.unmodifiableSet(propertyIds);
 
@@ -330,7 +335,11 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
             String ownerMarker       = firstNonBlank(
                     stringValue(properties.get(PROPERTY_OWNER_MARKER)),
                     stringValue(properties.get(PROPERTY_OWNER_MARKER_NS)));
+            String storageUser       = firstNonBlank(
+                    stringValue(properties.get(PROPERTY_STORAGE_USER)),
+                    stringValue(properties.get(PROPERTY_STORAGE_USER_NS)));
             boolean named            = StringUtils.isNotBlank(namedPolicies) || StringUtils.isNotBlank(removeNamed);
+            boolean storage          = StringUtils.isNotBlank(storageUser);
             if (StringUtils.isBlank(accessTypes) && policyType != 0) {
                 accessTypes = "select";
             }
@@ -341,7 +350,11 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
             if (StringUtils.isBlank(rangerServiceName)) {
                 throw new SystemException("rangerServiceName is required");
             }
-            if (named && StringUtils.isBlank(ownerMarker)) {
+            if (storage && (!named || StringUtils.isBlank(serviceType) || StringUtils.isNotBlank(ownerMarker))) {
+                throw new SystemException("storageUser needs namedPolicies or removeNamedPolicies and a serviceType,"
+                        + " and no ownerMarker");
+            }
+            if (named && !storage && StringUtils.isBlank(ownerMarker)) {
                 throw new SystemException("namedPolicies and removeNamedPolicies need the ownerMarker of the policies");
             }
             if (named) {
@@ -402,6 +415,7 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
                     putIfNotBlank(commandParameters, "removeNamedPolicies", removeNamed);
                     putIfNotBlank(commandParameters, "serviceType", serviceType);
                     putIfNotBlank(commandParameters, "ownerMarker", ownerMarker);
+                    putIfNotBlank(commandParameters, "storageUser", storageUser);
                 }
                 if (serviceAdmins) {
                     commandParameters.put("serviceAdmins", "true");

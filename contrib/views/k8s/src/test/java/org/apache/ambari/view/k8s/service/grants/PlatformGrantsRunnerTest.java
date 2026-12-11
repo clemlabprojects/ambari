@@ -175,6 +175,54 @@ public class PlatformGrantsRunnerTest {
             }
             return out;
         }
+
+        /** Shared storage policies, with the rules of {@link StoragePolicies}: an account is added or taken back. */
+        @Override
+        public Map<String, List<String>> storageUsers(String service, String type, String account, List<JsonObject> add,
+                                                      List<String> remove) {
+            com.google.gson.JsonArray asked = new com.google.gson.JsonArray();
+            add.forEach(asked::add);
+            String problem = add.isEmpty() ? StoragePolicies.removeProblem(remove, type, account)
+                    : StoragePolicies.problem(asked, type, account);
+            if (problem != null) throw new IllegalArgumentException(problem);
+            Map<String, JsonObject> stored = policies.computeIfAbsent(service, s -> new LinkedHashMap<>());
+            Map<String, List<String>> out = new LinkedHashMap<>();
+            for (String k : List.of("added", "unchanged", "removed", "deleted")) out.put(k, new ArrayList<>());
+            for (JsonObject p : add) {
+                String name = p.get("name").getAsString();
+                JsonObject now = stored.get(name);
+                if (now == null) {
+                    stored.put(name, NamedRangerPolicy.wanted(service, p));
+                } else {
+                    if (!StoragePolicies.marked(now)) {
+                        throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage policy");
+                    }
+                    JsonObject next = StoragePolicies.withUser(service, now, p, account);
+                    if (next == null) { out.get("unchanged").add(name); continue; }
+                    stored.put(name, next);
+                }
+                out.get("added").add(name);
+                writes++;
+            }
+            for (String name : remove) {
+                JsonObject now = stored.get(name);
+                if (now == null) continue;
+                if (!StoragePolicies.marked(now)) {
+                    throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage policy");
+                }
+                JsonObject next = StoragePolicies.withoutUser(now, account);
+                if (next == null) continue;
+                if (StoragePolicies.unused(next)) {
+                    stored.remove(name);
+                    out.get("deleted").add(name);
+                } else {
+                    stored.put(name, next);
+                    out.get("removed").add(name);
+                }
+                writes++;
+            }
+            return out;
+        }
     }
 
     private FakeAmbari ambari;
@@ -338,7 +386,7 @@ public class PlatformGrantsRunnerTest {
             @Override public void intendPolicies(PlatformGrantsRecord.Policies p) {
                 throw new IllegalStateException("ledger full");
             }
-            @Override public void settlePolicies(String c, String s, String t, List<String> k, boolean d, List<String> v) { }
+            @Override public void settlePolicies(PlatformGrantsRecord.Policies p) { }
         };
         PlatformGrants.Plan plan = plan(form(), null);
         try {

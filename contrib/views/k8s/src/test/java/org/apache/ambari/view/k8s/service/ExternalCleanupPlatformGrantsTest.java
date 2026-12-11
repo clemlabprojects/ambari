@@ -122,6 +122,45 @@ class ExternalCleanupPlatformGrantsTest {
         assertTrue(report.kept().stream().anyMatch(k -> k.object().contains("scratch")));
     }
 
+    private static PlatformGrantsRecord sharedStorage(String account) {
+        PlatformGrantsRecord r = new PlatformGrantsRecord();
+        r.policies().add(new PlatformGrantsRecord.Policies(null, "c1_hadoop", "hdfs",
+                List.of("kdps:storage/hdfs rw: /warehouse/managed/hive"), false, List.of(), account));
+        return r;
+    }
+
+    @Test
+    void theAccountGoesFromASharedStoragePolicyOtherReleasesUseWithTheirOwn() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+
+        ExternalCleanup.Report report = ExternalCleanup.run("analytics", "trino",
+                ledger(sharedStorage("trino-analytics")), ExternalCleanup.Mode.CREDENTIALS, true,
+                Map.of("finance/trino", ledger(sharedStorage("trino-finance"))), platform);
+
+        ArgumentCaptor<PlatformGrantsRecord> removed = ArgumentCaptor.forClass(PlatformGrantsRecord.class);
+        verify(platform).removePlatformGrants(removed.capture());
+        PlatformGrantsRecord.Policies p = removed.getValue().policies().get(0);
+        assertEquals("trino-analytics", p.storageUser());
+        assertEquals(List.of("kdps:storage/hdfs rw: /warehouse/managed/hive"), p.names());
+        assertTrue(report.removed().stream().anyMatch(r -> r.contains("The account trino-analytics")));
+    }
+
+    @Test
+    void theAccountStaysInASharedStoragePolicyWhileAnotherReleaseRecordsItThere() throws Exception {
+        ExternalCleanup.Report report = ExternalCleanup.run("analytics", "trino",
+                ledger(sharedStorage("trino-analytics")), ExternalCleanup.Mode.ALL, true,
+                Map.of("analytics/trino@east", ledger(sharedStorage("trino-analytics"))), platform);
+
+        verify(platform, never()).removePlatformGrants(any());
+        assertTrue(report.kept().stream().anyMatch(k -> k.object().contains("kdps:storage/hdfs rw")
+                && k.reason().contains("analytics/trino@east")));
+
+        ExternalCleanup.Report unknown = ExternalCleanup.run("analytics", "trino",
+                ledger(sharedStorage("trino-analytics")), ExternalCleanup.Mode.ALL, true, null, platform);
+        verify(platform, never()).removePlatformGrants(any());
+        assertTrue(unknown.kept().stream().anyMatch(k -> k.object().contains("kdps:storage/hdfs rw")));
+    }
+
     @Test
     void keepingEverythingTouchesNothingAndListsIt() throws Exception {
         ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),

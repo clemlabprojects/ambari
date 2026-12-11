@@ -96,6 +96,16 @@ public final class PlatformGrantsRunner {
          */
         Map<String, List<String>> apply(String service, String type, String ownerMarker, List<JsonObject> policies,
                                         List<String> remove) throws Exception;
+
+        /**
+         * Adds {@code account} to the users of the shared KDPS storage policies {@code add} (creating those missing),
+         * and takes it out of those named in {@code remove}, deleting a policy no user is left in. Never touches a
+         * policy without the KDPS storage marker, nor the other users of one (see {@link StoragePolicies}).
+         *
+         * @return added, unchanged, removed and deleted policy names
+         */
+        Map<String, List<String>> storageUsers(String service, String type, String account, List<JsonObject> add,
+                                               List<String> remove) throws Exception;
     }
 
     /** Where what KDPS adds is recorded, before it is written, and settled after. */
@@ -106,8 +116,8 @@ public final class PlatformGrantsRunner {
 
         void intendPolicies(PlatformGrantsRecord.Policies policies);
 
-        void settlePolicies(String contextId, String service, String type, List<String> kept, boolean keepWithData,
-                            List<String> volumes);
+        /** Settles a set once applied: only the names it still holds stay recorded (none: the set is forgotten). */
+        void settlePolicies(PlatformGrantsRecord.Policies policies);
 
         /** A journal kept in a record held in memory (tests, previews). */
         static Journal of(PlatformGrantsRecord record) {
@@ -115,8 +125,7 @@ public final class PlatformGrantsRunner {
                 @Override public void intend(List<Op> ops) { ops.forEach(record::intend); }
                 @Override public void done(List<Op> ops) { ops.forEach(record::done); }
                 @Override public void intendPolicies(PlatformGrantsRecord.Policies p) { record.intendPolicies(p); }
-                @Override public void settlePolicies(String c, String s, String t, List<String> k, boolean d,
-                                                     List<String> v) { record.settlePolicies(c, s, t, k, d, v); }
+                @Override public void settlePolicies(PlatformGrantsRecord.Policies p) { record.settlePolicies(p); }
             };
         }
     }
@@ -458,8 +467,9 @@ public final class PlatformGrantsRunner {
 
     /**
      * Makes every policy set of the plan what it asks, and deletes the policies {@code recorded} holds and the plan
-     * no longer wants (all of them, those that protect data included, when the plan is a removal). Each set is
-     * recorded before Ranger is asked, and settled after.
+     * no longer wants (all of them, those that protect data included, when the plan is a removal). A set of shared
+     * storage policies is handled apart: the release adds its account to them, and takes back only that account from
+     * those it no longer wants. Each set is recorded before Ranger is asked, and settled after.
      */
     public static Map<String, Map<String, List<String>>> applyPolicies(PlatformGrants.Plan plan,
                                                                        PlatformGrantsRecord recorded, String contextId,
@@ -467,13 +477,14 @@ public final class PlatformGrantsRunner {
                                                                        Journal journal, Consumer<String> log)
             throws Exception {
         Map<String, Map<String, List<String>>> out = new LinkedHashMap<>();
-        // Every policy wanted in a service, whichever action wants it: only the others are stale.
-        Map<String, List<PlatformGrants.PolicySet>> setsByService = new LinkedHashMap<>();
+        // Every policy wanted in a service (and storage account), whichever action wants it: only the others are stale.
+        Map<List<String>, List<PlatformGrants.PolicySet>> sets = new LinkedHashMap<>();
         for (PlatformGrants.PolicySet set : plan.policySets) {
-            setsByService.computeIfAbsent(set.serviceName(), s -> new ArrayList<>()).add(set);
+            sets.computeIfAbsent(Arrays.asList(set.serviceName(), set.storageUser()), k -> new ArrayList<>()).add(set);
         }
-        for (Map.Entry<String, List<PlatformGrants.PolicySet>> e : setsByService.entrySet()) {
-            String service = e.getKey();
+        for (Map.Entry<List<String>, List<PlatformGrants.PolicySet>> e : sets.entrySet()) {
+            String service = e.getKey().get(0);
+            String account = e.getKey().get(1);
             List<JsonObject> policies = new ArrayList<>();
             List<String> names = new ArrayList<>();
             Set<String> volumes = new LinkedHashSet<>();
@@ -490,25 +501,39 @@ public final class PlatformGrantsRunner {
             List<String> stale = new ArrayList<>();
             if (recorded != null) {
                 for (PlatformGrantsRecord.Policies p : recorded.policies()) {
-                    if (PlatformGrantsRecord.sameService(p, contextId, service)) {
+                    if (PlatformGrantsRecord.sameService(p, contextId, service, account)) {
                         for (String n : p.names()) if (!names.contains(n) && !stale.contains(n)) stale.add(n);
                     }
                 }
             }
-            journal.intendPolicies(new PlatformGrantsRecord.Policies(contextId, service, type, names, keepWithData,
-                    new ArrayList<>(volumes)));
-            Map<String, List<String>> r = ranger.apply(service, type, ownerMarker, policies, stale);
-            journal.settlePolicies(contextId, service, type, names, keepWithData, new ArrayList<>(volumes));
-            out.put(service, r);
-            log.accept("Ranger service " + service + ": " + summary(r));
+            PlatformGrantsRecord.Policies wanted = new PlatformGrantsRecord.Policies(contextId, service, type, names,
+                    keepWithData, new ArrayList<>(volumes), account);
+            journal.intendPolicies(wanted);
+            Map<String, List<String>> r = account == null ? ranger.apply(service, type, ownerMarker, policies, stale)
+                    : ranger.storageUsers(service, type, account, policies, stale);
+            journal.settlePolicies(wanted);
+            out.put(account == null ? service : service + " (shared, " + account + ")", r);
+            log.accept(account == null ? "Ranger service " + service + ": " + summary(r)
+                    : "Ranger service " + service + ", shared storage policies of " + account + ": " + summary(r));
         }
         if (recorded != null) {
             for (PlatformGrantsRecord.Policies p : recorded.policies()) {
-                if (setsByService.containsKey(p.service()) || !Objects.equals(p.contextId(), contextId)) continue;
-                Map<String, List<String>> r = ranger.apply(p.service(), p.type(), ownerMarker, List.of(), p.names());
-                journal.settlePolicies(contextId, p.service(), p.type(), List.of(), false, List.of());
-                out.put(p.service(), r);
-                log.accept("Ranger service " + p.service() + ": " + summary(r));
+                if (sets.containsKey(Arrays.asList(p.service(), p.storageUser()))
+                        || !Objects.equals(p.contextId(), contextId)) continue;
+                PlatformGrantsRecord.Policies none = new PlatformGrantsRecord.Policies(contextId, p.service(), p.type(),
+                        List.of(), false, List.of(), p.storageUser());
+                Map<String, List<String>> r;
+                if (p.storageUser() == null) {
+                    r = ranger.apply(p.service(), p.type(), ownerMarker, List.of(), p.names());
+                    out.put(p.service(), r);
+                    log.accept("Ranger service " + p.service() + ": " + summary(r));
+                } else {
+                    r = ranger.storageUsers(p.service(), p.type(), p.storageUser(), List.of(), p.names());
+                    out.put(p.service() + " (shared, " + p.storageUser() + ")", r);
+                    log.accept("Ranger service " + p.service() + ", shared storage policies of " + p.storageUser()
+                            + ": " + summary(r));
+                }
+                journal.settlePolicies(none);
             }
         }
         return out;
@@ -516,7 +541,7 @@ public final class PlatformGrantsRunner {
 
     static String summary(Map<String, List<String>> r) {
         List<String> parts = new ArrayList<>();
-        for (String k : Arrays.asList("created", "updated", "unchanged", "deleted")) {
+        for (String k : Arrays.asList("created", "updated", "added", "unchanged", "removed", "deleted")) {
             List<String> names = r.getOrDefault(k, List.of());
             if (!names.isEmpty()) parts.add(names.size() + " " + k + " " + names);
         }

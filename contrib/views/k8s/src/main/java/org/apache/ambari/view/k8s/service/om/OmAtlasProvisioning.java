@@ -1179,6 +1179,126 @@ public final class OmAtlasProvisioning {
      * The policy of a service named exactly {@code name}, or null: looked up with the {@code policyName} filter, since
      * the names hold a '/' that Ranger's web server refuses encoded in a path.
      */
+    /**
+     * Adds {@code user} to the shared KDPS storage policies {@code add} and takes it away from those named in
+     * {@code remove}, with the context's own Ranger administrator: the same rules as the Ambari server's
+     * {@code storageUser} mode (see {@code grants.StoragePolicies}). Each change is made on a policy read right before
+     * and checked by reading it again, once more if it did not hold; other users are never removed; a policy that is not
+     * a KDPS storage policy is never touched.
+     *
+     * @return the names {@code added}, {@code unchanged}, {@code removed} and {@code deleted}
+     */
+    public static Map<String, List<String>> storagePolicyUsers(TlsPolicy tls, String rangerAdminUrl, String rangerUser,
+                                                               String rangerPassword, String serviceName,
+                                                               String serviceType, String user, List<JsonObject> add,
+                                                               List<String> remove) throws Exception {
+        com.google.gson.JsonArray askedArray = new com.google.gson.JsonArray();
+        add.forEach(askedArray::add);
+        String problem = add.isEmpty() ? null
+                : org.apache.ambari.view.k8s.service.grants.StoragePolicies.problem(askedArray, serviceType, user);
+        if (problem == null) {
+            problem = org.apache.ambari.view.k8s.service.grants.StoragePolicies.removeProblem(remove, serviceType, user);
+        }
+        if (problem != null) throw new IllegalArgumentException("Refused storage policies: " + problem);
+        String basic = "Basic " + Base64.getEncoder().encodeToString(
+                (rangerUser + ":" + rangerPassword).getBytes(StandardCharsets.UTF_8));
+        RangerAnswer service = rangerCall(tls, "GET", rangerAdminUrl + "/service/public/v2/api/service/name/"
+                + pathSegmentEncode(serviceName), basic, null);
+        if (service.code() != 200) {
+            throw new IllegalStateException("Ranger has no service named '" + serviceName + "' (HTTP " + service.code() + ")");
+        }
+        JsonObject found = JsonParser.parseString(service.body()).getAsJsonObject();
+        String type = found.has("type") && !found.get("type").isJsonNull() ? found.get("type").getAsString() : "";
+        if (!serviceType.equalsIgnoreCase(type)) {
+            throw new IllegalStateException("The Ranger service '" + serviceName + "' is of type '" + type + "', not '"
+                    + serviceType + "': nothing was changed");
+        }
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String k : List.of("added", "unchanged", "removed", "deleted")) out.put(k, new ArrayList<>());
+        if (!add.isEmpty()) ensureRangerUserExists(tls, rangerAdminUrl, basic, user, "Provisioned by Ambari KDPS for a release");
+        for (JsonObject asked : add) {
+            String name = asked.get("name").getAsString();
+            boolean done = false;
+            for (int attempt = 0; attempt < 2 && !done; attempt++) {
+                JsonObject stored = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+                if (stored == null) {
+                    RangerAnswer created = rangerCall(tls, "POST", rangerAdminUrl + "/service/public/v2/api/policy", basic,
+                            org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.wanted(serviceName, asked));
+                    if (created.code() < 200 || created.code() >= 300) {
+                        java.util.regex.Matcher owner = java.util.regex.Pattern.compile("policy-name=\\[(.*?)\\]")
+                                .matcher(created.body() == null ? "" : created.body());
+                        String existing = owner.find() ? owner.group(1) : null;
+                        if (name.equals(existing)) continue; // created meanwhile by another release
+                        throw new IllegalStateException(existing != null ? namedPolicyConflict(existing, name)
+                                : "Creating the Ranger policy '" + name + "' returned HTTP " + created.code());
+                    }
+                } else {
+                    if (!org.apache.ambari.view.k8s.service.grants.StoragePolicies.marked(stored)) {
+                        throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage policy:"
+                                + " nothing was changed in it");
+                    }
+                    JsonObject next = org.apache.ambari.view.k8s.service.grants.StoragePolicies.withUser(serviceName,
+                            stored, asked, user);
+                    if (next == null) {
+                        out.get("unchanged").add(name);
+                        done = true;
+                        continue;
+                    }
+                    RangerAnswer put = rangerCall(tls, "PUT", rangerAdminUrl + "/service/public/v2/api/policy/"
+                            + stored.get("id").getAsLong(), basic, next);
+                    if (put.code() < 200 || put.code() >= 300) {
+                        throw new IllegalStateException("Updating the Ranger policy '" + name + "' returned HTTP " + put.code());
+                    }
+                }
+                JsonObject check = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+                done = check != null && org.apache.ambari.view.k8s.service.grants.StoragePolicies.users(check).contains(user);
+                if (done) out.get("added").add(name);
+            }
+            if (!done) {
+                throw new IllegalStateException("The account " + user + " could not be added to the Ranger policy '"
+                        + name + "': it changed while KDPS was writing it. Deploy again.");
+            }
+        }
+        for (String name : remove) {
+            boolean done = false;
+            for (int attempt = 0; attempt < 2 && !done; attempt++) {
+                JsonObject stored = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+                if (stored == null) { done = true; continue; }
+                if (!org.apache.ambari.view.k8s.service.grants.StoragePolicies.marked(stored)) {
+                    throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage policy: the"
+                            + " account was not taken away from it");
+                }
+                JsonObject next = org.apache.ambari.view.k8s.service.grants.StoragePolicies.withoutUser(stored, user);
+                if (next == null) { done = true; continue; }
+                long id = stored.get("id").getAsLong();
+                boolean last = org.apache.ambari.view.k8s.service.grants.StoragePolicies.unused(next);
+                if (last) {
+                    // Read again just before deleting: a release that joined meanwhile keeps the policy.
+                    JsonObject fresh = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+                    if (fresh == null) { done = true; continue; }
+                    JsonObject again = org.apache.ambari.view.k8s.service.grants.StoragePolicies.withoutUser(fresh, user);
+                    if (again == null) { done = true; continue; }
+                    if (!org.apache.ambari.view.k8s.service.grants.StoragePolicies.unused(again)) continue;
+                }
+                RangerAnswer r = last
+                        ? rangerCall(tls, "DELETE", rangerAdminUrl + "/service/public/v2/api/policy/" + id, basic, null)
+                        : rangerCall(tls, "PUT", rangerAdminUrl + "/service/public/v2/api/policy/" + id, basic, next);
+                if ((r.code() < 200 || r.code() >= 300) && r.code() != 404) {
+                    throw new IllegalStateException("Changing the Ranger policy '" + name + "' returned HTTP " + r.code());
+                }
+                JsonObject check = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+                done = check == null || !org.apache.ambari.view.k8s.service.grants.StoragePolicies.users(check).contains(user);
+                if (done) out.get(check == null ? "deleted" : "removed").add(name);
+            }
+            if (!done) {
+                throw new IllegalStateException("The account " + user + " could not be taken away from the Ranger policy '"
+                        + name + "': it changed while KDPS was writing it. Uninstall again.");
+            }
+        }
+        LOG.info("OmAtlasProvisioning: storage policies of Ranger service '{}' for {}: {}", serviceName, user, out);
+        return out;
+    }
+
     private static JsonObject namedPolicy(TlsPolicy tls, String rangerAdminUrl, String basic, String serviceName,
                                           String name) throws Exception {
         RangerAnswer r = rangerCall(tls, "GET", rangerAdminUrl + "/service/public/v2/api/service/"

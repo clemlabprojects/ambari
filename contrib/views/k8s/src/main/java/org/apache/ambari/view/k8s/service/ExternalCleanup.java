@@ -319,7 +319,9 @@ public final class ExternalCleanup {
      * What the uninstall takes back of a release's platform grants: everything it applied, except the policies that
      * let people reach the data the release leaves behind (unless the uninstall removes everything) and the settings
      * another release records too (the same account: a release of the same service in the same namespace). What stays
-     * is listed as kept, with why. A policy name another release records is never deleted.
+     * is listed as kept, with why. A policy name another release records is never deleted. From a shared KDPS storage
+     * policy the uninstall takes back only the release's account, and not when another release records the same
+     * account there (a release of the same service in a namespace of the same name).
      */
     PlatformGrantsRecord platformGrantsToRemove(PlatformGrantsRecord record, Mode mode) {
         for (PlatformGrantsRecord.Policies p : record.policies()) {
@@ -339,6 +341,12 @@ public final class ExternalCleanup {
             toRemove.settings().clear();
             toRemove.entries().clear();
             toRemove.tproxy().clear();
+            List<String> held = new ArrayList<>();
+            toRemove = toRemove.withoutStorageGrantsHeldBy(null, held);
+            if (!held.isEmpty()) {
+                kept.add(new Leftover("The release's account in the shared Ranger policies " + String.join(", ", held),
+                        "kept: KDPS could not read the other releases, one may use the same account", null));
+            }
             return toRemove;
         }
         for (Map.Entry<String, ProvisioningLedger> other : otherReleases.entrySet()) {
@@ -364,14 +372,16 @@ public final class ExternalCleanup {
             for (PlatformGrantsRecord.Policies p : toRemove.policies()) {
                 List<String> names = new ArrayList<>(p.names());
                 for (PlatformGrantsRecord.Policies op : o.policies()) {
-                    if (!Objects.equals(op.service(), p.service())) continue;
+                    // A shared storage policy is the other release's too only with the same account in it.
+                    if (!Objects.equals(op.service(), p.service())
+                            || !Objects.equals(op.storageUser(), p.storageUser())) continue;
                     for (String n : op.names()) {
                         if (names.remove(n)) kept.add(new Leftover("Ranger policy " + n, sharedReason(other.getKey(),
                                 "records it too"), null));
                     }
                 }
                 if (!names.isEmpty()) policies.add(new PlatformGrantsRecord.Policies(p.contextId(), p.service(),
-                        p.type(), names, p.keepWithData(), p.volumes()));
+                        p.type(), names, p.keepWithData(), p.volumes(), p.storageUser()));
             }
             toRemove.policies().clear();
             toRemove.policies().addAll(policies);
@@ -415,6 +425,10 @@ public final class ExternalCleanup {
     }
 
     static String describe(PlatformGrantsRecord.Policies p) {
+        if (p.storageUser() != null) {
+            return "The account " + p.storageUser() + " in the shared Ranger policies " + String.join(", ", p.names())
+                    + " of the service " + p.service();
+        }
         return "Ranger policies " + String.join(", ", p.names()) + " of the service " + p.service();
     }
 

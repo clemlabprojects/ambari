@@ -3239,6 +3239,20 @@
     { "op": "ranger.hiveGrant", "when": "hiveCatalog.enabled",
       "_description": "Trino reads Hive tables as its own service identity (hive.hdfs.trino.principal); the Hive metastore's Ranger plugin therefore authorises that identity, not the end user. Trino cannot read Hive as the end user, so that identity is granted SELECT on the context's Hive repository. Superset's Hive connection impersonates the end user, so its service identity gets no Hive grant; OpenMetadata's ingestion identity is granted by its own base-ingestion step." }
   ],
+  "platformGrants": {
+    "_description": "Trino's Hive catalog opens the table files itself, with the release's Kerberos account trino-<namespace> (hive.hdfs.trino.principal, no impersonation), as the hive user does. While the Hive catalog is on, KDPS gives that account read and write on the Hive warehouses the platform context names (managed and external), through Ranger policies in the HDFS or Ozone service that holds each. KDPS shares those policies per location between the releases (named kdps:storage/..., marked (KDPS storage)): a release adds its own account to them, and turning the catalog off or uninstalling takes back that account only; the last one out deletes the policy. Nothing is given on a file system Ranger does not protect on the context. The Iceberg catalog of Apache Polaris reaches its tables with the catalog's own credentials (POLARIS_PROVISION_CATALOG), not this account.",
+    "account": "coordinator",
+    "actions": [
+      {
+        "key": "hive-warehouse",
+        "kind": "storageAccess",
+        "label": "Trino reads and writes the tables of the Hive warehouse",
+        "when": "hiveCatalog.enabled",
+        "locations": ["{{context.hive.warehouseDir}}", "{{context.hive.externalWarehouseDir}}"],
+        "access": "readWrite"
+      }
+    ]
+  },
   "requiresContext": [
     {
       "capability": "hive",

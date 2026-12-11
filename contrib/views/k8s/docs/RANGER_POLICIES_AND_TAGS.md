@@ -247,6 +247,72 @@ managed context they go through the Ambari `ranger_policy` action (`namedPolicie
 straight to the context's Ranger with its administrator. Uninstalling removes them, except those marked `keepWithData`
 unless the uninstall removes everything.
 
+### Trino's storage rights
+
+Trino's Hive catalog opens table files itself, as `trino-<namespace>` (no impersonation), like the `hive` user. The
+SELECT grant on the Hive repository (above) lets the metastore answer; reading and writing the files needs Ranger
+rights on the storage too. The Trino definition's `platformGrants` (`storageAccess`) gives them while the Hive catalog
+is on, on the Hive warehouses the platform context names (`hive.warehouseDir`, `hive.externalWarehouseDir`: for a
+managed context `hive.metastore.warehouse.dir` and `hive.metastore.warehouse.external.dir` of hive-site, completed with
+`fs.defaultFS`), as named policies in the HDFS service (`<cluster>_hadoop`, or `ranger.plugin.hdfs.service.name`) or the
+Ozone service (`<cluster>_ozone`, or `ranger.plugin.ozone.service.name`) holding each:
+
+| Storage | Resource | Accesses |
+| --- | --- | --- |
+| HDFS | the warehouse path, recursive | read, write, execute |
+| Ozone | the volume | read, list |
+| Ozone | the bucket | read, list |
+| Ozone | the keys under the warehouse prefix (`<prefix>`, `<prefix>/*`; `*` for a whole bucket) | read, write, create, list, delete |
+
+Nothing more: no ACL rights, no volume or bucket creation or deletion, no other path. These rights are on the files,
+not on tables: whoever holds Trino's keytab reads and writes the warehouse files directly, outside the table-level
+policies of the Hive and Trino services, as the `hive` user can.
+
+**Shared policies.** Every Trino release on the same warehouse needs the same files, so KDPS shares these policies
+between releases, one per location, instead of giving each release its own (Ranger refuses two policies over the same
+resources). They are named `kdps:storage/<file system>: <location>`, with no Kubernetes cluster, namespace or release in
+the name, and their description ends with `(KDPS storage)`:
+
+| Policy name | Resource |
+| --- | --- |
+| `kdps:storage/hdfs rw: <path>` (`ro` for read only) | the HDFS path, recursive |
+| `kdps:storage/ozone volume: <volume>` | the Ozone volume |
+| `kdps:storage/ozone bucket: <volume>/<bucket>` | the Ozone bucket |
+| `kdps:storage/ozone keys rw: <volume>/<bucket>/<prefix or *>` (`ro`) | the keys under the location |
+
+- A deploy adds the release's account to the policy's users, and creates the policy when it is missing. The release
+  records that it added that account to that policy, nothing more; the other accounts in the policy are never changed.
+- Turning the Hive catalog off, or uninstalling, takes the release's account out of the policy, and only it. The
+  release that takes out the last account deletes the policy, once it names no user, group or role at all. An account
+  another release records in the same policy (compared by Ranger service and account, whatever platform context id
+  each release recorded) stays: two Trino releases in namespaces of the same name (on two Kubernetes clusters, or a second release in the same
+  namespace) use the same account `trino-<namespace>`. When KDPS cannot read the other releases, the account stays and
+  the uninstall lists it as kept.
+- A second deploy with the same catalogs writes nothing.
+- KDPS changes only a policy whose name starts with `kdps:storage/` and whose description ends with `(KDPS storage)`.
+  A policy of that name without the marker is never touched: the deploy (or the uninstall) stops and says so.
+- A shared policy holds exactly what KDPS writes: one allow item naming users only, with the fixed accesses. The
+  accesses and resources of that item are fixed by the location: changed by hand, they are put back (accesses wider
+  than the fixed set are removed, never kept). A policy an administrator changed otherwise (deny items or exceptions,
+  another item such as a read-only user, groups, roles, conditions, delegated administration, validity schedules,
+  labels, a priority, deny-all-else, a zone) is not rewritten: joining or leaving it stops with a message naming the
+  policy and saying it was changed outside KDPS, and nothing in it changes. The Ambari server checks this again before writing (see section 6), along with the account's shape
+  (`<service>-<namespace>`, lower case), so a request cannot add any other user or widen a policy.
+- Concurrent deploys: KDPS reads the policy before writing it, reads it again after, and tries once more when its
+  account is not there (another release wrote the policy from an older read); a policy another release created
+  meanwhile is read and joined. Just before deleting a policy whose last account it takes out, it reads it again: an
+  account that joined meanwhile keeps the policy. The deploy fails, asking to deploy again, when the account still is
+  not there after the second try.
+- A policy an administrator made over the same resources (Ranger error 3010) stops the deploy with a message naming it:
+  give `trino-<namespace>` access in that policy, or delete it and deploy again. A read-only and a read-and-write grant
+  on the same HDFS path, or the same Ozone keys, are two policies over the same resources and conflict the same way
+  (Trino always asks read and write).
+
+Nothing is given on a file system whose Ranger plugin is off on the context (its own permissions apply), on a location
+the context leaves blank, or on one too wide to grant (the root or a directory right under it, a wildcard, `s3a://`):
+the wizard and the operation log say so. Tables of custom catalogs typed in "Additional Trino catalogs" are not covered;
+the Iceberg catalog of Polaris reaches its tables with the catalog's own credentials.
+
 ## 6. Ambari API additions
 
 `POST /api/v1/clusters/{c}/ranger_policy` — `RangerPolicy/policyType` (0 access, 1 mask, 2 row filter),
@@ -263,6 +329,19 @@ for must end its description with the marker; a stored policy is updated or dele
 with it. Refused with
 `userName`, `groups`, `revoke`, `serviceAdmins` or a `policyType`. The task's structured output names the policies
 `created`, `updated`, `unchanged` and `deleted`. An older Ambari server refuses the unknown properties.
+
+`POST /api/v1/clusters/{c}/ranger_policy` with `RangerPolicy/storageUser` (instead of `ownerMarker`),
+`RangerPolicy/serviceType` (`hdfs` or `ozone`, required) and `namedPolicies` and/or `removeNamedPolicies`: the shared
+KDPS storage policies (section 5, Trino's storage rights). The server adds `storageUser` to the users of each policy
+asked for, creating it when missing, and takes it out of each policy named for removal, deleting a policy no user is
+left in; the other users stay. It refuses an account that is not `<service>-<namespace>` (lower case letters, digits
+and single hyphens), a name that does not start with `kdps:storage/`, a policy asked for whose description does not end
+with `(KDPS storage)`, with more than one item, with a user other than `storageUser`, a group, a role, delegated
+administration, or an access outside the fixed set (HDFS: read, write, execute; Ozone: read, write, create, list,
+delete). A stored policy is changed only when its name starts with `kdps:storage/` and its description ends with
+`(KDPS storage)`. It reads before writing and after, and tries once more when the account is not there. Refused with
+`ownerMarker`, `userName`, `groups`, `revoke`, `serviceAdmins` or a `policyType`. The task's structured output names
+the policies the account was `added` to, those `unchanged`, those it was `removed` from and those `deleted`.
 
 `POST /api/v1/clusters/{c}/ranger_plugin_repository` — `RangerPlugin/userOnly` (create or reset a user
 without touching a repository), `userRoles` (comma-separated, default `ROLE_USER`), `resetPassword`

@@ -92,6 +92,26 @@
       "managedResolver": "hive.servicePrincipal"
     },
     {
+      "name": "warehouseDir",
+      "label": "Hive managed warehouse",
+      "type": "string",
+      "appliesTo": "EXTERNAL,CDP,REMOTE",
+      "placeholder": "hdfs://nameservice/warehouse/tablespace/managed/hive",
+      "help": "Where Hive keeps its managed tables, with the file system in front (hdfs://, ofs://, o3fs://). KDPS gives a release that reads Hive tables itself (Trino's Hive catalog) read and write rights there in Ranger. For a MANAGED context KDPS reads hive.metastore.warehouse.dir from hive-site, completed with fs.defaultFS.",
+      "managedResolver": "hive.warehouseDir",
+      "group": "Hive"
+    },
+    {
+      "name": "externalWarehouseDir",
+      "label": "Hive external warehouse",
+      "type": "string",
+      "appliesTo": "EXTERNAL,CDP,REMOTE",
+      "placeholder": "hdfs://nameservice/warehouse/tablespace/external/hive",
+      "help": "Where Hive keeps its external tables by default. Same use as the managed warehouse. For a MANAGED context KDPS reads hive.metastore.warehouse.external.dir from hive-site, completed with fs.defaultFS.",
+      "managedResolver": "hive.externalWarehouseDir",
+      "group": "Hive"
+    },
+    {
       "name": "clientPrincipal",
       "label": "Hive client principal",
       "type": "string",

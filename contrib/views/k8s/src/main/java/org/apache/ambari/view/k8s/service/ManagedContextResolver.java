@@ -117,6 +117,9 @@ public class ManagedContextResolver {
                 case "hive.authMode":           return hiveAuthMode();
                 case "hive.rangerServiceName":  return hs2Available() ? cluster + "_hive" : null;
                 case "hive.servicePrincipal":   return cfg("hive-site", "hive.metastore.kerberos.principal");
+                case "hive.warehouseDir":       return qualified(cfg("hive-site", "hive.metastore.warehouse.dir"));
+                case "hive.externalWarehouseDir": return qualified(cfg("hive-site", "hive.metastore.warehouse.external.dir"));
+                case "hadoop.hdfsRangerServiceName": return rangerPluginService("hdfs", "hdfs", "_hadoop");
                 case "oidc.issuerUrl":          return oidcIssuer();
                 case "oidc.realm":              return oidcRealm();
                 case "oidc.adminRealm":         return cfg("oidc-env", "oidc_admin_realm");
@@ -503,6 +506,16 @@ public class ManagedContextResolver {
         if (!"yes".equalsIgnoreCase(enabled) && !"true".equalsIgnoreCase(enabled)) return null;
         String name = t(cfg("ranger-" + plugin + "-security", "ranger.plugin." + type + ".service.name"));
         return name.isEmpty() || name.contains("{{") ? cluster + suffix : name;
+    }
+
+    /** A path of hive-site with the cluster's default file system in front when it has no scheme of its own. */
+    private String qualified(String path) {
+        if (blank(path)) return null;
+        String p = path.trim();
+        if (p.contains("://")) return p;
+        String fs = t(cfg("core-site", "fs.defaultFS"));
+        if (fs.isEmpty()) return p;
+        return fs.replaceAll("/+$", "") + (p.startsWith("/") ? p : "/" + p);
     }
 
     private static String t(String s) { return s == null ? "" : s.trim(); }

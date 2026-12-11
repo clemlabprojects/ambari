@@ -54,6 +54,9 @@ import com.google.gson.JsonObject;
  *       alone, and resources of the release only (see {@link #volumeTemplateProblem} and
  *       {@link #hdfsTemplateProblem}). Its name starts with {@code kdps:<cluster>/<namespace>/<release>: } and its
  *       description carries {@code (KDPS <cluster>/<namespace>/<release>)}.</li>
+ *   <li>Storage rights ({@code storageAccess}) are given only on locations the platform context names
+ *       ({@code {{context.<capability>.<field>}}}), read or read and write, and nothing on a location too wide
+ *       ({@link StorageLocation}).</li>
  *   <li>Groups come from form fields the operator fills in (never Ranger's {@code public} or {@code *}), addresses
  *       from the Kubernetes nodes' internal addresses KDPS reads, or from a form field the operator fills in
  *       ({@code *} and pod networks only when typed there).</li>
@@ -65,6 +68,7 @@ public final class PlatformGrants {
     public static final String KIND_CONFIG = "ambariConfig";
     public static final String KIND_TPROXY = "ambariTrustedProxy";
     public static final String KIND_POLICIES = "rangerPolicies";
+    public static final String KIND_STORAGE = "storageAccess";
 
     /**
      * The configuration types where a definition may set proxy-user properties, with the property prefix: the
@@ -163,18 +167,27 @@ public final class PlatformGrants {
         public boolean isEntry() { return separator != null; }
     }
 
-    /** The policies of one Ranger service an action wants. */
+    /**
+     * The policies of one Ranger service an action wants: the release's own, or, with {@code storageUser}, shared KDPS
+     * storage policies to which the release adds that account (see {@link StoragePolicies}).
+     */
     public record PolicySet(String actionKey, String serviceType, String serviceName, List<JsonObject> policies,
-                            boolean keepWithData) {
+                            boolean keepWithData, String storageUser) {
+        public PolicySet(String actionKey, String serviceType, String serviceName, List<JsonObject> policies,
+                         boolean keepWithData) {
+            this(actionKey, serviceType, serviceName, policies, keepWithData, null);
+        }
+
         public List<String> names() {
             List<String> names = new ArrayList<>();
             policies.forEach(p -> names.add(p.get("name").getAsString()));
             return names;
         }
 
-        /** The Ozone volumes the policies are on. */
+        /** The Ozone volumes the release's own policies are on (none for shared storage policies). */
         public List<String> volumes() {
             Set<String> volumes = new LinkedHashSet<>();
+            if (storageUser != null) return new ArrayList<>();
             for (JsonObject p : policies) {
                 JsonObject r = p.getAsJsonObject("resources");
                 if (r != null && r.has("volume")) {
@@ -291,6 +304,7 @@ public final class PlatformGrants {
                 case KIND_CONFIG -> r.config(key, action);
                 case KIND_TPROXY -> r.tproxy(key, action);
                 case KIND_POLICIES -> r.policies(key, action);
+                case KIND_STORAGE -> r.storage(key, action);
                 default -> plan.refusals.add("The platformGrants action '" + key + "' has the unknown kind '" + kind
                         + "'.");
             }
@@ -643,6 +657,72 @@ public final class PlatformGrants {
                 return;
             }
             plan.tproxy.putAll(wanted);
+        }
+
+        // ---------------------------------------------------------------- storageAccess
+
+        /**
+         * Read (and write) rights for the release's account on storage the platform context names (Trino's Hive
+         * catalog: the Hive warehouses), as Ranger policies in the HDFS or Ozone service holding each location. A
+         * location is only ever a {@code {{context.<capability>.<field>}}}: a definition cannot point at storage of
+         * its own choosing. A location KDPS cannot read, or one too wide to grant (the root, a wildcard), gives
+         * nothing and a notice; so does a file system Ranger does not protect here.
+         */
+        void storage(String key, Map<String, Object> action) {
+            String where = "The action '" + key + "'";
+            String access = str(action.get("access"));
+            if (!access.equals("readWrite") && !access.equals("read")) {
+                plan.refusals.add(where + ": access must be read or readWrite.");
+                return;
+            }
+            List<String> templates = entriesOf(action.get("locations"));
+            if (templates.isEmpty()) {
+                plan.refusals.add(where + " names no location.");
+                return;
+            }
+            String label = action.get("label") == null ? key : str(action.get("label"));
+            Map<String, Map<String, JsonObject>> byType = new LinkedHashMap<>();
+            for (String t : templates) {
+                if (!t.trim().matches("\\{\\{\\s*context\\.[A-Za-z0-9_]+\\.[A-Za-z0-9_]+\\s*}}")) {
+                    plan.refusals.add(where + ": a location must be exactly one {{context.<capability>.<field>}},"
+                            + " where the platform keeps its data, not '" + t + "'.");
+                    continue;
+                }
+                String uri = render(t, where);
+                if (uri.isBlank()) {
+                    plan.notices.add(label + ": the platform context does not say where " + t.replace("{{", "")
+                            .replace("}}", "").trim() + " is, so KDPS gives no rights there.");
+                    continue;
+                }
+                StorageLocation loc = StorageLocation.parse(uri);
+                if (loc.problem() != null) {
+                    plan.notices.add(label + ": KDPS gives no rights on " + uri + " (" + loc.problem()
+                            + "); give them yourself if the release needs them.");
+                    continue;
+                }
+                Map<String, JsonObject> policies = byType.computeIfAbsent(loc.type(), x -> new LinkedHashMap<>());
+                for (JsonObject p : loc.policies(release.account, access.equals("readWrite"))) {
+                    policies.putIfAbsent(p.get("name").getAsString(), p);
+                }
+            }
+            for (Map.Entry<String, Map<String, JsonObject>> e : byType.entrySet()) {
+                String type = e.getKey();
+                String service = str(release.contextFields.get(contextServiceField(type)));
+                if (service.isBlank()) {
+                    plan.notices.add(label + ": " + ("hdfs".equals(type) ? "HDFS" : "Ozone") + " is not protected by"
+                            + " Ranger on the platform context (no Ranger service), so its own permissions apply;"
+                            + " KDPS gives no policy there.");
+                    continue;
+                }
+                if (!release.rangerReachable) {
+                    plan.notices.add("KDPS cannot write policies on the Ranger of the platform context '"
+                            + release.contextName + "': add " + e.getValue().keySet() + " to " + service
+                            + " yourself.");
+                    continue;
+                }
+                plan.policySets.add(new PolicySet(key, type, service, new ArrayList<>(e.getValue().values()), false,
+                        release.account));
+            }
         }
 
         // ---------------------------------------------------------------- rangerPolicies

@@ -22,6 +22,16 @@
       "group": "Hadoop client configuration"
     },
     {
+      "name": "hdfsRangerServiceName",
+      "label": "HDFS Ranger service name",
+      "type": "string",
+      "appliesTo": "EXTERNAL,CDP,REMOTE",
+      "placeholder": "cl1_hadoop",
+      "help": "Name of the Ranger service (repository) protecting this HDFS. KDPS writes there the policies a release needs on the Hive warehouse (Trino's Hive catalog). For a MANAGED context KDPS reads it from ranger-hdfs-security when the HDFS Ranger plugin is on (else <cluster>_hadoop); it is left blank when the plugin is off, and HDFS permissions then apply.",
+      "managedResolver": "hadoop.hdfsRangerServiceName",
+      "group": "Hadoop client configuration"
+    },
+    {
       "name": "hiveSiteXml",
       "label": "hive-site.xml",
       "type": "textarea",

@@ -2423,6 +2423,34 @@ public class AmbariActionClient {
     }
 
     /**
+     * Adds {@code storageUser} to the shared KDPS storage policies of {@code policiesJson} and takes it away from those
+     * of {@code removeJson}, through the Ambari server ({@code storageUser} mode of {@code ranger_policy}), which holds
+     * the Ranger administrator. An Ambari server without that mode refuses the request.
+     *
+     * @return the Ambari request id; its structured output names the policies added, unchanged, removed, deleted
+     */
+    public int submitRangerStorageUsers(String rangerServiceName, String serviceType, String storageUser,
+                                        String policiesJson, String removeJson, Integer timeoutSeconds,
+                                        String context) throws Exception {
+        Objects.requireNonNull(clusterName, "clusterName must not be null for Ranger policies");
+        JsonObject root = new JsonObject();
+        JsonObject requestInfo = new JsonObject();
+        requestInfo.addProperty("context", context == null || context.isBlank() ? "Ensure KDPS storage policies" : context);
+        root.add("RequestInfo", requestInfo);
+        JsonObject rangerPolicy = new JsonObject();
+        rangerPolicy.addProperty("rangerServiceName", rangerServiceName);
+        rangerPolicy.addProperty("serviceType", Objects.requireNonNull(serviceType, "serviceType"));
+        rangerPolicy.addProperty("storageUser", Objects.requireNonNull(storageUser, "storageUser"));
+        if (policiesJson != null) rangerPolicy.addProperty("namedPolicies", policiesJson);
+        if (removeJson != null) rangerPolicy.addProperty("removeNamedPolicies", removeJson);
+        if (timeoutSeconds != null) rangerPolicy.addProperty("timeoutSeconds", timeoutSeconds);
+        root.add("RangerPolicy", rangerPolicy);
+        LOG.info("Submitting KDPS storage policies for service='{}' (type {}), account {}", rangerServiceName,
+                serviceType, storageUser);
+        return postRangerPolicy(root, "storage policies");
+    }
+
+    /**
      * Creates or updates an Ambari view instance via PUT (idempotent create-or-update).
      *
      * <p>After a successful SQL Assistant Helm deploy the K8s view calls this to wire

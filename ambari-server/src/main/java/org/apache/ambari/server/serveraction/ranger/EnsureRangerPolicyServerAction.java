@@ -167,6 +167,11 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
         boolean serviceAdmins = Boolean.parseBoolean(trimToNull(commandParameters.get("serviceAdmins")));
         String namedPolicies = trimToNull(commandParameters.get("namedPolicies"));
         String removeNamedPolicies = trimToNull(commandParameters.get("removeNamedPolicies"));
+        String storageUser = trimToNull(commandParameters.get("storageUser"));
+        if (storageUser != null) {
+            return runStorageUsers(clusterName, rangerServiceName, trimToNull(commandParameters.get("serviceType")),
+                    storageUser, namedPolicies, removeNamedPolicies);
+        }
         if (namedPolicies != null || removeNamedPolicies != null) {
             return runNamedPolicies(clusterName, rangerServiceName, trimToNull(commandParameters.get("serviceType")),
                     trimToNull(commandParameters.get("ownerMarker")), namedPolicies, removeNamedPolicies);
@@ -534,6 +539,186 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
                     actionLog.getStdErr());
         } catch (Exception exception) {
             String error = "Failed to ensure the named Ranger policies: " + exception.getMessage();
+            LOG.error(error, exception);
+            actionLog.writeStdErr(error);
+            return createCommandReport(0, HostRoleStatus.FAILED, "{}", actionLog.getStdOut(), actionLog.getStdErr());
+        }
+    }
+
+    /**
+     * The {@code storageUser} mode (see {@link RangerStoragePolicies}): adds {@code storageUser} to the users of the
+     * storage policies of {@code namedPolicies} (creating each when missing, putting its resources and fixed accesses
+     * right when they differ, every other user kept) and takes it away from the policies of
+     * {@code removeNamedPolicies} (deleting a policy nobody is left in). Each change is made on a policy read right
+     * before, then read again to check it held, once more if not: two releases deploying at once both keep their
+     * account. A policy that is not a KDPS storage policy (name and marker) is never touched, and an administrator's
+     * policy over the same resources (error 3010) fails the action naming it.
+     *
+     * <p>Structured output: {@code added}, {@code unchanged}, {@code removed}, {@code deleted} (names).
+     */
+    private CommandReport runStorageUsers(String clusterName, String serviceName, String serviceType, String user,
+                                          String namedPoliciesJson, String removeNamesJson) {
+        if (clusterName == null || serviceName == null || serviceType == null) {
+            return fail("clusterName, rangerServiceName and serviceType are required to keep storage policies");
+        }
+        JsonArray asked = new JsonArray();
+        List<String> removed = new ArrayList<>();
+        try {
+            if (namedPoliciesJson != null) {
+                asked = JsonParser.parseString(namedPoliciesJson).getAsJsonArray();
+                String problem = RangerStoragePolicies.problem(asked, serviceType, user);
+                if (problem != null) {
+                    return fail("storage policies: " + problem);
+                }
+            }
+            if (removeNamesJson != null) {
+                removed = RangerNamedPolicies.strings(JsonParser.parseString(removeNamesJson));
+            }
+            String problem = RangerStoragePolicies.removeProblem(removed, serviceType, user);
+            if (problem != null) {
+                return fail("storage policies: " + problem);
+            }
+        } catch (RuntimeException malformed) {
+            return fail("namedPolicies and removeNamedPolicies must be JSON arrays: " + malformed.getMessage());
+        }
+        try {
+            Cluster cluster = managementController.getClusters().getCluster(clusterName);
+            String[] ranger = rangerAdmin(cluster, clusterName);
+            String baseUrl = ranger[0];
+            String auth = ranger[1];
+            HttpResponse service = http(baseUrl + "/service/public/v2/api/service/name/"
+                    + pathSegmentEncode(serviceName), "GET", auth, null);
+            if (service.statusCode != 200) {
+                return fail("Ranger has no service named '" + serviceName + "' (HTTP " + service.statusCode + ")");
+            }
+            JsonObject found = JsonParser.parseString(service.body).getAsJsonObject();
+            String type = found.has("type") && !found.get("type").isJsonNull() ? found.get("type").getAsString() : "";
+            if (!serviceType.equalsIgnoreCase(type)) {
+                return fail("The Ranger service '" + serviceName + "' is of type '" + type + "', not '"
+                        + serviceType + "': nothing was changed");
+            }
+            JsonArray added = new JsonArray();
+            JsonArray unchanged = new JsonArray();
+            JsonArray removedFrom = new JsonArray();
+            JsonArray deleted = new JsonArray();
+            if (!asked.isEmpty()) {
+                ensureUserExists(baseUrl, auth, user);
+            }
+            for (JsonElement element : asked) {
+                JsonObject one = element.getAsJsonObject();
+                String name = one.get("name").getAsString();
+                boolean done = false;
+                for (int attempt = 0; attempt < 2 && !done; attempt++) {
+                    JsonObject stored = policyByName(baseUrl, auth, serviceName, name);
+                    if (stored == null) {
+                        HttpResponse create = http(baseUrl + "/service/public/v2/api/policy", "POST", auth,
+                                RangerNamedPolicies.wanted(serviceName, one).toString());
+                        if (create.statusCode / 100 != 2) {
+                            String owner = create.statusCode == 400 && create.body != null
+                                    ? parseConflictingPolicyName(create.body) : null;
+                            if (name.equals(owner)) {
+                                continue; // created meanwhile by another release: read it and add the account
+                            }
+                            throw new IllegalStateException(owner != null ? conflictMessage(owner, name)
+                                    : "Creating the Ranger policy '" + name + "' returned HTTP " + create.statusCode
+                                      + ": " + create.body);
+                        }
+                    } else {
+                        if (!RangerStoragePolicies.marked(stored)) {
+                            throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage"
+                                    + " policy: nothing was changed in it");
+                        }
+                        JsonObject next = RangerStoragePolicies.withUser(serviceName, stored, one, user);
+                        if (next == null) {
+                            unchanged.add(name);
+                            done = true;
+                            continue;
+                        }
+                        HttpResponse put = http(baseUrl + "/service/public/v2/api/policy/" + stored.get("id").getAsLong(),
+                                "PUT", auth, next.toString());
+                        if (put.statusCode / 100 != 2) {
+                            throw new IllegalStateException("Updating the Ranger policy '" + name + "' returned HTTP "
+                                    + put.statusCode + ": " + put.body);
+                        }
+                    }
+                    JsonObject check = policyByName(baseUrl, auth, serviceName, name);
+                    done = check != null && RangerStoragePolicies.users(check).contains(user);
+                    if (done) {
+                        added.add(name);
+                        actionLog.writeStdOut("Ranger storage policy '" + name + "': " + user + " is among its users");
+                    }
+                }
+                if (!done) {
+                    throw new IllegalStateException("The account " + user + " could not be added to the Ranger policy '"
+                            + name + "': it changed while KDPS was writing it. Deploy again.");
+                }
+            }
+            for (String name : removed) {
+                boolean done = false;
+                for (int attempt = 0; attempt < 2 && !done; attempt++) {
+                    JsonObject stored = policyByName(baseUrl, auth, serviceName, name);
+                    if (stored == null) {
+                        done = true;
+                        continue;
+                    }
+                    if (!RangerStoragePolicies.marked(stored)) {
+                        throw new IllegalStateException("The Ranger policy '" + name + "' is not a KDPS storage policy:"
+                                + " the account was not taken away from it");
+                    }
+                    JsonObject next = RangerStoragePolicies.withoutUser(stored, user);
+                    if (next == null) {
+                        done = true;
+                        continue;
+                    }
+                    long id = stored.get("id").getAsLong();
+                    boolean last = RangerStoragePolicies.unused(next);
+                    if (last) {
+                        // Read again just before deleting: a release that joined meanwhile keeps the policy.
+                        JsonObject fresh = policyByName(baseUrl, auth, serviceName, name);
+                        if (fresh == null) {
+                            done = true;
+                            continue;
+                        }
+                        JsonObject again = RangerStoragePolicies.withoutUser(fresh, user);
+                        if (again == null) {
+                            done = true;
+                            continue;
+                        }
+                        if (!RangerStoragePolicies.unused(again)) {
+                            continue;
+                        }
+                    }
+                    HttpResponse r = last
+                            ? http(baseUrl + "/service/public/v2/api/policy/" + id, "DELETE", auth, null)
+                            : http(baseUrl + "/service/public/v2/api/policy/" + id, "PUT", auth, next.toString());
+                    if (r.statusCode / 100 != 2 && r.statusCode != 404) {
+                        throw new IllegalStateException("Changing the Ranger policy '" + name + "' returned HTTP "
+                                + r.statusCode + ": " + r.body);
+                    }
+                    JsonObject check = policyByName(baseUrl, auth, serviceName, name);
+                    done = check == null || !RangerStoragePolicies.users(check).contains(user);
+                    if (done) {
+                        (check == null ? deleted : removedFrom).add(name);
+                        actionLog.writeStdOut("Ranger storage policy '" + name + "': " + user + " taken away"
+                                + (check == null ? ", policy deleted" : ""));
+                    }
+                }
+                if (!done) {
+                    throw new IllegalStateException("The account " + user + " could not be taken away from the Ranger"
+                            + " policy '" + name + "': it changed while KDPS was writing it. Uninstall again.");
+                }
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("clusterName", clusterName);
+            out.addProperty("rangerServiceName", serviceName);
+            out.add("added", added);
+            out.add("unchanged", unchanged);
+            out.add("removed", removedFrom);
+            out.add("deleted", deleted);
+            return createCommandReport(0, HostRoleStatus.COMPLETED, out.toString(), actionLog.getStdOut(),
+                    actionLog.getStdErr());
+        } catch (Exception exception) {
+            String error = "Failed to keep the storage policies: " + exception.getMessage();
             LOG.error(error, exception);
             actionLog.writeStdErr(error);
             return createCommandReport(0, HostRoleStatus.FAILED, "{}", actionLog.getStdOut(), actionLog.getStdErr());

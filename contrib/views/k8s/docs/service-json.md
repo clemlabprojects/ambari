@@ -216,7 +216,8 @@ Ambari manages (proxy-user rights), Ambari's own trusted proxy, and Ranger polic
 deploy, upgrade and reconfiguration, before the chart is installed, and takes back at uninstall what it added. Built-in
 services and add-ons use the same block; an add-on's is read only from a definition the add-on directory trusts (see
 ADDONS.md). The example the Clemlab Assistant add-on carries is in
-[addon-example/clemlab-assistant-platform-grants.json](addon-example/clemlab-assistant-platform-grants.json).
+[addon-example/clemlab-assistant-platform-grants.json](addon-example/clemlab-assistant-platform-grants.json); Trino's
+(`storageAccess` on the Hive warehouses while its Hive catalog is on) is in `KDPS/services/TRINO/service.json`.
 
 ```json
 "platformGrants": {
@@ -270,7 +271,7 @@ Templates: `{{releaseName}}`, `{{namespace}}`, `{{realm}}`, `{{account}}`, `{{pr
 platform context). `{{a|b}}` takes the first that is not blank. `{USER}` (single braces) is Ranger's macro, left as is.
 Where a resource or a property name must be the release's own (below), only the forms listed there are accepted.
 
-Kinds, and what KDPS accepts in each (anything else refuses the deploy, with the rule broken):
+Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`), and what KDPS accepts in each (anything else refuses the deploy, with the rule broken):
 - `ambariConfig`: `configs` maps a configuration type of the cluster to properties. A property is one of:
   - a proxy-user property of the release's own account in one of the types KDPS allows, exactly
     `ranger-admin-site/ranger.proxyuser.{{account}}.hosts|groups` or
@@ -311,6 +312,29 @@ Kinds, and what KDPS accepts in each (anything else refuses the deploy, with the
   description ends with the marker the prefix names: one made by hand, or by another release, is never changed, and
   the step stops naming it. A policy changed by hand (items, deny items, exceptions, conditions,
   validity schedules, priority, deny-all-else, zone, labels, enabled) is put back as KDPS wants it.
+
+- `storageAccess`: read (`"access": "read"`) or read and write (`"readWrite"`) for the release's account on storage the
+  platform context names: `locations` is a list of exactly `{{context.<capability>.<field>}}` each (Trino:
+  `{{context.hive.warehouseDir}}`, `{{context.hive.externalWarehouseDir}}`), never a form value or a literal, so a
+  definition cannot point at storage of its choosing. Each location becomes policies in the Ranger service that
+  protects it (`hadoop.hdfsRangerServiceName` for `hdfs://`, `viewfs://` or a plain path; `ozone.rangerServiceName` for
+  `ofs://` and `o3fs://`), as the `hive` user has on its warehouse and no more: on HDFS the path, recursively, with
+  read, write and execute (read: read, execute); on Ozone read and list on the volume and on the bucket (Ozone checks
+  them before a key) and read, write, create, list and delete on the keys under the location (read: read, list). No
+  ACL rights, no volume or bucket creation or deletion. Whoever holds the release's keytab then reads and writes
+  those files directly, outside table-level policies. These policies are shared between releases, one per location
+  (every release on a warehouse needs the same files): named `kdps:storage/hdfs rw|ro: <path>`,
+  `kdps:storage/ozone volume: <volume>`, `kdps:storage/ozone bucket: <volume>/<bucket>` and
+  `kdps:storage/ozone keys rw|ro: <volume>/<bucket>/<prefix or *>`, their description ending with `(KDPS storage)`.
+  A deploy adds the release's account to the policy (creating it when missing) and records that it did; turning the
+  action off or uninstalling takes that account out, and only it, unless another release records the same account
+  there; the last account out deletes the policy. A policy of that name without the marker is never touched, the
+  accesses are put back to the fixed set when changed by hand, and a policy changed otherwise outside KDPS (deny
+  items, another item, groups, roles, conditions...) is refused with a message naming it, nothing changed. Another policy over the same resources (Ranger error
+  3010, such as one an administrator made) stops the deploy with a message naming it. Details, concurrency included,
+  in RANGER_POLICIES_AND_TAGS.md (Trino's storage rights). A location the context leaves blank, one KDPS cannot grant on (the root or a
+  directory right under it, a wildcard, `..`, `s3a://`), or a file system Ranger does not protect on the context (its
+  plugin off) gives nothing and a notice in the wizard and in the operation log: HDFS or Ozone permissions then apply.
 
 How it runs:
 - Before the deploy is submitted, the wizard asks the server what would change (`POST commands/helm/platform-grants/preview`:
