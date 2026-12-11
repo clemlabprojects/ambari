@@ -27,6 +27,11 @@ import static org.easymock.EasyMock.replay;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -47,7 +52,9 @@ import org.apache.ambari.server.state.ConfigHelper;
 import org.apache.ambari.server.state.PropertyInfo.PropertyType;
 import org.apache.ambari.server.state.StackId;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /**
  * Ad-hoc keytabs are only issued for the principals KDPS gives the releases of the Kubernetes
@@ -65,9 +72,14 @@ public class AdhocKeytabPrincipalPolicyTest {
   private Cluster cluster;
   private Properties ambariProperties;
 
+  @Rule
+  public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
   @Before
   public void setUp() throws Exception {
     ambariProperties = new Properties();
+    // no add-on unless a test installs one: the default directory may exist on the machine running the tests
+    ambariProperties.setProperty(Configuration.KERBEROS_ADHOC_KEYTAB_ADDONS_DIR.getKey(), "");
 
     kerberosPrincipalDAO = createNiceMock(KerberosPrincipalDAO.class);
     expect(kerberosPrincipalDAO.findAll()).andReturn(Arrays.asList(
@@ -442,6 +454,125 @@ public class AdhocKeytabPrincipalPolicyTest {
     } catch (AuthorizationException e) {
       assertTrue(e.getMessage(), e.getMessage().contains(reason));
     }
+  }
+
+  @Test
+  public void testAcceptsTheServiceOfAnInstalledAddon() throws Exception {
+    assertRefused("aigov-analytics@" + REALM, "is not named after the namespace 'analytics'");
+
+    File addons = addonsDirectory();
+    installAddon(addons, "CLEMLAB_AI_GOVERNANCE",
+        "{\"label\": \"Assistant\", \"kerberos\": [{\"key\": \"platform\", \"serviceName\": \"aigov\", "
+            + "\"principalTemplate\": \"{{service}}-{{namespace}}@{{realm}}\"}]}");
+
+    // no restart: the add-on is read at the request
+    assertAccepted("aigov-analytics@" + REALM, NAMESPACE);
+    assertAccepted("AIGov-Analytics@" + REALM, NAMESPACE);
+    assertAccepted("aigov-analytics/app.analytics.svc@" + REALM, NAMESPACE);
+    // the configured services are still accepted, the namespace still decides
+    assertAccepted("trino-analytics@" + REALM, NAMESPACE);
+    assertRefused("aigov-team-analytics@" + REALM, "is not named after the namespace 'analytics'");
+    assertRefused("aigov@" + REALM, "is not named after the namespace 'analytics'");
+    // in the KDC of a platform context as well
+    policy().verifyForExternalKdc("aigov-analytics@" + AD_REALM, NAMESPACE, AD_REALM, "cm-kdc");
+
+    // removing the add-on takes the name back
+    assertTrue(new File(new File(addons, "CLEMLAB_AI_GOVERNANCE"), "service.json").delete());
+    assertRefused("aigov-analytics@" + REALM, "is not named after the namespace 'analytics'");
+  }
+
+  @Test
+  public void testAnAddonCannotNameAnIdentityOfTheCluster() throws Exception {
+    File addons = addonsDirectory();
+    installAddon(addons, "TAKEOVER", "{\"kerberos\": [{\"serviceName\": \"hdfs\"}, {\"serviceName\": \"ambari-server\"}, "
+        + "{\"serviceName\": \"host\"}, {\"serviceName\": \"yarn\"}]}");
+
+    // hdfs-c1 and ambari-server-c1 are principals of the cluster: a namespace named c1 does not get them
+    assertRefused("hdfs-c1@" + REALM, "c1", "is a Kerberos principal of cluster 'c1'");
+    assertRefused("ambari-server-c1@" + REALM, "c1", "is a Kerberos principal of cluster 'c1'");
+    assertRefused("host/app.analytics.svc@" + REALM, "belongs to the Kerberos or directory infrastructure");
+    assertRefused("yarn@" + REALM, "is a service account of cluster 'c1'");
+    assertRefused("yarn/app.analytics.svc@" + REALM, "is a service account of cluster 'c1'");
+  }
+
+  @Test
+  public void testIgnoresAnAddonThatIsNotTrustedOrNotWellFormed() throws Exception {
+    File addons = addonsDirectory();
+    String refused = "is not named after the namespace 'analytics'";
+
+    // a definition another account could change
+    Path writable = installAddon(addons, "WRITABLE", "{\"kerberos\": [{\"serviceName\": \"writable\"}]}");
+    Files.setPosixFilePermissions(writable, PosixFilePermissions.fromString("rw-rw-r--"));
+    assertRefused("writable-analytics@" + REALM, refused);
+    Files.setPosixFilePermissions(writable, PosixFilePermissions.fromString("rw-r--r--"));
+    assertAccepted("writable-analytics@" + REALM, NAMESPACE);
+
+    // a folder another account could change
+    Path folder = installAddon(addons, "OPENFOLDER", "{\"kerberos\": [{\"serviceName\": \"openfolder\"}]}").getParent();
+    Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwxrwxrwx"));
+    assertRefused("openfolder-analytics@" + REALM, refused);
+
+    // a definition that is a link to a file elsewhere
+    File elsewhere = temporaryFolder.newFile("elsewhere.json");
+    Files.write(elsewhere.toPath(), "{\"kerberos\": [{\"serviceName\": \"linked\"}]}".getBytes(StandardCharsets.UTF_8));
+    File linked = new File(addons, "LINKED");
+    assertTrue(linked.mkdir());
+    Files.setPosixFilePermissions(linked.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+    Files.createSymbolicLink(new File(linked, "service.json").toPath(), elsewhere.toPath());
+    assertRefused("linked-analytics@" + REALM, refused);
+
+    // a folder that is not named like a service key, names that are not service names, a file that is not JSON
+    installAddon(addons, "lowercase", "{\"kerberos\": [{\"serviceName\": \"lowercase\"}]}");
+    installAddon(addons, "BADNAMES", "{\"kerberos\": [{\"serviceName\": \"Bad_Name\"}, {\"serviceName\": \"-dash\"}, "
+        + "{\"serviceName\": \"a/b\"}, {\"serviceName\": 7}, {\"serviceName\": \"\"}, \"text\", {\"serviceName\": \"good\"}]}");
+    installAddon(addons, "BROKEN", "{\"kerberos\": [{\"serviceName\": \"broken\"");
+    installAddon(addons, "NOKERBEROS", "{\"label\": \"nothing\"}");
+    assertRefused("lowercase-analytics@" + REALM, refused);
+    assertRefused("bad_name-analytics@" + REALM, refused);
+    assertRefused("broken-analytics@" + REALM, refused);
+    // the well-formed name of the same definition, and the other add-ons, still count
+    assertAccepted("good-analytics@" + REALM, NAMESPACE);
+    assertAccepted("writable-analytics@" + REALM, NAMESPACE);
+  }
+
+  @Test
+  public void testIgnoresAddonsOfADirectoryThatIsNotTrustedOrNotGiven() throws Exception {
+    File addons = addonsDirectory();
+    installAddon(addons, "REDIS_DEMO", "{\"kerberos\": [{\"serviceName\": \"redis\"}]}");
+    assertAccepted("redis-analytics@" + REALM, NAMESPACE);
+
+    // a directory another account could add a definition to
+    Files.setPosixFilePermissions(addons.toPath(), PosixFilePermissions.fromString("rwxrwxr-x"));
+    assertRefused("redis-analytics@" + REALM, "is not named after the namespace 'analytics'");
+    Files.setPosixFilePermissions(addons.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+    assertAccepted("redis-analytics@" + REALM, NAMESPACE);
+
+    // an empty setting turns add-ons off; a directory that does not exist changes nothing
+    ambariProperties.setProperty(Configuration.KERBEROS_ADHOC_KEYTAB_ADDONS_DIR.getKey(), "");
+    assertRefused("redis-analytics@" + REALM, "is not named after the namespace 'analytics'");
+    ambariProperties.setProperty(Configuration.KERBEROS_ADHOC_KEYTAB_ADDONS_DIR.getKey(),
+        new File(addons, "missing").getAbsolutePath());
+    assertRefused("redis-analytics@" + REALM, "is not named after the namespace 'analytics'");
+    assertAccepted("trino-analytics@" + REALM, NAMESPACE);
+  }
+
+  /** An add-on directory as a package leaves it, which the policy is told to read. */
+  private File addonsDirectory() throws Exception {
+    File addons = temporaryFolder.newFolder("kdps-addons");
+    Files.setPosixFilePermissions(addons.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+    ambariProperties.setProperty(Configuration.KERBEROS_ADHOC_KEYTAB_ADDONS_DIR.getKey(), addons.getAbsolutePath());
+    return addons;
+  }
+
+  /** Places {@code <key>/service.json} with the modes a package gives them; returns the definition. */
+  private static Path installAddon(File addons, String key, String definition) throws Exception {
+    File folder = new File(addons, key);
+    assertTrue(folder.mkdir());
+    Files.setPosixFilePermissions(folder.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"));
+    Path file = new File(folder, "service.json").toPath();
+    Files.write(file, definition.getBytes(StandardCharsets.UTF_8));
+    Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+    return file;
   }
 
   private AdhocKeytabPrincipalPolicy policy() {

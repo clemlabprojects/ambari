@@ -1280,11 +1280,21 @@ public class Configuration {
    * only a known service tells where the namespace starts in such a name.
    */
   @Markdown(
-      description = "A comma-separated list of the service names Ambari accepts in the principals it issues ad-hoc keytabs for to the workloads of a Kubernetes namespace, as in `<service>-<namespace>@REALM` (or the shortened form the KDPS view gives a name longer than 32 characters) and `<service>-<namespace>/<host>@REALM`. Service and namespace names may both contain dashes, so a principal is only read as `<service>-<namespace>` for a listed service: otherwise `trino-team-analytics` could pass for namespace `analytics` although it is the Trino principal of namespace `team-analytics`. When a listed name starts with another listed name and a dash (`trino` and `trino-worker`), the longer one decides: `trino-worker-analytics` then belongs to namespace `analytics` only. The default lists the services the KDPS view deploys. If the KDPS keytab webhook issues headless principals (its default `PRINCIPAL_MODE`), add the service labels of the pods it serves, such as `trino-coordinator`, `trino-worker` or `openmetadata-ingestion`.",
+      description = "A comma-separated list of the service names Ambari accepts in the principals it issues ad-hoc keytabs for to the workloads of a Kubernetes namespace, as in `<service>-<namespace>@REALM` (or the shortened form the KDPS view gives a name longer than 32 characters) and `<service>-<namespace>/<host>@REALM`. Service and namespace names may both contain dashes, so a principal is only read as `<service>-<namespace>` for a listed service: otherwise `trino-team-analytics` could pass for namespace `analytics` although it is the Trino principal of namespace `team-analytics`. When a listed name starts with another listed name and a dash (`trino` and `trino-worker`), the longer one decides: `trino-worker-analytics` then belongs to namespace `analytics` only. The default lists the services built into the KDPS view; the services of installed KDPS add-ons are accepted as well (see `kerberos.adhoc.keytab.addons.dir`). If the KDPS keytab webhook issues headless principals (its default `PRINCIPAL_MODE`), add the service labels of the pods it serves, such as `trino-coordinator`, `trino-worker` or `openmetadata-ingestion`.",
       examples = { "jupyterhub,trino,superset-dashboard,oma-ing",
           "jupyterhub,trino,superset-dashboard,oma-ing,trino-coordinator,trino-worker" })
   public static final ConfigurationProperty<String> KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES = new ConfigurationProperty<>(
       "kerberos.adhoc.keytab.headless.service.names", "jupyterhub,trino,superset-dashboard,oma-ing");
+
+  /**
+   * The directory of the KDPS add-ons whose definitions name further services of
+   * {@link #KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES}.
+   */
+  @Markdown(
+      description = "The directory of the KDPS add-ons installed on this Ambari server. Ambari accepts the Kerberos service names an add-on declares (the `serviceName` of each `kerberos` entry of its `service.json`) as it does those of `kerberos.adhoc.keytab.headless.service.names`, so that installing an add-on is enough to deploy it. A definition counts only when the directory, the add-on's folder and its `service.json` belong to root or to the account running Ambari, can be written by their owner only and are not symbolic links; the folder is read again at every request. Set it to the directory the KDPS view reads (`kdps.addons.dir`) when that is not the default. An empty value accepts no service name from add-ons.",
+      examples = { "/var/lib/ambari-server/resources/kdps-addons" })
+  public static final ConfigurationProperty<String> KERBEROS_ADHOC_KEYTAB_ADDONS_DIR = new ConfigurationProperty<>(
+      "kerberos.adhoc.keytab.addons.dir", "/var/lib/ambari-server/resources/kdps-addons");
 
   /**
    * The service names a Kubernetes workload's service principal may start with. The cluster treats
@@ -6363,6 +6373,16 @@ public class Configuration {
    */
   public Set<String> getKerberosAdhocKeytabHeadlessServiceNames() {
     return lowerCaseEntries(getProperty(KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES));
+  }
+
+  /**
+   * Gets the directory of the KDPS add-ons whose declared Kerberos service names are accepted like
+   * those of {@link #getKerberosAdhocKeytabHeadlessServiceNames()}.
+   *
+   * @return the directory, or an empty string when add-ons declare no service name
+   */
+  public String getKerberosAdhocKeytabAddonsDir() {
+    return StringUtils.trimToEmpty(getProperty(KERBEROS_ADHOC_KEYTAB_ADDONS_DIR));
   }
 
   /**

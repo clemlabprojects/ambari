@@ -57,7 +57,8 @@ import com.google.inject.Singleton;
  * <ul>
  *   <li>{@code <service>-<namespace>@REALM}, or the shortened form KDPS gives such a name when it
  *       exceeds FreeIPA's 32-character limit, where the service is listed in
- *       {@link Configuration#KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES}. Service and namespace
+ *       {@link Configuration#KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES} or declared by a KDPS
+ *       add-on installed on this server ({@link AdhocKeytabAddonServices}). Service and namespace
  *       names may both contain dashes, so only a known service tells where the namespace starts:
  *       {@code trino-team-analytics} is the Trino principal of namespace {@code team-analytics} and
  *       must not pass as a {@code trino-team} principal of namespace {@code analytics};</li>
@@ -271,7 +272,8 @@ public class AdhocKeytabPrincipalPolicy {
     if (!isNamedAfterNamespace(primary, instance, ns)) {
       throw refused(requested, String.format(
           "it is not named after the namespace '%s' that receives the keytab (expected <service>-%s@%s with a "
-              + "service listed in %s, or <service>/<name>.%s.<suffix>@%s with a suffix listed in %s). An Ambari "
+              + "service listed in %s or declared by an installed KDPS add-on, or <service>/<name>.%s.<suffix>@%s "
+              + "with a suffix listed in %s). An Ambari "
               + "administrator can allow it with %s in ambari.properties",
           ns, ns, realm, Configuration.KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES.getKey(), ns, realm,
           Configuration.KERBEROS_ADHOC_KEYTAB_DNS_SUFFIXES.getKey(),
@@ -326,7 +328,8 @@ public class AdhocKeytabPrincipalPolicy {
 
   /**
    * Tells whether a lower-case name is {@code <service>-<namespace>} for a service listed in
-   * {@link Configuration#KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES}, or the shortened form the
+   * {@link Configuration#KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES} or declared by an installed
+   * KDPS add-on, or the shortened form the
    * KDPS view gives that name when it exceeds FreeIPA's limit.
    * <p/>
    * When one listed service starts with another one and a dash ({@code trino} and
@@ -336,7 +339,7 @@ public class AdhocKeytabPrincipalPolicy {
    * {@code trino-analytics-c1} is also the Trino principal of namespace {@code analytics-c1}.
    */
   private boolean isReleaseName(String name, String namespace) {
-    Set<String> services = configuration.getKerberosAdhocKeytabHeadlessServiceNames();
+    Set<String> services = headlessServiceNames();
     for (String service : services) {
       String fullName = service + "-" + namespace;
       if (!service.equals(owningService(fullName, services))) {
@@ -348,6 +351,17 @@ public class AdhocKeytabPrincipalPolicy {
       }
     }
     return false;
+  }
+
+  /**
+   * The services a principal named after a namespace may start with: those listed in
+   * {@link Configuration#KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES} and those the KDPS add-ons
+   * installed on this server declare ({@link AdhocKeytabAddonServices}).
+   */
+  private Set<String> headlessServiceNames() {
+    Set<String> services = new HashSet<>(configuration.getKerberosAdhocKeytabHeadlessServiceNames());
+    services.addAll(AdhocKeytabAddonServices.serviceNames(configuration.getKerberosAdhocKeytabAddonsDir()));
+    return services;
   }
 
   /**

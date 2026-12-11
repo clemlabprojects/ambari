@@ -80,6 +80,22 @@ curl -u admin https://<ambari>/api/v1/views/K8S-VIEW/versions/1.0.0.10/instances
  "refused":[]}
 ```
 
+## Kerberos accounts of an add-on
+
+An add-on names the Kerberos accounts of its releases in the `kerberos` entries of `service.json`, like a built-in
+service: `{"serviceName": "redis", "principalTemplate": "{{service}}-{{namespace}}@{{realm}}", ...}`. Ambari issues the
+keytab of `<serviceName>-<namespace>@REALM` to the namespace of the release without any setting: it accepts the service
+names declared by the add-ons installed in the add-on directory, under the trust conditions above (owner, permissions,
+no symbolic link), next to the names of `kerberos.adhoc.keytab.headless.service.names` in `ambari.properties`.
+
+- A service name is made of lower case letters, digits and inner dashes, 30 characters at most. Another one is ignored,
+  with a warning in the Ambari server log, and the deploy stops at "Ambari: generate keytab".
+- Every other rule still applies to the principal: it is refused when it is a principal or a service account of the
+  cluster, or belongs to the Kerberos infrastructure, whatever an add-on declares.
+- Ambari reads `/var/lib/ambari-server/resources/kdps-addons`. When the view reads another directory (`kdps.addons.dir`,
+  `KDPS_ADDONS_DIR`), give Ambari the same one with `kerberos.adhoc.keytab.addons.dir` in `ambari.properties`. An empty
+  value turns this off: the names must then be listed in `kerberos.adhoc.keytab.headless.service.names`.
+
 ## Packaging
 
 Install the folder owned by root, folders `0755`, files `0644`, and nothing else: no scriptlet, no restart.
