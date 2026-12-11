@@ -169,6 +169,55 @@ public class ReleaseMetadataService {
     }
 
     /**
+     * {@link #recordProvisioning}, but failing instead of going on: for a change that must be recorded before KDPS makes
+     * it (what a release is given on the platform). Throws when the ledger cannot be read or stored, or would no longer
+     * fit and be kept truncated; then nothing was recorded, and the caller makes no change.
+     */
+    public void recordProvisioningOrFail(String namespace, String releaseName,
+                                         java.util.function.Consumer<ProvisioningLedger> change) {
+        if (namespace == null || namespace.isBlank() || releaseName == null || releaseName.isBlank() || change == null) {
+            throw new IllegalStateException("KDPS does not know which release to record the change for");
+        }
+        synchronized (PROVISIONING_LOCK) {
+            K8sReleaseEntity e = find(namespace, releaseName);
+            if (e != null) {
+                ProvisioningLedger ledger = e.provisioningLedger();
+                if (ledger.isTruncated()) {
+                    throw new IllegalStateException("the release's record is already incomplete");
+                }
+                change.accept(ledger);
+                requireFits(ledger);
+                e.recordProvisioningLedger(ledger);
+                if (e.provisioningLedger().isTruncated()) {
+                    throw new IllegalStateException("the release's record would not hold it");
+                }
+                releaseRepository.update(e);
+                return;
+            }
+            InstanceSettings settings = new InstanceSettings(viewContext);
+            String key = pendingProvisioningKey(namespace, releaseName);
+            ProvisioningLedger current = ProvisioningLedger.parse(settings.get(key));
+            if (current.isTruncated()) {
+                throw new IllegalStateException("the release's record is already incomplete");
+            }
+            ProvisioningLedger updated = current.copy();
+            change.accept(updated);
+            requireFits(updated);
+            settings.put(key, updated.toJson());
+            if (ProvisioningLedger.parse(settings.get(key)).isTruncated()) {
+                throw new IllegalStateException("the release's record could not be stored");
+            }
+        }
+    }
+
+    private static void requireFits(ProvisioningLedger ledger) {
+        String json = ledger.toJson();
+        if (json != null && json.length() > InstanceSettings.MAX_VALUE_LENGTH) {
+            throw new IllegalStateException("the release's record would not hold it");
+        }
+    }
+
+    /**
      * What KDPS registered for a release outside Kubernetes: what its record holds, with what was recorded while it
      * had none. Empty when nothing is recorded; truncated when it cannot be read.
      */

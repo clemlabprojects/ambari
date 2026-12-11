@@ -231,11 +231,38 @@ item of the same principals is replaced). Trino applies new policies within its 
 REST equivalent: `POST …/helm/releases/{ns}/{release}/actions/ranger-policy` with the body described
 in `CommandService.createReleaseRangerPolicy`.
 
+### Policies a service definition gives its release
+
+A definition's `platformGrants` (service-json.md, "Platform grants") makes KDPS keep named policies for the release's
+own account in an Ozone or HDFS Ranger service, such as the Clemlab Assistant's seven policies on its volume. Unlike
+the grants above, these are found by name, `kdps:<cluster>/<namespace>/<release>: <name>`, and each carries
+`(KDPS <cluster>/<namespace>/<release>)` at the end of its description (the marker the name's prefix names): created
+when missing, updated when different (deny items,
+exceptions, conditions, schedules, priority, deny-all-else, zone or labels added by hand make it different), untouched
+when equal. A policy of that name whose description does not end with that marker is never updated or deleted: the step
+stops naming it. No other policy is read or changed. One whose resources another policy already covers exactly is refused by Ranger
+(error 3010): the step stops with "Ranger already has the policy '<name>' over the same resources...", to be resolved by
+giving the account what it needs in that policy, or removing it (for one made by hand or by a playbook earlier). On a
+managed context they go through the Ambari `ranger_policy` action (`namedPolicies` mode, below), on an external one
+straight to the context's Ranger with its administrator. Uninstalling removes them, except those marked `keepWithData`
+unless the uninstall removes everything.
+
 ## 6. Ambari API additions
 
 `POST /api/v1/clusters/{c}/ranger_policy` — `RangerPolicy/policyType` (0 access, 1 mask, 2 row filter),
 `maskType`, `maskConditionExpr`, `maskValueExpr`, `rowFilterExpr`, `groups`; `userName` is optional when
 `groups` is given; `accessTypes` defaults to `select` for masks and filters.
+
+`POST /api/v1/clusters/{c}/ranger_policy` with `RangerPolicy/namedPolicies` (a JSON array of policies:
+`name`, `description`, `resources` as `{kind: {"values": [...], "isRecursive": bool}}`, `policyItems` with `users`,
+`groups`, `accesses` and `delegateAdmin`) and/or `RangerPolicy/removeNamedPolicies` (a JSON array of names), with
+`RangerPolicy/ownerMarker` (required, `(KDPS <cluster>/<namespace>/<release>)`) and the optional
+`RangerPolicy/serviceType`: keeps those policies of `rangerServiceName` by name, nothing else. Every name, asked for or
+to remove, must start with the prefix the marker owns (`kdps:<cluster>/<namespace>/<release>: `) and every policy asked
+for must end its description with the marker; a stored policy is updated or deleted only when its description ends
+with it. Refused with
+`userName`, `groups`, `revoke`, `serviceAdmins` or a `policyType`. The task's structured output names the policies
+`created`, `updated`, `unchanged` and `deleted`. An older Ambari server refuses the unknown properties.
 
 `POST /api/v1/clusters/{c}/ranger_plugin_repository` — `RangerPlugin/userOnly` (create or reset a user
 without touching a repository), `userRoles` (comma-separated, default `ROLE_USER`), `resetPassword`

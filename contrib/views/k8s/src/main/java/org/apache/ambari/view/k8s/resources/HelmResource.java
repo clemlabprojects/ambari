@@ -1784,6 +1784,9 @@ public class HelmResource {
      *                     everything, the release's OIDC client and its Secrets included, and lists it. The Ranger
      *                     account of Atlas tag sync, which holds the Ranger administrator role, is disabled whatever
      *                     the value
+     *                     Query parameter {@code platformRestartDeclined}: the cluster services (Ambari names,
+     *                     comma-separated) whose settings the uninstall takes back without restarting them (see
+     *                     {@code platform-grants/removal}); the others are restarted as Ambari background operations
      * @return HTTP 200 on success, with {@code polarisCleanup}, {@code oidcCleanup}, {@code sccCleanup} and
      *         {@code tagSyncCleanup} notes saying what was taken back and what is left for an administrator to do, and
      *         {@code kdpsObjectsCleanup} ({@code removed}, {@code left}, {@code note}) for the objects KDPS created for
@@ -2002,9 +2005,19 @@ public class HelmResource {
         // not be taken back is listed with what to do.
         Map<String, Object> externalCleanupReport = null;
         try {
-            externalCleanupReport = commandService.revokeExternalForRelease(namespace, releaseName, ledger,
-                    externalMode.name(), keepSignIn || oidcCleanupNote != null,
-                    requestHeaders != null ? requestHeaders.getRequestHeaders() : null);
+            // The cluster services the operator unticked in the restart dialog (query parameter platformRestartDeclined).
+            java.util.Set<String> noRestart = new java.util.LinkedHashSet<>();
+            String declined = uriInfo == null ? null : uriInfo.getQueryParameters().getFirst("platformRestartDeclined");
+            for (String service : String.valueOf(declined == null ? "" : declined).split(",")) {
+                if (!service.isBlank()) noRestart.add(service.trim());
+            }
+            externalCleanupReport = noRestart.isEmpty()
+                    ? commandService.revokeExternalForRelease(namespace, releaseName, ledger, externalMode.name(),
+                            keepSignIn || oidcCleanupNote != null,
+                            requestHeaders != null ? requestHeaders.getRequestHeaders() : null)
+                    : commandService.revokeExternalForRelease(namespace, releaseName, ledger, externalMode.name(),
+                            keepSignIn || oidcCleanupNote != null,
+                            requestHeaders != null ? requestHeaders.getRequestHeaders() : null, noRestart);
         } catch (Exception ex) {
             LOG.warn("Cleanup of what KDPS registered for {}/{} outside Kubernetes failed: {}", namespace, releaseName,
                     ex.toString());
@@ -2023,6 +2036,31 @@ public class HelmResource {
                     + " only deploys does not, so remove it there.");
         }
         return notes.isEmpty() ? Response.ok().build() : Response.ok(notes).build();
+    }
+
+    /**
+     * What the uninstall of a release would change in the cluster's settings it was given through its definition's
+     * {@code platformGrants}, for the restart dialog: the cluster services concerned, each with its changes (before and
+     * after). Reads only.
+     *
+     * @param mode the {@code externalCleanup} the uninstall would be given
+     * @return 200 with {@code services} and {@code ambariChanges}, and {@code refusal} when the settings cannot be read
+     */
+    @GET
+    @Path("/release/{namespace}/{name}/platform-grants/removal")
+    public Response platformGrantsRemovalOfRelease(@PathParam("namespace") String namespace,
+                                                   @PathParam("name") String releaseName,
+                                                   @QueryParam("mode") String mode,
+                                                   @Context HttpHeaders requestHeaders) {
+        authHelper.checkWritePermission();
+        try {
+            return Response.ok(commandService.previewPlatformGrantsRemoval(namespace, releaseName, mode,
+                    requestHeaders != null ? requestHeaders.getRequestHeaders() : null)).build();
+        } catch (Exception ex) {
+            LOG.warn("Could not preview the settings the uninstall of {}/{} takes back: {}", namespace, releaseName,
+                    ex.toString());
+            return Response.ok(Map.of("services", List.of(), "ambariChanges", List.of())).build();
+        }
     }
 
     /**

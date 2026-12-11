@@ -336,6 +336,16 @@ public class StackServiceDef {
     public List<Map<String, Object>> platformOps;
 
     /**
+     * What the release's own Kerberos account needs on the platform (docs/service-json.md, "Platform grants"):
+     * {@code {"account": "<kerberos entry key>", "groups": {name: {"field", "label", "required", "single", "within"}},
+     * "hosts": {"field"}, "actions": [{"key", "kind": "ambariConfig" | "ambariTrustedProxy" | "rangerPolicies", "when",
+     * ...}]}}. KDPS applies it before the chart is installed, writing only what differs, and refuses a definition that
+     * asks for more than the rules of {@code service.grants.PlatformGrants} allow. Read from the server's own copy of
+     * the definition only (an add-on under the trust conditions of the add-on directory), never from a request.
+     */
+    public Map<String, Object> platformGrants;
+
+    /**
      * Post-deploy steps the operator can run again from the release's row on the Releases page,
      * e.g. {@code {"key":"om-ranger-tagsync","label":"Re-register Ranger TagSync source",
      * "endpoint":"actions/om-ranger-tagsync"}}. An entry may ask the operator to confirm first with

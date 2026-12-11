@@ -49,6 +49,7 @@ import org.apache.ambari.view.k8s.store.HelmRepoRepo;
 import org.apache.ambari.view.k8s.store.InstanceSettings;
 import org.apache.ambari.view.k8s.store.K8sReleaseEntity;
 import org.apache.ambari.view.k8s.store.ProvisioningLedger;
+import org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord;
 import org.apache.ambari.view.k8s.model.HelmReleaseDTO;
 import org.apache.ambari.view.k8s.service.deployment.DeployRequestValidator;
 import org.apache.ambari.view.k8s.service.deployment.DeploymentBackend;
@@ -10019,6 +10020,16 @@ public class CommandService {
             }
         }
 
+        // 2quater. What the definition's platformGrants gives the release's own account on the platform (Ranger
+        // policies, proxy-user settings, Ambari's trusted proxy): applied before the chart is installed, so the release
+        // finds its rights when it starts. A definition asking for more than a release may be given refuses the deploy.
+        try {
+            queuePlatformGrantSteps(rootCommand, request, params, childCommands);
+        } catch (IllegalArgumentException refused) {
+            refuseStoredPlan(rootCommand, commandStatusEntity, refused.getMessage());
+            throw refused;
+        }
+
         // The release's generated credentials (an administrator password, the passwords of the bundled databases):
         // created now, before the Helm or GitOps steps are planned, so those steps get the Secrets' names.
         boolean credentialsApplied;
@@ -11964,6 +11975,16 @@ public class CommandService {
                         String result = grantRangerHiveReadViaAmbari(childParams);
                         if (result != null) childSt.setResultJson(result);
                     }
+                }
+                case PLATFORM_GRANTS_POLICIES -> {
+                    if (!remoteConfigGate(childParams, "Ranger policies of the release", childSt, id)) {
+                        String result = runPlatformGrantPolicies(childParams, id);
+                        if (result != null) childSt.setResultJson(result);
+                    }
+                }
+                case PLATFORM_GRANTS_SETTINGS -> {
+                    String result = runPlatformGrantSettings(childParams, id);
+                    if (result != null) childSt.setResultJson(result);
                 }
                 case DBT_PUBLISH_AIRFLOW_DAG -> {
                     String result = publishDbtAirflowDag(childParams);
@@ -19759,6 +19780,528 @@ public class CommandService {
                 tagSyncSourceKey(spec), omEndpoint, mapper)));
     }
 
+    // ---------- Platform grants: what a definition's platformGrants gives the release's own account ----------
+
+    /** Step parameter: the services (Ambari names) the operator unticked in the restart dialog, comma-separated. */
+    static final String PLATFORM_RESTART_DECLINED = "_platformRestartDeclined";
+    /** Step parameter: the form values the platformGrants block reads (see PlatformGrants#formPaths). */
+    static final String PLATFORM_GRANTS_FORM = "_platformGrantsForm";
+    /** Step parameter: "true" when the release signs in with a keytab the operator chose (no grant, as planned). */
+    static final String PLATFORM_GRANTS_OPERATOR_KEYTAB = "_platformGrantsOperatorKeytab";
+
+    /**
+     * The short name of the release's own Kerberos account for a {@code platformGrants} block, or why it has none:
+     * the principal KDPS issues from the {@code kerberos} entry the block names ({@code account}), else the first,
+     * whose template must be {@code <service>-{{namespace}}@{{realm}}} with a constant service name (the entry's
+     * {@code serviceName} for {@code {{service}}}, never the release name), rendered and shortened exactly as the keytab
+     * step does.
+     *
+     * @return {account, null} or {null, reason}
+     */
+    String[] platformGrantsAccount(StackServiceDef def, Map<String, Object> block, String releaseName,
+                                   String namespace, String realm) {
+        if (def == null || def.kerberos == null || def.kerberos.isEmpty()) {
+            return new String[]{null, "it declares no Kerberos account"};
+        }
+        String key = block == null ? "" : stringValue(block.get("account"));
+        Map<String, Object> entry = key.isBlank() ? def.kerberos.get(0) : null;
+        for (Map<String, Object> e : def.kerberos) {
+            if (!key.isBlank() && key.equals(stringValue(e.get("key")))) entry = e;
+        }
+        if (entry == null) return new String[]{null, "it has no kerberos entry '" + key + "'"};
+        String template = stringValue(entry.get("principalTemplate"));
+        String serviceName = stringValue(entry.get("serviceName"));
+        String problem = org.apache.ambari.view.k8s.service.grants.PlatformGrants.accountProblem(template, serviceName);
+        if (problem != null) return new String[]{null, problem};
+        String rendered = renderKerberosPrincipalTemplate(template, serviceName, namespace, releaseName,
+                realm == null ? "" : realm);
+        return new String[]{principalShortName(normalizeKerberosPrincipalLength(rendered)), null};
+    }
+
+    /**
+     * The platform context of a deploy or a step, refused when it cannot be resolved: KDPS never falls back to the
+     * managed cluster for an id it no longer knows.
+     */
+    org.apache.ambari.view.k8s.model.ResolvedContext platformGrantsContext(Map<String, Object> params,
+                                                                          String contextId) {
+        Map<String, Object> contextParams = new LinkedHashMap<>(params);
+        if (contextId != null && !contextId.isBlank()) {
+            if (!ContextService.DEFAULT_CONTEXT_ID.equals(contextId) && !ContextService.NO_CONTEXT_ID.equals(contextId)
+                    && new ContextService(ctx).get(contextId) == null) {
+                throw new IllegalStateException("The platform context '" + contextId + "' no longer exists in KDPS:"
+                        + " nothing was given on the platform. Choose an existing context and deploy again.");
+            }
+            contextParams.put("_platformContextId", contextId);
+        }
+        org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(contextParams);
+        if (rc == null) {
+            throw new IllegalStateException("KDPS could not read the platform context" + (contextId == null
+                    || contextId.isBlank() ? "" : " '" + contextId + "'") + ": nothing was given on the platform.");
+        }
+        return rc;
+    }
+
+    /** What KDPS knows of the release when it plans its platform grants. */
+    org.apache.ambari.view.k8s.service.grants.PlatformGrants.Release platformGrantsRelease(
+            StackServiceDef def, String releaseName, String namespace, Map<String, Object> formValues,
+            org.apache.ambari.view.k8s.model.ResolvedContext rc, boolean operatorKeytab) {
+        var r = new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Release();
+        r.releaseName = releaseName;
+        r.namespace = namespace;
+        r.kubernetesCluster = kubernetesCluster.id();
+        r.realm = stringValue(rc.getKerberosRealm());
+        String[] account = platformGrantsAccount(def, def.platformGrants, releaseName, namespace, r.realm);
+        r.account = account[0];
+        r.accountProblem = account[1];
+        r.accountOperatorOwned = operatorKeytab;
+        r.formValues = formValues == null ? Map.of() : formValues;
+        r.contextFields = rc.getResolvedFields();
+        r.clusterAddresses = kubernetesService.clusterAddresses();
+        ReleaseMetadataService metadata = releases();
+        r.recorded = metadata.provisioningOf(namespace, releaseName).platformGrants();
+        Map<String, String> volumes = new LinkedHashMap<>();
+        Map<String, ProvisioningLedger> others = metadata.otherReleasesProvisioning(namespace, releaseName);
+        if (others != null) {
+            others.forEach((other, ledger) -> {
+                if (ledger.platformGrants() == null) return;
+                for (var p : ledger.platformGrants().policies()) {
+                    for (String v : p.volumes()) volumes.put(p.service() + "|" + v, other);
+                }
+            });
+        }
+        r.otherReleasesVolumes = volumes;
+        r.managedCluster = rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
+        r.rangerReachable = rc.hasDirectRangerCreds() || rc.isRangerManaged();
+        r.contextName = stringValue(rc.getName());
+        return r;
+    }
+
+    /** The Ambari server a deploy's parameters reach (with the deploying user's session), or null without one. */
+    private AmbariActionClient ambariOfParams(Map<String, Object> params) {
+        String cluster = stringValue(params.get("_cluster"));
+        String baseUri = stringValue(params.get("_baseUri"));
+        if (cluster.isBlank() || baseUri.isBlank()) return null;
+        return new AmbariActionClient(ctx, URI.create(baseUri).resolve("/api/v1").toString(), cluster,
+                AmbariActionClient.toAuthHeaders(params.get("_callerHeaders")));
+    }
+
+    /** The plan of a release's platform grants, from the server's own copy of its service definition. */
+    org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan planPlatformGrants(
+            StackServiceDef def, String releaseName, String namespace, Map<String, Object> formValues,
+            Map<String, Object> params, boolean operatorKeytab) {
+        String contextId = stringValue(ConfigResolutionService.getByDottedPath(
+                formValues == null ? Map.of() : formValues, "platformContextId"));
+        if (contextId.isBlank()) contextId = stringValue(params.get("_platformContextId"));
+        org.apache.ambari.view.k8s.model.ResolvedContext rc = platformGrantsContext(params, contextId);
+        return org.apache.ambari.view.k8s.service.grants.PlatformGrants.plan(def.platformGrants,
+                platformGrantsRelease(def, releaseName, namespace, formValues, rc, operatorKeytab));
+    }
+
+    /** The cluster this Ambari manages, as the platform grants runner reads and changes it. */
+    org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Ambari grantsAmbari(AmbariActionClient ambari,
+                                                                                    String cluster) {
+        return new org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Ambari() {
+            private Map<String, List<String>> services;
+
+            private Map<String, List<String>> services() throws Exception {
+                if (services == null) services = ambari.installedServiceConfigTypes(cluster);
+                return services;
+            }
+
+            @Override
+            public org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Config config(String type)
+                    throws Exception {
+                AmbariActionClient.DesiredConfig d = ambari.getDesiredConfig(cluster, type);
+                return d.tag() == null ? null
+                        : new org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Config(d.tag(), d.properties());
+            }
+
+            @Override
+            public boolean writeConfig(String type, String baseTag, Map<String, String> changes) throws Exception {
+                return ambari.updateClusterConfigIfCurrent(cluster, type, changes, baseTag, "kdps-grants");
+            }
+
+            @Override
+            public Map<String, String> tproxy() throws Exception {
+                return ambari.getAmbariServerConfiguration(
+                        org.apache.ambari.view.k8s.service.grants.PlatformGrants.TPROXY_CATEGORY);
+            }
+
+            @Override
+            public void putTproxy(Map<String, String> changed, boolean exists) throws Exception {
+                ambari.putAmbariServerConfiguration(
+                        org.apache.ambari.view.k8s.service.grants.PlatformGrants.TPROXY_CATEGORY, changed, exists, false);
+            }
+
+            @Override
+            public void replaceTproxy(Map<String, String> properties) throws Exception {
+                ambari.putAmbariServerConfiguration(
+                        org.apache.ambari.view.k8s.service.grants.PlatformGrants.TPROXY_CATEGORY, properties, true, true);
+            }
+
+            @Override
+            public String serviceOf(String type) throws Exception {
+                for (Map.Entry<String, List<String>> e : services().entrySet()) {
+                    if (e.getValue().subList(1, e.getValue().size()).contains(type)) return e.getKey();
+                }
+                return null;
+            }
+
+            @Override
+            public String label(String service) {
+                try {
+                    List<String> row = services().get(service);
+                    if (row != null && !row.isEmpty()) return row.get(0);
+                } catch (Exception ignored) {
+                    // The name as Ambari keeps it, then.
+                }
+                return service;
+            }
+
+            @Override
+            public Integer restartStale(String service, String context) throws Exception {
+                return ambari.submitStaleRestart(cluster, service, context);
+            }
+
+            @Override
+            public void await(int requestId, String what, java.util.function.Consumer<String> log) throws Exception {
+                long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(45);
+                String last = "";
+                while (System.currentTimeMillis() < deadline) {
+                    Map<String, Object> progress = ambari.getRequestProgress(requestId);
+                    String status = stringValue(progress.get("status"));
+                    String seen = status + " " + Math.round(((Number) progress.getOrDefault("progressPercent", 0.0))
+                            .doubleValue()) + "%";
+                    if (!seen.equals(last)) {
+                        log.accept("  Ambari request " + requestId + " (" + what + "): " + seen);
+                        last = seen;
+                    }
+                    if ("COMPLETED".equals(status)) return;
+                    if (Set.of("FAILED", "ABORTED", "TIMEDOUT").contains(status)) {
+                        throw new IllegalStateException(requestDidNotComplete(ambari, requestId));
+                    }
+                    Thread.sleep(TimeUnit.SECONDS.toMillis(10));
+                }
+                throw new IllegalStateException("Ambari request " + requestId + " (" + what
+                        + ") did not end within 45 minutes; follow it in Ambari's background operations.");
+            }
+        };
+    }
+
+    /** The Ranger of a platform context: with its own administrator when it has one, else through the Ambari server. */
+    org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Ranger grantsRanger(
+            org.apache.ambari.view.k8s.model.ResolvedContext rc, AmbariActionClient ambari, String release) {
+        return (service, type, marker, policies, remove) -> {
+            if (rc != null && rc.hasDirectRangerCreds()) {
+                return org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.ensureNamedPolicies(tlsOf(rc, "Ranger"),
+                        rc.getRangerUrl().trim(), rc.getRangerAdminUsername(), rc.getRangerAdminPassword(), service,
+                        type, marker, policies, remove);
+            }
+            if (rc != null && !rc.isRangerManaged()) {
+                throw new IllegalStateException("KDPS holds no Ranger administrator for the platform context '"
+                        + stringValue(rc.getName()) + "'");
+            }
+            if (ambari == null) throw new IllegalStateException("KDPS has no access to the Ambari server");
+            com.google.gson.JsonArray asked = new com.google.gson.JsonArray();
+            policies.forEach(asked::add);
+            int req = ambari.submitRangerNamedPolicies(service, type, marker, asked.isEmpty() ? null : asked.toString(),
+                    remove.isEmpty() ? null : gson.toJson(remove), 120, "KDPS: Ranger policies of " + release);
+            if (!ambari.waitUntilComplete(req, 300, TimeUnit.SECONDS)) {
+                throw new IllegalStateException(requestDidNotComplete(ambari, req));
+            }
+            Map<String, List<String>> out = new LinkedHashMap<>();
+            com.google.gson.JsonObject structured = ambari.taskStructuredOut(req).orElse(new com.google.gson.JsonObject());
+            for (String k : List.of("created", "updated", "unchanged", "deleted")) {
+                out.put(k, org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.strings(structured.get(k)));
+            }
+            return out;
+        };
+    }
+
+    /**
+     * Records what the steps of a release add, in its ledger, change by change: each change before it is written, and
+     * settled after, so that a step that fails half-way still has what it may have written taken back.
+     */
+    org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Journal grantsJournal(Map<String, Object> p) {
+        return new org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Journal() {
+            /**
+             * Records a change in the release's ledger, or fails: nothing is written to Ambari or Ranger whose intent is
+             * not durably recorded first.
+             */
+            private void change(java.util.function.Consumer<PlatformGrantsRecord> c) {
+                try {
+                    releases().recordProvisioningOrFail(stringValue(p.get("namespace")),
+                            stringValue(p.get("releaseName")), ledger -> {
+                                PlatformGrantsRecord r = ledger.platformGrants() == null ? new PlatformGrantsRecord()
+                                        : ledger.platformGrants().copy();
+                                c.accept(r);
+                                ledger.setPlatformGrants(r);
+                            });
+                } catch (RuntimeException notRecorded) {
+                    throw new IllegalStateException("KDPS could not record what it was about to change on the"
+                            + " platform (" + notRecorded.getMessage() + "), so it did not change it. Fix the cause"
+                            + " and deploy again.", notRecorded);
+                }
+            }
+
+            @Override
+            public void intend(List<PlatformGrantsRecord.Op> ops) {
+                if (ops.stream().anyMatch(o -> !o.shared())) change(r -> ops.forEach(r::intend));
+            }
+
+            @Override
+            public void done(List<PlatformGrantsRecord.Op> ops) {
+                if (!ops.isEmpty()) change(r -> ops.forEach(r::done));
+            }
+
+            @Override
+            public void intendPolicies(PlatformGrantsRecord.Policies policies) {
+                change(r -> r.intendPolicies(policies));
+            }
+
+            @Override
+            public void settlePolicies(String contextId, String service, String type, List<String> kept,
+                                       boolean keepWithData, List<String> volumes) {
+                change(r -> r.settlePolicies(contextId, service, type, kept, keepWithData, volumes));
+            }
+        };
+    }
+
+    /**
+     * What the deploy of {@code request} would change on the platform, before it is submitted: the settings by cluster
+     * service (each would be left with outdated configuration until restarted), Ambari's own settings (taken at once),
+     * the policies, and why KDPS refuses, if it does. Reads only. Empty for a service without platformGrants.
+     */
+    public Map<String, Object> previewPlatformGrants(HelmDeployRequest request,
+                                                     Map<String, List<String>> callerHeaders, URI baseUri)
+            throws Exception {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("services", List.of());
+        answer.put("ambariChanges", List.of());
+        answer.put("notices", List.of());
+        StackServiceDef def = request == null || request.getServiceKey() == null ? null
+                : new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
+        if (def == null || def.platformGrants == null) return answer;
+        Map<String, String> authHeaders = AmbariActionClient.toAuthHeaders(callerHeaders);
+        String cluster = commandUtils.resolveClusterName(baseUri.toString(), authHeaders);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("_cluster", cluster);
+        params.put("_baseUri", baseUri.toString());
+        params.put("_callerHeaders", callerHeaders);
+        Map<String, Object> formValues = request.getFormValues() == null ? Map.of() : request.getFormValues();
+        org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan plan;
+        try {
+            plan = planPlatformGrants(def, request.getReleaseName(), request.getNamespace(), formValues, params,
+                    deployUsesExternalKeytab(formValues));
+        } catch (IllegalStateException unresolved) {
+            answer.put("refusal", unresolved.getMessage());
+            return answer;
+        }
+        answer.put("notices", plan.notices);
+        String refusal = plan.refusal() != null ? plan.refusal()
+                : ledgerRefusal(request.getNamespace(), request.getReleaseName(), plan, formValues);
+        if (refusal != null) {
+            answer.put("refusal", refusal);
+            return answer;
+        }
+        AmbariActionClient ambari = ambariOfParams(params);
+        try {
+            PlatformGrantsRecord recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName())
+                    .platformGrants();
+            if (ambari != null && (!plan.settings.isEmpty() || !plan.tproxy.isEmpty() || recorded != null)) {
+                answer.putAll(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner
+                        .preview(plan, recorded, grantsAmbari(ambari, cluster)).toMap());
+            }
+        } catch (Exception e) {
+            answer.put("refusal", "KDPS could not read the cluster's settings: " + e.getMessage());
+        }
+        List<Map<String, Object>> policies = new ArrayList<>();
+        plan.policySets.forEach(s -> policies.add(Map.of("service", s.serviceName(), "names", s.names())));
+        answer.put("policies", policies);
+        return answer;
+    }
+
+    /**
+     * Why the release's ledger could not hold what the plan may add, or null when it can: checked before anything is
+     * written, since what KDPS adds and cannot record could never be taken back.
+     */
+    String ledgerRefusal(String namespace, String releaseName,
+                         org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan plan,
+                         Map<String, Object> formValues) {
+        ProvisioningLedger ledger = releases().provisioningOf(namespace, releaseName).copy();
+        String contextId = stringValue(ConfigResolutionService.getByDottedPath(formValues, "platformContextId"));
+        PlatformGrantsRecord current = ledger.platformGrants() == null ? new PlatformGrantsRecord() : ledger.platformGrants();
+        ledger.setPlatformGrants(current.withFootprintOf(plan, contextId.isBlank() ? null : contextId));
+        String json = ledger.toJson();
+        if (json != null && json.length() > InstanceSettings.MAX_VALUE_LENGTH) {
+            return "KDPS could not keep the record of what this deploy gives on the platform (it would exceed what a"
+                    + " release can record), so it would never be able to take it back: nothing was changed. Give the"
+                    + " release fewer groups or policies.";
+        }
+        return null;
+    }
+
+    /**
+     * Queues the platform grant steps of a deploy, before the chart is installed: the Ranger policies, then the
+     * settings and their restarts. Refuses the deploy (IllegalArgumentException) when the definition asks for what a
+     * release may not be given, the operator's choices do not fit, the platform context cannot be resolved, or the
+     * release's ledger could not record what the deploy adds.
+     */
+    void queuePlatformGrantSteps(CommandEntity rootCommand, HelmDeployRequest request, Map<String, Object> params,
+                                 List<String> childCommands) {
+        StackServiceDef def = request.getServiceKey() == null ? null
+                : new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
+        if (def == null || def.platformGrants == null) return;
+        Map<String, Object> formValues = request.getFormValues() == null ? Map.of() : request.getFormValues();
+        boolean operatorKeytab = deployUsesExternalKeytab(formValues);
+        org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan plan;
+        try {
+            plan = planPlatformGrants(def, request.getReleaseName(), request.getNamespace(), formValues, params,
+                    operatorKeytab);
+        } catch (IllegalStateException unresolved) {
+            throw new IllegalArgumentException(unresolved.getMessage());
+        }
+        if (plan.refusal() != null) throw new IllegalArgumentException(plan.refusal());
+        String ledgerRefusal = ledgerRefusal(request.getNamespace(), request.getReleaseName(), plan, formValues);
+        if (ledgerRefusal != null) throw new IllegalArgumentException(ledgerRefusal);
+        PlatformGrantsRecord recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName())
+                .platformGrants();
+        Map<String, Object> stepParams = new LinkedHashMap<>();
+        stepParams.put("releaseName", request.getReleaseName());
+        stepParams.put("namespace", request.getNamespace());
+        stepParams.put("serviceKey", request.getServiceKey());
+        String contextId = stringValue(ConfigResolutionService.getByDottedPath(formValues, "platformContextId"));
+        if (!contextId.isBlank()) stepParams.put("_platformContextId", contextId);
+        for (String k : List.of("_cluster", "_baseUri", "_callerHeaders")) {
+            if (params.get(k) != null) stepParams.put(k, params.get(k));
+        }
+        stepParams.put(PLATFORM_GRANTS_FORM, org.apache.ambari.view.k8s.service.grants.PlatformGrants.formSubset(
+                formValues, org.apache.ambari.view.k8s.service.grants.PlatformGrants.formPaths(def.platformGrants)));
+        stepParams.put(PLATFORM_RESTART_DECLINED, stringValue(formValues.get(PLATFORM_RESTART_DECLINED)));
+        stepParams.put(PLATFORM_GRANTS_OPERATOR_KEYTAB, String.valueOf(operatorKeytab));
+        for (String notice : plan.notices) appendCommandLog(rootCommand.getId(), "⚠ " + notice);
+        boolean policies = !plan.policySets.isEmpty() || (recorded != null && !recorded.policies().isEmpty());
+        boolean settings = !plan.settings.isEmpty() || !plan.tproxy.isEmpty() || (recorded != null
+                && (!recorded.settings().isEmpty() || !recorded.entries().isEmpty() || !recorded.tproxy().isEmpty()));
+        if (policies) childCommands.add(commandPlanFactory.createPlatformGrantsPolicies(rootCommand, stepParams));
+        if (settings) childCommands.add(commandPlanFactory.createPlatformGrantsSettings(rootCommand, stepParams));
+        if (policies || settings) {
+            rootCommand.setChildListJson(gson.toJson(childCommands));
+            store(rootCommand);
+            LOG.info("Queued the platform grant steps of {}/{} (policies {}, settings {})", request.getNamespace(),
+                    request.getReleaseName(), policies, settings);
+        }
+    }
+
+    /**
+     * Re-plans a release's platform grants as a step runs (the platform may have changed since the deploy started),
+     * with the choices made when it was planned: the form values the block reads and whether the release uses a keytab
+     * the operator chose.
+     */
+    private org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan stepPlan(Map<String, Object> p,
+                                                                                StackServiceDef def) {
+        if (def == null || def.platformGrants == null) {
+            throw new IllegalStateException("The service definition of " + p.get("serviceKey")
+                    + " no longer declares platform grants: nothing was changed.");
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> form = p.get(PLATFORM_GRANTS_FORM) instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : new LinkedHashMap<>();
+        Map<String, Object> formValues = new LinkedHashMap<>(form);
+        String contextId = stringValue(p.get("_platformContextId"));
+        if (!contextId.isBlank()) formValues.put("platformContextId", contextId);
+        var plan = planPlatformGrants(def, stringValue(p.get("releaseName")), stringValue(p.get("namespace")),
+                formValues, p, "true".equals(stringValue(p.get(PLATFORM_GRANTS_OPERATOR_KEYTAB))));
+        if (plan.refusal() != null) throw new IllegalStateException(plan.refusal());
+        return plan;
+    }
+
+    /** The owner marker of the policies of a release of this Kubernetes cluster. */
+    private String ownerMarkerOf(Map<String, Object> p) {
+        return org.apache.ambari.view.k8s.service.grants.PlatformGrants.ownerMarker(kubernetesCluster.id(),
+                stringValue(p.get("namespace")), stringValue(p.get("releaseName")));
+    }
+
+    /** Body of {@link CommandType#PLATFORM_GRANTS_POLICIES}. */
+    String runPlatformGrantPolicies(Map<String, Object> p, String stepId) throws Exception {
+        StackServiceDef def = new StackDefinitionService(ctx).getServiceDefinition(stringValue(p.get("serviceKey")));
+        var plan = stepPlan(p, def);
+        String contextId = stringValue(p.get("_platformContextId"));
+        String ctxId = contextId.isBlank() ? null : contextId;
+        String release = p.get("namespace") + "/" + p.get("releaseName");
+        PlatformGrantsRecord recorded = releases().provisioningOf(stringValue(p.get("namespace")),
+                stringValue(p.get("releaseName"))).platformGrants();
+        recordProvisioning(p, ledger -> {
+            PlatformGrantsRecord r = ledger.platformGrants() == null ? new PlatformGrantsRecord()
+                    : ledger.platformGrants().copy();
+            r.groups().putAll(plan.groups);
+            ledger.setPlatformGrants(r);
+        });
+        var result = org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applyPolicies(plan, recorded, ctxId,
+                ownerMarkerOf(p), grantsRanger(platformGrantsContext(p, contextId), ambariOfParams(p), release),
+                grantsJournal(p), line -> appendCommandLog(stepId, line));
+        return gson.toJson(result);
+    }
+
+    /** Body of {@link CommandType#PLATFORM_GRANTS_SETTINGS}. */
+    String runPlatformGrantSettings(Map<String, Object> p, String stepId) throws Exception {
+        StackServiceDef def = new StackDefinitionService(ctx).getServiceDefinition(stringValue(p.get("serviceKey")));
+        var plan = stepPlan(p, def);
+        AmbariActionClient ambari = ambariOfParams(p);
+        if (ambari == null) throw new IllegalStateException("KDPS has no access to the Ambari server");
+        PlatformGrantsRecord recorded = releases().provisioningOf(stringValue(p.get("namespace")),
+                stringValue(p.get("releaseName"))).platformGrants();
+        recordProvisioning(p, ledger -> {
+            PlatformGrantsRecord r = ledger.platformGrants() == null ? new PlatformGrantsRecord()
+                    : ledger.platformGrants().copy();
+            r.groups().putAll(plan.groups);
+            ledger.setPlatformGrants(r);
+        });
+        Set<String> noRestart = new LinkedHashSet<>();
+        for (String s : stringValue(p.get(PLATFORM_RESTART_DECLINED)).split(",")) {
+            if (!s.isBlank()) noRestart.add(s.trim());
+        }
+        var result = org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applySettings(plan, recorded,
+                grantsAmbari(ambari, stringValue(p.get("_cluster"))), noRestart,
+                "KDPS: restart after the settings of " + p.get("namespace") + "/" + p.get("releaseName"), true,
+                grantsJournal(p), line -> appendCommandLog(stepId, line));
+        if (result.written().isEmpty() && result.ambari().isEmpty()) {
+            appendCommandLog(stepId, "Every setting is already as wanted: nothing written, nothing restarted.");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        List<Map<String, Object>> written = new ArrayList<>();
+        result.written().forEach(s -> written.add(s.toMap()));
+        out.put("services", written);
+        out.put("restarted", result.restarted());
+        out.put("notRestarted", result.leftOutdated());
+        out.put("ambariRequests", result.requests());
+        return gson.toJson(out);
+    }
+
+    /**
+     * What the uninstall of a release would change in the cluster's settings, for the restart dialog: the services
+     * whose settings it takes back. Policies are not listed here (they need no restart). Reads only.
+     */
+    public Map<String, Object> previewPlatformGrantsRemoval(String namespace, String releaseName, String mode,
+                                                            MultivaluedMap<String, String> callerHeaders) {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("services", List.of());
+        answer.put("ambariChanges", List.of());
+        PlatformGrantsRecord recorded = releases().provisioningOf(namespace, releaseName).platformGrants();
+        if (recorded == null || "none".equalsIgnoreCase(stringValue(mode))) return answer;
+        Map<String, Object> access = ambariAccessOf(callerHeaders);
+        AmbariActionClient ambari = ambariOfParams(access);
+        if (ambari == null) return answer;
+        try {
+            answer.putAll(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.preview(
+                    new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan(),
+                    recorded.removable(false), grantsAmbari(ambari, stringValue(access.get("_cluster")))).toMap());
+        } catch (Exception e) {
+            answer.put("refusal", "KDPS could not read the cluster's settings: " + e.getMessage());
+        }
+        return answer;
+    }
+
     /**
      * What the uninstall of a release would do outside Kubernetes (see {@link #revokeExternalForRelease}), for its
      * confirmation to list.
@@ -19798,6 +20341,18 @@ public class CommandService {
                                                         ProvisioningLedger ledger,
                                                         String mode, boolean signInSecretsSeen,
                                                         MultivaluedMap<String, String> callerHeaders) {
+        return revokeExternalForRelease(namespace, releaseName, ledger, mode, signInSecretsSeen, callerHeaders, Set.of());
+    }
+
+    /**
+     * {@link #revokeExternalForRelease(String, String, ProvisioningLedger, String, boolean, MultivaluedMap)} where the
+     * cluster services in {@code noRestart} (Ambari names) get the release's settings taken back but are not restarted.
+     */
+    public Map<String, Object> revokeExternalForRelease(String namespace, String releaseName,
+                                                        ProvisioningLedger ledger,
+                                                        String mode, boolean signInSecretsSeen,
+                                                        MultivaluedMap<String, String> callerHeaders,
+                                                        Set<String> noRestart) {
         forgetOidcClientSecretsOfRelease(namespace, releaseName);
         if (ledger == null || ledger.isEmpty()) return null;
         ExternalCleanup.Mode cleanupMode;
@@ -19808,7 +20363,7 @@ public class CommandService {
         }
         ExternalCleanup.Report report = ExternalCleanup.run(namespace, releaseName, ledger, cleanupMode,
                 signInSecretsSeen, releases().otherReleasesProvisioning(namespace, releaseName),
-                new ReleasePlatform(namespace, releaseName, callerHeaders));
+                new ReleasePlatform(namespace, releaseName, callerHeaders, noRestart));
         LOG.info("External cleanup of {}/{}: {}", namespace, releaseName, report.note());
         return report.isEmpty() ? null : report.toMap();
     }
@@ -19852,12 +20407,48 @@ public class CommandService {
         private final String namespace;
         private final String releaseName;
         private final MultivaluedMap<String, String> callerHeaders;
+        private final Set<String> noRestart;
         private Map<String, Object> ambariAccess;
 
         ReleasePlatform(String namespace, String releaseName, MultivaluedMap<String, String> callerHeaders) {
+            this(namespace, releaseName, callerHeaders, Set.of());
+        }
+
+        ReleasePlatform(String namespace, String releaseName, MultivaluedMap<String, String> callerHeaders,
+                        Set<String> noRestart) {
             this.namespace = namespace;
             this.releaseName = releaseName;
             this.callerHeaders = callerHeaders;
+            this.noRestart = noRestart == null ? Set.of() : noRestart;
+        }
+
+        @Override
+        public List<String> removePlatformGrants(PlatformGrantsRecord toRemove) throws Exception {
+            List<String> lines = new ArrayList<>();
+            var none = new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan();
+            String release = namespace + "/" + releaseName;
+            String marker = org.apache.ambari.view.k8s.service.grants.PlatformGrants.ownerMarker(kubernetesCluster.id(),
+                    namespace, releaseName);
+            // The release's record is gone by now: what is taken back is followed in memory only.
+            var journal = org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.Journal.of(toRemove.copy());
+            Set<String> contexts = new LinkedHashSet<>();
+            toRemove.policies().forEach(p -> contexts.add(p.contextId()));
+            for (String contextId : contexts) {
+                org.apache.ambari.view.k8s.model.ResolvedContext rc = context(contextId);
+                if (rc == null) {
+                    throw new IllegalStateException("KDPS could not read the platform context"
+                            + (contextId == null ? "" : " '" + contextId + "'") + " of the release's Ranger policies");
+                }
+                AmbariActionClient ambari = rc.hasDirectRangerCreds() ? null : ambari();
+                org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applyPolicies(none, toRemove, contextId,
+                        marker, grantsRanger(rc, ambari, release), journal, lines::add);
+            }
+            if (!toRemove.settings().isEmpty() || !toRemove.entries().isEmpty() || !toRemove.tproxy().isEmpty()) {
+                org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applySettings(none, toRemove,
+                        grantsAmbari(ambari(), cluster()), noRestart, "KDPS: restart after the uninstall of " + release,
+                        false, journal, lines::add);
+            }
+            return lines;
         }
 
         private Map<String, Object> ambariAccess() {

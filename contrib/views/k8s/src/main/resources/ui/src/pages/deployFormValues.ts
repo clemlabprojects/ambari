@@ -10,7 +10,8 @@ const WIZARD_KEYS = ['installMode', 'chartDirect', 'chartOverride', 'repoId', 'v
   'deploymentMode', 'git', 'kerberos', 'tls', 'oidc'];
 
 export function deployFormValues(installValues: Record<string, any> | undefined,
-                                 atlasRestartAuthorized: boolean): Record<string, any> {
+                                 atlasRestartAuthorized: boolean,
+                                 platformRestartDeclined: string[] = []): Record<string, any> {
   const snap = JSON.parse(JSON.stringify(installValues || {}));
   WIZARD_KEYS.forEach((k) => { delete snap[k]; });
   if (snap.ingress && typeof snap.ingress === 'object') {
@@ -21,5 +22,9 @@ export function deployFormValues(installValues: Record<string, any> | undefined,
   // step reads this; "false" makes it write the federation user but skip the Atlas restart (the operator restarts
   // manually). Default authorized.
   snap._atlasRestartAuthorized = String(atlasRestartAuthorized);
+  // The cluster services the operator unticked in "Automatically restart outdated services": their new settings are
+  // written, they are not restarted. A value typed into the form under this name is never taken for it.
+  delete snap._platformRestartDeclined;
+  if (platformRestartDeclined.length > 0) snap._platformRestartDeclined = platformRestartDeclined.join(',');
   return snap;
 }

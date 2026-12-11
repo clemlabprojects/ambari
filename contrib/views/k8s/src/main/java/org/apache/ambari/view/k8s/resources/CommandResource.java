@@ -211,6 +211,31 @@ public class CommandResource {
   }
 
   /**
+   * What a deploy would change on the platform for the service's {@code platformGrants}, before it is submitted: the
+   * cluster services whose settings change (each with its changes, before and after, secrets hidden), Ambari's own
+   * settings that change (taken at once, no restart), the Ranger policies kept, the notices, and {@code refusal} when
+   * the deploy would be refused. Reads only.
+   *
+   * @param req the deploy request the wizard is about to submit
+   * @return 200 with {@code services}, {@code ambariChanges}, {@code policies}, {@code notices} and maybe
+   *         {@code refusal}
+   */
+  @POST
+  @Path("/helm/platform-grants/preview")
+  @Consumes(MediaType.APPLICATION_JSON)
+  public Response previewPlatformGrants(HelmDeployRequest req, @Context HttpHeaders headers) {
+    auth().checkWritePermission();
+    try {
+      return Response.ok(CommandService.forDeploy(viewContext, req).previewPlatformGrants(req,
+              headers.getRequestHeaders(), AmbariLoopbackUrlResolver.resolveApiBaseUri(viewContext))).build();
+    } catch (Exception e) {
+      LOG.warn("Platform grants preview failed: {}", e.toString());
+      return Response.ok(Map.of("services", java.util.List.of(), "ambariChanges", java.util.List.of(),
+              "refusal", "KDPS could not work out what the deploy changes on the platform: " + e.getMessage())).build();
+    }
+  }
+
+  /**
    * The answer to a deploy accepted: its operation, its mode and, for a GitOps deploy, what it does in Git, so the page
    * says where the change goes rather than only that a deploy started.
    */

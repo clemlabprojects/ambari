@@ -2145,6 +2145,26 @@ public class AmbariActionClient {
     }
 
     /**
+     * {@link #updateClusterConfig(String, String, Map, String)}, only while {@code expectedTag} is still the type's
+     * current version: a change made since the caller read it is not overwritten with values computed from the older
+     * one. Ambari has no compare-and-set, so the window left is the one between this check and the write, during which
+     * the properties are still merged into the newest version.
+     *
+     * @return false, writing nothing, when the type's current version is no longer {@code expectedTag}
+     */
+    public boolean updateClusterConfigIfCurrent(String cluster, String type, Map<String, String> propsToSet,
+                                                String expectedTag, String tagSuffix) throws Exception {
+        DesiredConfig desired = getDesiredConfig(cluster, type);
+        if (!Objects.equals(desired.tag(), expectedTag)) {
+            LOG.info("updateClusterConfigIfCurrent: '{}' moved from version '{}' to '{}': not written", type,
+                    expectedTag, desired.tag());
+            return false;
+        }
+        updateClusterConfig(cluster, type, propsToSet, tagSuffix);
+        return true;
+    }
+
+    /**
      * Submits a component-level RESTART command to Ambari via
      * {@code POST /clusters/{cluster}/requests}. Returns the Ambari request id which the
      * caller can pass to {@link #waitUntilComplete(int, long, java.util.concurrent.TimeUnit)}
@@ -2223,6 +2243,183 @@ public class AmbariActionClient {
             LOG.info("Component restart accepted by Ambari, request id={}", id);
             return id;
         }
+    }
+
+    // ---------- Platform grants (see service/grants) ----------
+
+    /**
+     * Restarts the components of {@code serviceName} that have stale configuration, on the hosts where they are
+     * stale, in one Ambari request: what Ambari's own "Restart all required" does for a service.
+     *
+     * @return the Ambari request id, or null when no component of the service waits for a restart
+     */
+    public Integer submitStaleRestart(String cluster, String serviceName, String context) throws Exception {
+        String url = ambariApiBase + "/clusters/" + encode(cluster) + "/host_components?HostRoles/service_name="
+                + encode(serviceName) + "&HostRoles/stale_configs=true"
+                + "&fields=HostRoles/component_name,HostRoles/host_name";
+        Map<String, java.util.Set<String>> hostsByComponent = new java.util.TreeMap<>();
+        try (InputStream is = stream.readFrom(url, "GET", (String) null, withStdHeaders(null))) {
+            JsonObject root = itemsAnswer(new String(is.readAllBytes(), StandardCharsets.UTF_8), url);
+            for (JsonElement item : root.getAsJsonArray("items")) {
+                JsonObject roles = item.getAsJsonObject().getAsJsonObject("HostRoles");
+                if (roles == null || !roles.has("component_name") || !roles.has("host_name")) continue;
+                hostsByComponent.computeIfAbsent(roles.get("component_name").getAsString(),
+                        c -> new java.util.TreeSet<>()).add(roles.get("host_name").getAsString());
+            }
+        }
+        if (hostsByComponent.isEmpty()) {
+            LOG.info("submitStaleRestart({}/{}): no component with stale configuration", cluster, serviceName);
+            return null;
+        }
+        JsonObject requestInfo = new JsonObject();
+        requestInfo.addProperty("command", "RESTART");
+        requestInfo.addProperty("context", context == null || context.isBlank()
+                ? "Restart all required components of " + serviceName : context);
+        JsonObject level = new JsonObject();
+        level.addProperty("level", "SERVICE");
+        level.addProperty("cluster_name", cluster);
+        level.addProperty("service_name", serviceName);
+        requestInfo.add("operation_level", level);
+        JsonArray filters = new JsonArray();
+        hostsByComponent.forEach((component, hosts) -> {
+            JsonObject f = new JsonObject();
+            f.addProperty("service_name", serviceName);
+            f.addProperty("component_name", component);
+            f.addProperty("hosts", String.join(",", hosts));
+            filters.add(f);
+        });
+        JsonObject root = new JsonObject();
+        root.add("RequestInfo", requestInfo);
+        root.add("Requests/resource_filters", filters);
+        String post = ambariApiBase + "/clusters/" + encode(cluster) + "/requests";
+        LOG.info("submitStaleRestart: POST {} service='{}' components={}", post, serviceName, hostsByComponent.keySet());
+        try (InputStream is = stream.readFrom(post, "POST", root.toString(),
+                withStdHeaders(Map.of("Content-Type", "application/json")))) {
+            String json = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            JsonObject ro = answer(json, post).getAsJsonObject("Requests");
+            if (ro == null || !ro.has("id")) {
+                throw new IllegalStateException("Ambari did not start the restart of " + serviceName + ": " + json);
+            }
+            return ro.get("id").getAsInt();
+        }
+    }
+
+    /**
+     * The installed services of the cluster, with the name Ambari shows for each and the configuration types each
+     * owns, read from the cluster's stack: {@code service -> [displayName, type, type...]}.
+     */
+    public Map<String, List<String>> installedServiceConfigTypes(String cluster) throws Exception {
+        String clusterUrl = ambariApiBase + "/clusters/" + encode(cluster) + "?fields=Clusters/version";
+        String stack;
+        try (InputStream is = readVia(clusterUrl, "GET", null, withStdHeaders(null))) {
+            JsonObject c = answer(new String(is.readAllBytes(), StandardCharsets.UTF_8), clusterUrl).getAsJsonObject("Clusters");
+            stack = c == null || !c.has("version") ? null : c.get("version").getAsString();
+        }
+        if (stack == null || !stack.contains("-")) {
+            throw new IOException("Ambari does not say which stack cluster " + cluster + " runs");
+        }
+        Set<String> installed = new java.util.HashSet<>();
+        String servicesUrl = ambariApiBase + "/clusters/" + encode(cluster) + "/services?fields=ServiceInfo/service_name";
+        try (InputStream is = readVia(servicesUrl, "GET", null, withStdHeaders(null))) {
+            for (JsonElement e : itemsAnswer(new String(is.readAllBytes(), StandardCharsets.UTF_8), servicesUrl)
+                    .getAsJsonArray("items")) {
+                installed.add(e.getAsJsonObject().getAsJsonObject("ServiceInfo").get("service_name").getAsString());
+            }
+        }
+        int dash = stack.indexOf('-');
+        String stackUrl = ambariApiBase + "/stacks/" + encodePathSegment(stack.substring(0, dash)) + "/versions/"
+                + encodePathSegment(stack.substring(dash + 1))
+                + "/services?fields=StackServices/service_name,StackServices/display_name,StackServices/config_types";
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        try (InputStream is = readVia(stackUrl, "GET", null, withStdHeaders(null))) {
+            for (JsonElement e : itemsAnswer(new String(is.readAllBytes(), StandardCharsets.UTF_8), stackUrl)
+                    .getAsJsonArray("items")) {
+                JsonObject s = e.getAsJsonObject().getAsJsonObject("StackServices");
+                String name = s.get("service_name").getAsString();
+                if (!installed.contains(name)) continue;
+                List<String> row = new ArrayList<>();
+                row.add(s.has("display_name") && !s.get("display_name").isJsonNull()
+                        ? s.get("display_name").getAsString() : name);
+                if (s.has("config_types") && s.get("config_types").isJsonObject()) {
+                    row.addAll(s.getAsJsonObject("config_types").keySet());
+                }
+                out.put(name, row);
+            }
+        }
+        return out;
+    }
+
+    /** The properties of a category of Ambari's own configuration (e.g. tproxy-configuration); null when absent. */
+    public Map<String, String> getAmbariServerConfiguration(String category) throws Exception {
+        String url = ambariApiBase + "/services/AMBARI/components/AMBARI_SERVER/configurations/"
+                + encodePathSegment(category);
+        String body;
+        try (InputStream is = stream.readFrom(url, "GET", (String) null, withStdHeaders(null))) {
+            body = is == null ? "" : new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            if (String.valueOf(e.getMessage()).contains("404")) return null;
+            throw e;
+        }
+        JsonElement parsed = body.isBlank() ? null : JsonParser.parseString(body);
+        if (parsed != null && parsed.isJsonObject() && parsed.getAsJsonObject().has("status")
+                && parsed.getAsJsonObject().get("status").getAsInt() == 404) {
+            return null;
+        }
+        JsonObject conf = answer(body, url).getAsJsonObject("Configuration");
+        if (conf == null) return null;
+        Map<String, String> out = new LinkedHashMap<>();
+        JsonObject props = conf.getAsJsonObject("properties");
+        if (props != null) props.entrySet().forEach(e -> out.put(e.getKey(), e.getValue().isJsonNull() ? "" : e.getValue().getAsString()));
+        return out;
+    }
+
+    /**
+     * Makes a category of Ambari's own configuration hold exactly {@code properties}: created (POST, which replaces
+     * the category) when it does not exist or when properties are taken out, else updated (PUT, which merges).
+     */
+    public void putAmbariServerConfiguration(String category, Map<String, String> properties, boolean exists,
+                                             boolean removesProperties) throws Exception {
+        JsonObject props = new JsonObject();
+        properties.forEach(props::addProperty);
+        JsonObject conf = new JsonObject();
+        conf.addProperty("category", category);
+        conf.add("properties", props);
+        JsonObject root = new JsonObject();
+        root.add("Configuration", conf);
+        String base = ambariApiBase + "/services/AMBARI/components/AMBARI_SERVER/configurations";
+        if (exists && !removesProperties) {
+            send(base + "/" + encodePathSegment(category), "PUT", root.toString());
+        } else {
+            send(base, "POST", root.toString());
+        }
+        LOG.info("Ambari configuration '{}' written ({} properties)", category, properties.size());
+    }
+
+    /**
+     * Keeps named policies of a Ranger service through the Ambari server ({@code namedPolicies} mode of
+     * {@code ranger_policy}), which holds the Ranger administrator: the view never sees its password. An Ambari server
+     * without that mode refuses the request.
+     *
+     * @return the Ambari request id; its structured output names the policies created, updated, unchanged, deleted
+     */
+    public int submitRangerNamedPolicies(String rangerServiceName, String serviceType, String ownerMarker,
+                                         String policiesJson, String removeJson, Integer timeoutSeconds,
+                                         String context) throws Exception {
+        Objects.requireNonNull(clusterName, "clusterName must not be null for Ranger policies");
+        JsonObject root = new JsonObject();
+        JsonObject requestInfo = new JsonObject();
+        requestInfo.addProperty("context", context == null || context.isBlank() ? "Ensure named Ranger policies" : context);
+        root.add("RequestInfo", requestInfo);
+        JsonObject rangerPolicy = new JsonObject();
+        rangerPolicy.addProperty("rangerServiceName", rangerServiceName);
+        if (serviceType != null) rangerPolicy.addProperty("serviceType", serviceType);
+        rangerPolicy.addProperty("ownerMarker", Objects.requireNonNull(ownerMarker, "ownerMarker"));
+        if (policiesJson != null) rangerPolicy.addProperty("namedPolicies", policiesJson);
+        if (removeJson != null) rangerPolicy.addProperty("removeNamedPolicies", removeJson);
+        if (timeoutSeconds != null) rangerPolicy.addProperty("timeoutSeconds", timeoutSeconds);
+        root.add("RangerPolicy", rangerPolicy);
+        LOG.info("Submitting named Ranger policies for service='{}' (type {})", rangerServiceName, serviceType);
+        return postRangerPolicy(root, "named policies");
     }
 
     /**

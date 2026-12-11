@@ -26,7 +26,7 @@ import { serverMessage } from '../utils/serverMessage';
 import { GITOPS_LAYOUT, submittedDeployment, wizardMode } from '../utils/deploymentModes';
 import yaml from 'yaml';
 
-import { previewGitOpsProfile, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
+import { previewGitOpsProfile, previewPlatformGrants, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
 import { TargetClusterContext } from '../context/TargetClusterContext';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import type { HelmRepo } from '../types';
@@ -46,6 +46,7 @@ import { buildTlsPayload } from '../components/ServiceInstallationModal/tlsPaylo
 import { buildIngressTlsPayload, describeCurrentIngressTls, describeExistingSecretReplacement, describeIngressTlsChange, ingressTlsChange, ingressTlsNotice, keptCertificateHostProblem, KEEP_CURRENT_TLS, offersKeepCurrentTls, securityProfileIngress, seedKeepCurrentTls, unconfirmedTlsReplacement, upgradeChartFormValues, type CurrentIngressTls } from '../components/ServiceInstallationModal/ingressTls';
 import { unauthenticatedExposure } from '../components/ServiceInstallationModal/unauthenticatedExposure';
 import { deployFormValues } from './deployFormValues';
+import { askOutdatedServiceRestarts } from '../components/common/outdatedServices';
 import { isSharedTruststore, normalizeTruststoreRefs, selectableTruststores, truststoreRef } from './truststoreRefs';
 import SizingCard from '../components/wizard/SizingCard';
 import { formWithout, sizingOf } from '../components/wizard/sizing';
@@ -868,7 +869,8 @@ const ServiceWizardPage: React.FC = () => {
   };
 
   // The deploy request, as submitted: also what the Git repository preview of a GitOps profile is computed from.
-  const deployRequestBody = (finalValues: Record<string, any>, atlasRestartAuthorized: boolean, replaceExistingTls: boolean) => {
+  const deployRequestBody = (finalValues: Record<string, any>, atlasRestartAuthorized: boolean, replaceExistingTls: boolean,
+                             platformRestartDeclined: string[] = []) => {
       const chartRef = (installValues.chartOverride && String(installValues.chartOverride).trim()) || def.chart;
       const versionOverride = targetChartVersion();
       return {
@@ -936,7 +938,7 @@ const ServiceWizardPage: React.FC = () => {
         // excludeFromValues form fields when rendering OIDC redirectUriTemplate etc.
         // Without this, JupyterHub's "{{jupyterHost}}" renders empty server-side and
         // Keycloak rejects the client registration with HTTP 400 invalid_input.
-        formValues: deployFormValues(installValues, atlasRestartAuthorized),
+        formValues: deployFormValues(installValues, atlasRestartAuthorized, platformRestartDeclined),
       };
   };
 
@@ -984,10 +986,24 @@ const ServiceWizardPage: React.FC = () => {
           const versionOverride = targetChartVersion();
           if (versionOverride) params.set('version', versionOverride);
 
+          // A service whose definition gives its release rights on the platform (platformGrants): KDPS works out what
+          // the deploy changes, and when cluster services would be left with outdated settings, asks which it
+          // restarts. Nothing changes: no question.
+          let platformRestartDeclined: string[] = [];
+          if ((def as any)?.platformGrants) {
+            const preview = await previewPlatformGrants(deployRequestBody(finalValues, atlasRestartAuthorized, replaceExistingTls));
+            if (preview?.refusal) { message.error(preview.refusal, 15); return; }
+            (preview?.notices || []).forEach((n) => message.warning(n, 12));
+            const declined = await askOutdatedServiceRestarts(preview?.services);
+            if (declined === null) return;
+            platformRestartDeclined = declined;
+          }
+
           // An upgrade on a protected cluster asks the operator the cluster's name.
           const accepted = await confirmingProtectedCluster((confirm) => {
             if (confirm) params.set('confirmCluster', confirm);
-            return submitHelmDeploy(deployRequestBody(finalValues, atlasRestartAuthorized, replaceExistingTls), params);
+            return submitHelmDeploy(deployRequestBody(finalValues, atlasRestartAuthorized, replaceExistingTls,
+              platformRestartDeclined), params);
           });
           if (accepted === CANCELLED) return;
       // A GitOps deploy says where its change goes in Git; the operations window then shows the commit and pull request.

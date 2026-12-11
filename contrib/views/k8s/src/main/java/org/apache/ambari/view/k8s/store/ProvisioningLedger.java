@@ -155,6 +155,8 @@ public final class ProvisioningLedger {
     private RangerServiceAdmins rangerServiceAdmins;
     private final List<ViewInstance> viewInstances = new ArrayList<>();
     private final List<String> vaultPaths = new ArrayList<>();
+    /** What the release's platformGrants applied (proxy settings, Ranger policies); null when nothing. */
+    private org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord platformGrants;
     private boolean truncated;
     private boolean unrecorded;
 
@@ -180,6 +182,12 @@ public final class ProvisioningLedger {
     public RangerServiceAdmins rangerServiceAdmins() { return rangerServiceAdmins; }
     public List<ViewInstance> viewInstances() { return List.copyOf(viewInstances); }
     public List<String> vaultPaths() { return List.copyOf(vaultPaths); }
+    public org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord platformGrants() { return platformGrants; }
+
+    /** Replaces what the release's platformGrants applied (a deploy records all it now holds); null or empty clears it. */
+    public void setPlatformGrants(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord record) {
+        this.platformGrants = record == null || (record.isEmpty() && record.groups().isEmpty()) ? null : record;
+    }
 
     /** Whether something KDPS registered could not be recorded because the ledger was full. */
     public boolean isTruncated() { return truncated; }
@@ -188,7 +196,7 @@ public final class ProvisioningLedger {
     public boolean isEmpty() {
         return oidcClients.isEmpty() && rangerGrants.isEmpty() && rangerRepositories.isEmpty() && principals.isEmpty()
                 && atlasFederation == null && tagSyncSource == null && rangerServiceAdmins == null
-                && viewInstances.isEmpty() && vaultPaths.isEmpty() && !truncated;
+                && viewInstances.isEmpty() && vaultPaths.isEmpty() && platformGrants == null && !truncated;
     }
 
     public void addOidcClient(OidcClient client) { addOnce(oidcClients, client); }
@@ -276,6 +284,7 @@ public final class ProvisioningLedger {
         if (other.rangerServiceAdmins != null) setRangerServiceAdmins(other.rangerServiceAdmins);
         other.viewInstances.forEach(this::addViewInstance);
         other.vaultPaths.forEach(this::addVaultPath);
+        if (other.platformGrants != null) setPlatformGrants(other.platformGrants);
         if (other.truncated) markTruncated();
     }
 
@@ -344,6 +353,9 @@ public final class ProvisioningLedger {
             }
             for (JsonNode n : root.path("vault")) {
                 ledger.addVaultPath(n.asText(null));
+            }
+            if (root.path("pg").isObject()) {
+                ledger.setPlatformGrants(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord.read(root.get("pg")));
             }
             if (root.path("truncated").asBoolean(false)) ledger.markTruncated();
         } catch (Exception malformed) {
@@ -431,6 +443,7 @@ public final class ProvisioningLedger {
             ArrayNode a = root.putArray("vault");
             vaultPaths.forEach(a::add);
         }
+        if (platformGrants != null) platformGrants.write(root.putObject("pg"));
         if (truncated) root.put("truncated", true);
         return root.toString();
     }

@@ -18,6 +18,7 @@
 
 package org.apache.ambari.view.k8s.service;
 
+import org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord;
 import org.apache.ambari.view.k8s.store.ProvisioningLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -92,6 +93,17 @@ public final class ExternalCleanup {
 
         /** Deletes a Vault path; false when no Vault is configured for the view. */
         boolean deleteVaultPath(String path) throws Exception;
+
+        /**
+         * Takes back what a release's platformGrants applied: its Ranger policies, its proxy-user settings and entries
+         * (the cluster services whose settings change are restarted unless the operator unticked them, as Ambari
+         * background operations not waited for) and Ambari's trusted proxy of its account. Shared switches stay.
+         *
+         * @return what was done, line by line
+         */
+        default List<String> removePlatformGrants(PlatformGrantsRecord toRemove) throws Exception {
+            throw new UnsupportedOperationException("KDPS cannot take back platform grants here");
+        }
     }
 
     /** One thing left behind: what, why, and the command or action that removes it. */
@@ -267,6 +279,10 @@ public final class ExternalCleanup {
             if (reason != null) cleanup.kept.add(new Leftover(describeVault(p), reason, null));
             else cleanup.removed.add(describeVault(p));
         }
+        if (l.platformGrants() != null) {
+            PlatformGrantsRecord toRemove = cleanup.platformGrantsToRemove(l.platformGrants(), mode);
+            cleanup.removed.addAll(describe(toRemove));
+        }
         if (l.isTruncated()) cleanup.left.add(truncatedLeftover());
         return new Report(cleanup.removed, cleanup.left, cleanup.kept);
     }
@@ -293,7 +309,113 @@ public final class ExternalCleanup {
         if (ledger.tagSyncSource() != null) removeTagSyncSource(ledger.tagSyncSource());
         ledger.viewInstances().forEach(this::deleteViewInstance);
         ledger.vaultPaths().forEach(this::deleteVaultPath);
+        if (ledger.platformGrants() != null) removePlatformGrants(ledger.platformGrants(), mode);
         if (ledger.isTruncated()) left.add(truncatedLeftover());
+    }
+
+    // ---------- Platform grants ----------
+
+    /**
+     * What the uninstall takes back of a release's platform grants: everything it applied, except the policies that
+     * let people reach the data the release leaves behind (unless the uninstall removes everything) and the settings
+     * another release records too (the same account: a release of the same service in the same namespace). What stays
+     * is listed as kept, with why. A policy name another release records is never deleted.
+     */
+    PlatformGrantsRecord platformGrantsToRemove(PlatformGrantsRecord record, Mode mode) {
+        for (PlatformGrantsRecord.Policies p : record.policies()) {
+            if (p.keepWithData() && mode != Mode.ALL) {
+                kept.add(new Leftover(describe(p), "kept: people reach through them the data the release leaves"
+                        + (p.volumes().isEmpty() ? "" : " in " + String.join(", ", p.volumes())) + "; uninstall with"
+                        + " 'Remove everything' to take them back", "delete them in Ranger once that data is gone"));
+            }
+        }
+        PlatformGrantsRecord toRemove = record.removable(mode == Mode.ALL);
+        if (otherReleases == null) {
+            // Whether another release shares the account cannot be told: its settings stay.
+            if (!toRemove.settings().isEmpty() || !toRemove.entries().isEmpty() || !toRemove.tproxy().isEmpty()) {
+                kept.add(new Leftover("The settings of the release's account (" + String.join("; ", describeSettings(toRemove))
+                        + ")", "kept: KDPS could not read the other releases, one may use the same account", null));
+            }
+            toRemove.settings().clear();
+            toRemove.entries().clear();
+            toRemove.tproxy().clear();
+            return toRemove;
+        }
+        for (Map.Entry<String, ProvisioningLedger> other : otherReleases.entrySet()) {
+            PlatformGrantsRecord o = other.getValue().platformGrants();
+            if (o == null) continue;
+            toRemove.settings().forEach((type, byKey) -> byKey.keySet().removeIf(k -> {
+                boolean shared = o.settings().getOrDefault(type, Map.of()).containsKey(k);
+                if (shared) kept.add(new Leftover(type + "/" + k, sharedReason(other.getKey(), "uses it"), null));
+                return shared;
+            }));
+            toRemove.entries().forEach((type, byKey) -> byKey.forEach((k, entries) -> entries.removeIf(e -> {
+                boolean shared = o.entries().getOrDefault(type, Map.of()).getOrDefault(k, java.util.Set.of()).contains(e);
+                if (shared) kept.add(new Leftover(type + "/" + k + " entry " + e.substring(e.indexOf('\t') + 1),
+                        sharedReason(other.getKey(), "uses it"), null));
+                return shared;
+            })));
+            toRemove.tproxy().keySet().removeIf(k -> {
+                boolean shared = o.tproxy().containsKey(k);
+                if (shared) kept.add(new Leftover("Ambari " + k, sharedReason(other.getKey(), "uses it"), null));
+                return shared;
+            });
+            List<PlatformGrantsRecord.Policies> policies = new ArrayList<>();
+            for (PlatformGrantsRecord.Policies p : toRemove.policies()) {
+                List<String> names = new ArrayList<>(p.names());
+                for (PlatformGrantsRecord.Policies op : o.policies()) {
+                    if (!Objects.equals(op.service(), p.service())) continue;
+                    for (String n : op.names()) {
+                        if (names.remove(n)) kept.add(new Leftover("Ranger policy " + n, sharedReason(other.getKey(),
+                                "records it too"), null));
+                    }
+                }
+                if (!names.isEmpty()) policies.add(new PlatformGrantsRecord.Policies(p.contextId(), p.service(),
+                        p.type(), names, p.keepWithData(), p.volumes()));
+            }
+            toRemove.policies().clear();
+            toRemove.policies().addAll(policies);
+        }
+        toRemove.settings().values().removeIf(Map::isEmpty);
+        toRemove.entries().values().forEach(byKey -> byKey.values().removeIf(java.util.Set::isEmpty));
+        toRemove.entries().values().removeIf(Map::isEmpty);
+        return toRemove;
+    }
+
+    private void removePlatformGrants(PlatformGrantsRecord record, Mode mode) {
+        PlatformGrantsRecord toRemove = platformGrantsToRemove(record, mode);
+        if (toRemove.isEmpty()) return;
+        try {
+            List<String> done = platform.removePlatformGrants(toRemove);
+            removed.addAll(describe(toRemove));
+            done.forEach(line -> LOG.info("Uninstall of {}/{}: {}", namespace, releaseName, line));
+            done.stream().filter(line -> line.contains("Ambari request") || line.contains("not restarted"))
+                    .forEach(removed::add);
+        } catch (Exception e) {
+            left.add(new Leftover("What the release was given on the platform (" + String.join("; ", describe(toRemove))
+                    + ")", "could not be taken back: " + reasonOf(e), null));
+        }
+    }
+
+    static List<String> describe(PlatformGrantsRecord r) {
+        List<String> out = new ArrayList<>(describeSettings(r));
+        r.policies().forEach(p -> out.add(describe(p)));
+        return out;
+    }
+
+    static List<String> describeSettings(PlatformGrantsRecord r) {
+        List<String> out = new ArrayList<>();
+        r.settings().forEach((type, byKey) -> {
+            if (!byKey.isEmpty()) out.add("Settings " + String.join(", ", byKey.keySet()) + " of " + type);
+        });
+        r.entries().forEach((type, byKey) -> byKey.forEach((k, entries) -> entries.forEach(e ->
+                out.add("Entry " + e.substring(e.indexOf('\t') + 1) + " of " + type + "/" + k))));
+        if (!r.tproxy().isEmpty()) out.add("Ambari's trusted proxy settings " + String.join(", ", r.tproxy().keySet()));
+        return out;
+    }
+
+    static String describe(PlatformGrantsRecord.Policies p) {
+        return "Ranger policies " + String.join(", ", p.names()) + " of the service " + p.service();
     }
 
     private void keepAll(ProvisioningLedger ledger, String reason) {
@@ -305,6 +427,7 @@ public final class ExternalCleanup {
         if (ledger.tagSyncSource() != null) kept.add(new Leftover(describe(ledger.tagSyncSource()), reason, null));
         ledger.viewInstances().forEach(v -> kept.add(new Leftover(describe(v), reason, null)));
         ledger.vaultPaths().forEach(p -> kept.add(new Leftover(describeVault(p), reason, null)));
+        if (ledger.platformGrants() != null) describe(ledger.platformGrants()).forEach(d -> kept.add(new Leftover(d, reason, null)));
         if (ledger.isTruncated()) kept.add(truncatedLeftover());
     }
 

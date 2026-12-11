@@ -20,7 +20,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Typography, Button, Table, Input, Space, Modal, message, Dropdown, Skeleton, Result, Tag, Tooltip, Switch, Descriptions, Row, Col, Progress, Radio, Select } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getServiceSummaries, getReleaseValues, uninstallHelm, getReleaseKdpsObjects, getReleaseExternalRegistrations, type ExternalCleanupMode, type ExternalCleanupReport, getHelmReleases, getReleaseStatus, submitHelmDeploy, regenerateReleaseKeytabs, reapplyReleaseRangerRepository, registerReleaseOidcClient, getReleaseActionRefusals, upgradeReleaseChart, rollbackReleaseToRevision, getReleaseHistory, getReleaseTlsState, renewReleaseTls, triggerReplayableAction, checkReleaseAtlasFederation, fixRestartAtlasFederation, getAmbariRequestProgress, adoptRelease, retryReleaseReconcile, type AtlasFederationCheck, type ReleaseTlsEntry, type ReplayableAction } from '../api/client';
+import { getServiceSummaries, getReleaseValues, uninstallHelm, getReleaseKdpsObjects, getReleaseExternalRegistrations, getPlatformGrantsRemoval, type ExternalCleanupMode, type ExternalCleanupReport, getHelmReleases, getReleaseStatus, submitHelmDeploy, regenerateReleaseKeytabs, reapplyReleaseRangerRepository, registerReleaseOidcClient, getReleaseActionRefusals, upgradeReleaseChart, rollbackReleaseToRevision, getReleaseHistory, getReleaseTlsState, renewReleaseTls, triggerReplayableAction, checkReleaseAtlasFederation, fixRestartAtlasFederation, getAmbariRequestProgress, adoptRelease, retryReleaseReconcile, type AtlasFederationCheck, type ReleaseTlsEntry, type ReplayableAction } from '../api/client';
 import { EXTERNAL_CLEANUP_CHOICES, UNINSTALL_POLARIS_REVOCATION, uninstallExternalRemovals, uninstallFollowUps, uninstallKdpsObjectRemovals, uninstallSignInRemovals } from '../utils/uninstallFollowUps';
 import type { HelmHistoryEntry } from '../api/client';
 import { getPods, listDeployments, type DeploymentRow } from '../api/client';
@@ -51,6 +51,7 @@ import TrinoCatalogsModal from '../components/common/TrinoCatalogsModal';
 import RangerPolicyModal from '../components/common/RangerPolicyModal';
 import TrinoAutoscalingModal from '../components/common/TrinoAutoscalingModal';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
+import { askOutdatedServiceRestarts } from '../components/common/outdatedServices';
 import { atlasFixRestartOffered } from './atlasFederationAuth';
 import './Page.css';
 import { startVisibleInterval } from '../utils/visibleInterval';
@@ -1034,11 +1035,18 @@ const HelmReleasesPage: React.FC = () => {
               cancelText: 'Cancel',
               onOk: async () => {
                 try {
+                  // Settings the release was given on the cluster (platformGrants) are taken back: the services left
+                  // with outdated settings are restarted unless the operator unticks them. Nothing changes: no question.
+                  const removal = choice.mode === 'none' ? { services: [] }
+                    : await getPlatformGrantsRemoval(record.name, record.namespace, choice.mode, record.kubernetesCluster);
+                  const declined = await askOutdatedServiceRestarts(removal.services);
+                  if (declined === null) return;
                   const notes = await confirmingProtectedCluster((confirm) => {
                     const params = new URLSearchParams();
                     if (record.repoId) params.set('repoId', record.repoId);
                     if (record.deploymentMode) params.set('deploymentMode', record.deploymentMode);
                     params.set('externalCleanup', choice.mode);
+                    if (declined.length > 0) params.set('platformRestartDeclined', declined.join(','));
                     if (confirm) params.set('confirmCluster', confirm);
                     return uninstallHelm(record.name, record.namespace, params, record.kubernetesCluster);
                   });

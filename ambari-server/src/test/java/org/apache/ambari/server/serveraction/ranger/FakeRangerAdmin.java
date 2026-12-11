@@ -53,6 +53,8 @@ final class FakeRangerAdmin implements AutoCloseable {
   final Map<Long, JsonObject> policies = new LinkedHashMap<>();
   /** Users by name, with the password last set (Ranger would keep a hash). */
   final Map<String, JsonObject> users = new LinkedHashMap<>();
+  /** Service types by service name, for the service lookup; a service not named here is answered with 404. */
+  final Map<String, String> services = new LinkedHashMap<>();
   /** Groups by name. */
   final Map<String, JsonObject> groups = new LinkedHashMap<>();
   /** Whether the user lookup reads {@link #users} rather than answering that every user exists. */
@@ -216,6 +218,13 @@ final class FakeRangerAdmin implements AutoCloseable {
 
     String servicePrefix = "/service/public/v2/api/service/";
     String policyPrefix = "/service/public/v2/api/policy";
+    if (path.startsWith(servicePrefix + "name/")) {
+      String name = path.substring((servicePrefix + "name/").length());
+      String type = services.get(name);
+      answer(ex, type == null ? 404 : 200, type == null ? "{\"msgDesc\":\"no service\"}"
+          : "{\"id\":1,\"name\":\"" + name + "\",\"type\":\"" + type + "\"}");
+      return;
+    }
     if (path.startsWith(servicePrefix) && path.contains("/policy")) {
       String rest = path.substring(servicePrefix.length());
       String service = rest.substring(0, rest.indexOf("/policy"));

@@ -74,7 +74,7 @@ function externalText(report: ExternalCleanupReport): string {
 /** The choices the uninstall confirmation offers for what KDPS registered outside Kubernetes. */
 export const EXTERNAL_CLEANUP_CHOICES: { value: ExternalCleanupMode; label: string }[] = [
   { value: 'credentials', label: 'Remove access and credentials, keep the Ranger repositories (recommended)' },
-  { value: 'all', label: 'Remove everything, the Ranger repositories of the release included' },
+  { value: 'all', label: 'Remove everything, the Ranger repositories of the release and the policies that keep its data reachable included' },
   { value: 'none', label: 'Keep everything outside Kubernetes, the single sign-on client included' },
 ];
 

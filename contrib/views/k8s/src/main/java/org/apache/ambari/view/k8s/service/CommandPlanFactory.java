@@ -785,6 +785,18 @@ public class CommandPlanFactory {
                 "-polaris-provision-");
     }
 
+    /** Plans the {@code PLATFORM_GRANTS_POLICIES} step, before the chart is installed. */
+    public String createPlatformGrantsPolicies(CommandEntity rootCommand, Map<String, Object> params) {
+        return queueAtlasFederationStep(rootCommand, params, CommandType.PLATFORM_GRANTS_POLICIES,
+                "Ranger: policies of the release", "-platform-policies-");
+    }
+
+    /** Plans the {@code PLATFORM_GRANTS_SETTINGS} step, after the policies step and before the chart is installed. */
+    public String createPlatformGrantsSettings(CommandEntity rootCommand, Map<String, Object> params) {
+        return queueAtlasFederationStep(rootCommand, params, CommandType.PLATFORM_GRANTS_SETTINGS,
+                "Ambari: settings of the release, and restarts", "-platform-settings-");
+    }
+
     /**
      * Plans the {@code DBT_PUBLISH_AIRFLOW_DAG} step. Queued after the chart is installed, because
      * the DAG refers to the scheduled-run template the chart creates.

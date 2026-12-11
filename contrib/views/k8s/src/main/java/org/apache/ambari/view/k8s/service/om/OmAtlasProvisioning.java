@@ -1080,6 +1080,129 @@ public final class OmAtlasProvisioning {
     }
 
     /**
+     * Keeps the policies of a Ranger service by their name, with the context's own Ranger administrator: the same rules
+     * as the Ambari server's {@code namedPolicies} mode (see {@code grants.NamedRangerPolicy}). The service must be of
+     * {@code serviceType}; each policy is created when missing, updated when different, left alone when equal; the
+     * policies named in {@code remove} are deleted when they exist. A stored policy is updated or deleted only when its
+     * description carries {@code ownerMarker}; otherwise nothing is changed and the call fails naming it. Every policy
+     * asked for must start with {@code kdps:} and carry the marker. No other policy is read or changed.
+     *
+     * @return the names {@code created}, {@code updated}, {@code unchanged} and {@code deleted}
+     */
+    public static Map<String, List<String>> ensureNamedPolicies(TlsPolicy tls, String rangerAdminUrl, String rangerUser,
+                                                                String rangerPassword, String serviceName,
+                                                                String serviceType, String ownerMarker,
+                                                                List<JsonObject> policies,
+                                                                List<String> remove) throws Exception {
+        com.google.gson.JsonArray askedArray = new com.google.gson.JsonArray();
+        policies.forEach(askedArray::add);
+        String problem = policies.isEmpty() ? null
+                : org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.problem(askedArray, ownerMarker);
+        if (problem == null) {
+            problem = org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.removeProblem(remove, ownerMarker);
+        }
+        if (problem != null) throw new IllegalArgumentException("Refused named Ranger policies: " + problem);
+        String basic = "Basic " + Base64.getEncoder().encodeToString(
+                (rangerUser + ":" + rangerPassword).getBytes(StandardCharsets.UTF_8));
+        RangerAnswer service = rangerCall(tls, "GET", rangerAdminUrl + "/service/public/v2/api/service/name/"
+                + pathSegmentEncode(serviceName), basic, null);
+        if (service.code() == 404) throw new IllegalStateException("Ranger has no service named '" + serviceName + "'");
+        if (service.code() != 200) {
+            throw new IllegalStateException("Reading the Ranger service '" + serviceName + "' returned HTTP " + service.code());
+        }
+        JsonObject found = JsonParser.parseString(service.body()).getAsJsonObject();
+        String type = found.has("type") && !found.get("type").isJsonNull() ? found.get("type").getAsString() : "";
+        if (!serviceType.equalsIgnoreCase(type)) {
+            throw new IllegalStateException("The Ranger service '" + serviceName + "' is of type '" + type + "', not '"
+                    + serviceType + "': nothing was changed");
+        }
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String k : List.of("created", "updated", "unchanged", "deleted")) out.put(k, new ArrayList<>());
+        for (JsonObject asked : policies) {
+            String name = asked.get("name").getAsString();
+            JsonObject wanted = org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.wanted(serviceName, asked);
+            JsonObject stored = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+            if (stored != null && !org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.ownedBy(stored, ownerMarker)) {
+                throw new IllegalStateException("The Ranger policy '" + name + "' was not written for " + ownerMarker
+                        + ": nothing was changed in it");
+            }
+            if (stored != null && org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.same(stored, wanted)) {
+                out.get("unchanged").add(name);
+                continue;
+            }
+            for (String user : org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.users(asked)) {
+                ensureRangerUserExists(tls, rangerAdminUrl, basic, user, "Provisioned by Ambari KDPS for a release");
+            }
+            for (String group : org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.groups(asked)) {
+                ensureRangerGroupExists(tls, rangerAdminUrl, basic, group);
+            }
+            if (stored == null) {
+                RangerAnswer created = rangerCall(tls, "POST", rangerAdminUrl + "/service/public/v2/api/policy", basic, wanted);
+                if (created.code() < 200 || created.code() >= 300) {
+                    java.util.regex.Matcher owner = java.util.regex.Pattern.compile("policy-name=\\[(.*?)\\]")
+                            .matcher(created.body() == null ? "" : created.body());
+                    throw new IllegalStateException(owner.find()
+                            ? namedPolicyConflict(owner.group(1), name)
+                            : "Creating the Ranger policy '" + name + "' returned HTTP " + created.code() + ": " + created.body());
+                }
+                out.get("created").add(name);
+            } else {
+                long id = stored.get("id").getAsLong();
+                RangerAnswer updated = rangerCall(tls, "PUT", rangerAdminUrl + "/service/public/v2/api/policy/" + id, basic,
+                        org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.merged(stored, wanted));
+                if (updated.code() < 200 || updated.code() >= 300) {
+                    throw new IllegalStateException("Updating the Ranger policy '" + name + "' returned HTTP "
+                            + updated.code() + ": " + updated.body());
+                }
+                out.get("updated").add(name);
+            }
+        }
+        for (String name : remove) {
+            JsonObject stored = namedPolicy(tls, rangerAdminUrl, basic, serviceName, name);
+            if (stored == null) continue;
+            if (!org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.ownedBy(stored, ownerMarker)) {
+                throw new IllegalStateException("The Ranger policy '" + name + "' was not written for " + ownerMarker
+                        + ": it was not deleted");
+            }
+            RangerAnswer deleted = rangerCall(tls, "DELETE", rangerAdminUrl + "/service/public/v2/api/policy/"
+                    + stored.get("id").getAsLong(), basic, null);
+            if ((deleted.code() < 200 || deleted.code() >= 300) && deleted.code() != 404) {
+                throw new IllegalStateException("Deleting the Ranger policy '" + name + "' returned HTTP " + deleted.code());
+            }
+            out.get("deleted").add(name);
+        }
+        LOG.info("OmAtlasProvisioning: named policies of Ranger service '{}': {}", serviceName, out);
+        return out;
+    }
+
+    /**
+     * The policy of a service named exactly {@code name}, or null: looked up with the {@code policyName} filter, since
+     * the names hold a '/' that Ranger's web server refuses encoded in a path.
+     */
+    private static JsonObject namedPolicy(TlsPolicy tls, String rangerAdminUrl, String basic, String serviceName,
+                                          String name) throws Exception {
+        RangerAnswer r = rangerCall(tls, "GET", rangerAdminUrl + "/service/public/v2/api/service/"
+                + pathSegmentEncode(serviceName) + "/policy?policyName="
+                + java.net.URLEncoder.encode(name, StandardCharsets.UTF_8), basic, null);
+        if (r.code() == 404) return null;
+        if (r.code() != 200 || r.body() == null || r.body().isBlank()) {
+            throw new IllegalStateException("Reading the Ranger policy '" + name + "' returned HTTP " + r.code());
+        }
+        for (com.google.gson.JsonElement e : JsonParser.parseString(r.body()).getAsJsonArray()) {
+            JsonObject p = e.getAsJsonObject();
+            if (p.has("id") && p.has("name") && name.equals(p.get("name").getAsString())) return p;
+        }
+        return null;
+    }
+
+    /** What the operator reads when Ranger already has a policy over the same resources (error 3010). */
+    public static String namedPolicyConflict(String existing, String wanted) {
+        return "Ranger already has the policy '" + existing + "' over the same resources as '" + wanted + "'. KDPS"
+                + " does not change a policy it did not write: give the account what it needs in '" + existing
+                + "', or remove that policy, then run the deploy again.";
+    }
+
+    /**
      * Deletes a Ranger service (repository) and the policies it holds.
      *
      * @return false when Ranger has no service of that name

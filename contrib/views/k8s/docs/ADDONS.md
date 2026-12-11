@@ -96,6 +96,19 @@ no symbolic link), next to the names of `kerberos.adhoc.keytab.headless.service.
   `KDPS_ADDONS_DIR`), give Ambari the same one with `kerberos.adhoc.keytab.addons.dir` in `ambari.properties`. An empty
   value turns this off: the names must then be listed in `kerberos.adhoc.keytab.headless.service.names`.
 
+## Platform rights of an add-on
+
+An add-on gives its release's Kerberos account rights on the platform with `platformGrants` (see service-json.md,
+"Platform grants"): proxy-user settings of the cluster, Ambari's trusted proxy, Ranger policies on the release's own
+volume or paths. The rules are those of a built-in service: the account is the one KDPS issues from the add-on's
+`kerberos` entry, whose template must be `<service>-{{namespace}}@{{realm}}` (with `serviceName` for `{{service}}`);
+groups and addresses come from what the operator fills in or from the Kubernetes nodes; policies stay on the release's
+resources (an Ozone volume named after its account, for one). The block is read only from a definition the add-on directory trusts (owner, permissions,
+no symbolic link, as above): one that could be changed by someone else is not offered at all. The operator sees each
+setting that changes, by cluster service, before the deploy starts, and chooses which services KDPS restarts.
+
+The Clemlab Assistant's block is in [addon-example/clemlab-assistant-platform-grants.json](addon-example/clemlab-assistant-platform-grants.json).
+
 ## Packaging
 
 Install the folder owned by root, folders `0755`, files `0644`, and nothing else: no scriptlet, no restart.

@@ -103,6 +103,11 @@ import com.google.inject.Inject;
  * and {@code revokeGroups}; only {@code clusterName} and {@code rangerServiceName} are required then. Its structured
  * output lists the users and groups it added ({@code addedUsers}, {@code addedGroups}).
  *
+ * <p>With {@code namedPolicies} (a JSON array of policies, see {@link RangerNamedPolicies}) and/or
+ * {@code removeNamedPolicies} (a JSON array of names) the action keeps those policies of {@code rangerServiceName} by
+ * their name: created when missing, updated when different, left alone when equal, deleted when asked; with
+ * {@code serviceType} the service must be of that type. No other policy is read or changed.
+ *
  * <p>With {@code ownedPolicyOnly} the revoke leaves every other policy alone. It is for an account that
  * also holds access of its own over the same resources, such as a service user listed in the
  * repository's default policies: whether a grant there came from the caller cannot be told, so it
@@ -160,6 +165,12 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
         boolean revoke = Boolean.parseBoolean(trimToNull(commandParameters.get("revoke")));
         boolean ownedPolicyOnly = Boolean.parseBoolean(trimToNull(commandParameters.get("ownedPolicyOnly")));
         boolean serviceAdmins = Boolean.parseBoolean(trimToNull(commandParameters.get("serviceAdmins")));
+        String namedPolicies = trimToNull(commandParameters.get("namedPolicies"));
+        String removeNamedPolicies = trimToNull(commandParameters.get("removeNamedPolicies"));
+        if (namedPolicies != null || removeNamedPolicies != null) {
+            return runNamedPolicies(clusterName, rangerServiceName, trimToNull(commandParameters.get("serviceType")),
+                    trimToNull(commandParameters.get("ownerMarker")), namedPolicies, removeNamedPolicies);
+        }
         if (serviceAdmins) {
             String missingParameter = firstMissing("clusterName", clusterName, "rangerServiceName", rangerServiceName);
             if (missingParameter != null) {
@@ -376,6 +387,211 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
         LOG.info(done);
         return createCommandReport(0, HostRoleStatus.COMPLETED, out.toString(), actionLog.getStdOut(),
                 actionLog.getStdErr());
+    }
+
+    /**
+     * The {@code namedPolicies} mode: the policies named in {@code namedPolicies} (a JSON array, see
+     * {@link RangerNamedPolicies}) are made what is asked in the Ranger service {@code rangerServiceName}, found by
+     * their name: created when missing, updated in place when different, left alone when the same. The policies named
+     * in {@code removeNamedPolicies} (a JSON array of names) are deleted when they exist. No other policy is read or
+     * changed. With {@code serviceType}, the service must be of that type (e.g. {@code ozone}, {@code hdfs}), or nothing
+     * is done. {@code ownerMarker} must be well formed, every name (asked for or to remove) must start with the prefix
+     * it owns, and every policy asked for must end its description with it; a stored policy is updated or deleted
+     * only when its name has that prefix and its description ends with that exact marker, and otherwise the action
+     * fails naming it. A policy whose resources another policy of the service already covers exactly is
+     * refused by Ranger (error 3010): the action fails naming that policy.
+     *
+     * <p>Structured output: {@code created}, {@code updated}, {@code unchanged}, {@code deleted} (names).
+     */
+    private CommandReport runNamedPolicies(String clusterName, String serviceName, String serviceType,
+                                           String ownerMarker, String namedPoliciesJson, String removeNamesJson) {
+        if (clusterName == null || serviceName == null) {
+            return fail("Required parameter '" + (clusterName == null ? "clusterName" : "rangerServiceName")
+                    + "' is missing or empty");
+        }
+        JsonArray asked = new JsonArray();
+        List<String> removed = new ArrayList<>();
+        try {
+            if (namedPoliciesJson != null) {
+                asked = JsonParser.parseString(namedPoliciesJson).getAsJsonArray();
+                String problem = RangerNamedPolicies.problem(asked, ownerMarker);
+                if (problem != null) {
+                    return fail("namedPolicies: " + problem);
+                }
+            }
+            if (removeNamesJson != null) {
+                removed = RangerNamedPolicies.strings(JsonParser.parseString(removeNamesJson));
+                String problem = RangerNamedPolicies.removeProblem(removed, ownerMarker);
+                if (problem != null) {
+                    return fail("removeNamedPolicies: " + problem);
+                }
+            }
+        } catch (RuntimeException malformed) {
+            return fail("namedPolicies and removeNamedPolicies must be JSON arrays: " + malformed.getMessage());
+        }
+        actionLog.writeStdOut("Named Ranger policies of service '" + serviceName + "': " + asked.size()
+                + " wanted, " + removed.size() + " to remove");
+        try {
+            Cluster cluster = managementController.getClusters().getCluster(clusterName);
+            String[] ranger = rangerAdmin(cluster, clusterName);
+            String baseUrl = ranger[0];
+            String auth = ranger[1];
+
+            if (serviceType != null) {
+                HttpResponse service = http(baseUrl + "/service/public/v2/api/service/name/"
+                        + pathSegmentEncode(serviceName), "GET", auth, null);
+                if (service.statusCode == 404) {
+                    return fail("Ranger has no service named '" + serviceName + "'");
+                }
+                if (service.statusCode != 200) {
+                    return fail("Reading the Ranger service '" + serviceName + "' returned HTTP " + service.statusCode);
+                }
+                JsonObject found = JsonParser.parseString(service.body).getAsJsonObject();
+                String type = found.has("type") && !found.get("type").isJsonNull() ? found.get("type").getAsString() : "";
+                if (!serviceType.equalsIgnoreCase(type)) {
+                    return fail("The Ranger service '" + serviceName + "' is of type '" + type + "', not '"
+                            + serviceType + "': nothing was changed");
+                }
+            }
+
+            JsonArray created = new JsonArray();
+            JsonArray updated = new JsonArray();
+            JsonArray unchanged = new JsonArray();
+            JsonArray deleted = new JsonArray();
+            for (JsonElement element : asked) {
+                JsonObject one = element.getAsJsonObject();
+                String name = one.get("name").getAsString();
+                JsonObject wanted = RangerNamedPolicies.wanted(serviceName, one);
+                JsonObject stored = policyByName(baseUrl, auth, serviceName, name);
+                if (stored != null && !RangerNamedPolicies.ownedBy(stored, ownerMarker)) {
+                    throw new IllegalStateException("The Ranger policy '" + name + "' was not written for "
+                            + ownerMarker + ": nothing was changed in it");
+                }
+                if (stored != null && RangerNamedPolicies.same(stored, wanted)) {
+                    unchanged.add(name);
+                    continue;
+                }
+                for (String user : RangerNamedPolicies.users(one)) {
+                    ensureUserExists(baseUrl, auth, user);
+                }
+                for (String group : RangerNamedPolicies.groups(one)) {
+                    ensureGroupExists(baseUrl, auth, group);
+                }
+                if (stored == null) {
+                    HttpResponse create = http(baseUrl + "/service/public/v2/api/policy", "POST", auth, wanted.toString());
+                    if (create.statusCode / 100 != 2) {
+                        String owner = create.statusCode == 400 && create.body != null
+                                ? parseConflictingPolicyName(create.body) : null;
+                        throw new IllegalStateException(owner != null
+                                ? conflictMessage(owner, name)
+                                : "Creating the Ranger policy '" + name + "' returned HTTP " + create.statusCode
+                                  + ": " + create.body);
+                    }
+                    created.add(name);
+                    actionLog.writeStdOut("Created Ranger policy '" + name + "'");
+                } else {
+                    long id = stored.get("id").getAsLong();
+                    HttpResponse put = http(baseUrl + "/service/public/v2/api/policy/" + id, "PUT", auth,
+                            RangerNamedPolicies.merged(stored, wanted).toString());
+                    if (put.statusCode / 100 != 2) {
+                        throw new IllegalStateException("Updating the Ranger policy '" + name + "' (id=" + id
+                                + ") returned HTTP " + put.statusCode + ": " + put.body);
+                    }
+                    updated.add(name);
+                    actionLog.writeStdOut("Updated Ranger policy '" + name + "'");
+                }
+            }
+            for (String name : removed) {
+                JsonObject stored = policyByName(baseUrl, auth, serviceName, name);
+                if (stored == null) {
+                    continue;
+                }
+                if (!RangerNamedPolicies.ownedBy(stored, ownerMarker)) {
+                    throw new IllegalStateException("The Ranger policy '" + name + "' was not written for "
+                            + ownerMarker + ": it was not deleted");
+                }
+                long id = stored.get("id").getAsLong();
+                HttpResponse delete = http(baseUrl + "/service/public/v2/api/policy/" + id, "DELETE", auth, null);
+                if (delete.statusCode / 100 != 2 && delete.statusCode != 404) {
+                    throw new IllegalStateException("Deleting the Ranger policy '" + name + "' (id=" + id
+                            + ") returned HTTP " + delete.statusCode + ": " + delete.body);
+                }
+                deleted.add(name);
+                actionLog.writeStdOut("Deleted Ranger policy '" + name + "'");
+            }
+            JsonObject out = new JsonObject();
+            out.addProperty("clusterName", clusterName);
+            out.addProperty("rangerServiceName", serviceName);
+            out.add("created", created);
+            out.add("updated", updated);
+            out.add("unchanged", unchanged);
+            out.add("deleted", deleted);
+            String done = "Ranger service '" + serviceName + "': " + created.size() + " created, " + updated.size()
+                    + " updated, " + unchanged.size() + " unchanged, " + deleted.size() + " deleted";
+            actionLog.writeStdOut(done);
+            LOG.info(done);
+            return createCommandReport(0, HostRoleStatus.COMPLETED, out.toString(), actionLog.getStdOut(),
+                    actionLog.getStdErr());
+        } catch (Exception exception) {
+            String error = "Failed to ensure the named Ranger policies: " + exception.getMessage();
+            LOG.error(error, exception);
+            actionLog.writeStdErr(error);
+            return createCommandReport(0, HostRoleStatus.FAILED, "{}", actionLog.getStdOut(), actionLog.getStdErr());
+        }
+    }
+
+    /** The URL of the cluster's Ranger Admin and the basic authorization of its administrator, from ranger-env. */
+    private String[] rangerAdmin(Cluster cluster, String clusterName) throws AmbariException {
+        Config adminProperties = cluster.getDesiredConfigByType("admin-properties");
+        String url = adminProperties == null ? null
+                : trimToNull(adminProperties.getProperties().get("policymgr_external_url"));
+        if (url == null) {
+            throw new AmbariException("admin-properties/policymgr_external_url is not set for cluster " + clusterName);
+        }
+        Config rangerEnv = cluster.getDesiredConfigByType("ranger-env");
+        if (rangerEnv == null) {
+            throw new AmbariException("Missing 'ranger-env' config for cluster " + clusterName);
+        }
+        Map<String, String> properties = rangerEnv.getProperties();
+        String user = trimToNull(properties.get("ranger_admin_username"));
+        SecretReference.replaceReferencesWithPasswords(properties, cluster);
+        String password = properties.get("ranger_admin_password");
+        if (user == null || password == null) {
+            throw new AmbariException("The Ranger administrator of cluster " + clusterName + " is not set in ranger-env");
+        }
+        actionLog.writeStdOut("Using Ranger at " + url + " with admin user " + user);
+        return new String[]{url, buildBasicAuth(user, password)};
+    }
+
+    /**
+     * The policy of {@code serviceName} named exactly {@code name}, or null when it has none. Looked up with the
+     * {@code policyName} filter rather than in the path: the names hold a '/', which Ranger's web server refuses
+     * encoded in a path.
+     */
+    private JsonObject policyByName(String baseUrl, String auth, String serviceName, String name) throws Exception {
+        HttpResponse r = http(baseUrl + "/service/public/v2/api/service/" + pathSegmentEncode(serviceName)
+                + "/policy?policyName=" + urlEncode(name), "GET", auth, null);
+        if (r.statusCode == 404) {
+            return null;
+        }
+        if (r.statusCode != 200 || r.body == null || r.body.isBlank()) {
+            throw new IllegalStateException("Reading the Ranger policy '" + name + "' returned HTTP " + r.statusCode
+                    + ": " + r.body);
+        }
+        for (JsonElement e : JsonParser.parseString(r.body).getAsJsonArray()) {
+            JsonObject policy = e.getAsJsonObject();
+            if (policy.has("id") && policy.has("name") && name.equals(policy.get("name").getAsString())) {
+                return policy;
+            }
+        }
+        return null;
+    }
+
+    /** What the operator reads when Ranger already has a policy over the same resources (error 3010). */
+    static String conflictMessage(String existing, String wanted) {
+        return "Ranger already has the policy '" + existing + "' over the same resources as '" + wanted + "'. KDPS"
+                + " does not change a policy it did not write: give the account what it needs in '" + existing
+                + "', or remove that policy, then run the deploy again.";
     }
 
     private CommandReport fail(String message) {

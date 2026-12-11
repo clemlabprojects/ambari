@@ -1,0 +1,153 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.ambari.view.k8s.service;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord;
+import org.apache.ambari.view.k8s.store.ProvisioningLedger;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+/** The uninstall of what a release's platformGrants applied: proposed, data policies kept unless asked, shared kept. */
+class ExternalCleanupPlatformGrantsTest {
+
+    private final ExternalCleanup.Platform platform = mock(ExternalCleanup.Platform.class);
+
+    private static PlatformGrantsRecord record() {
+        PlatformGrantsRecord r = new PlatformGrantsRecord();
+        r.settings().put("ranger-admin-site", new java.util.LinkedHashMap<>(Map.of(
+                "ranger.proxyuser.aigov-ns.hosts", PlatformGrantsRecord.hash("10.0.0.1"),
+                "ranger.proxyuser.aigov-ns.groups", PlatformGrantsRecord.hash("analysts"))));
+        r.tproxy().put("ambari.tproxy.proxyuser.aigov-ns.groups", PlatformGrantsRecord.hash("analysts"));
+        r.policies().add(new PlatformGrantsRecord.Policies(null, "c1_ozone", "ozone",
+                List.of("kdps:default/ns/assistant: volume"), true, List.of("aigov-ns")));
+        r.policies().add(new PlatformGrantsRecord.Policies(null, "c1_hadoop", "hdfs",
+                List.of("kdps:default/ns/assistant: scratch"), false, List.of()));
+        return r;
+    }
+
+    private static ProvisioningLedger ledger(PlatformGrantsRecord r) {
+        ProvisioningLedger l = new ProvisioningLedger();
+        l.setPlatformGrants(r);
+        return l;
+    }
+
+    @Test
+    void byDefaultSettingsAndPoliciesGoButThoseKeepingDataReachableStay() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.CREDENTIALS, true, Map.of(), platform);
+
+        ArgumentCaptor<PlatformGrantsRecord> removed = ArgumentCaptor.forClass(PlatformGrantsRecord.class);
+        verify(platform).removePlatformGrants(removed.capture());
+        assertEquals(1, removed.getValue().policies().size());
+        assertEquals("c1_hadoop", removed.getValue().policies().get(0).service());
+        assertEquals(2, removed.getValue().settings().get("ranger-admin-site").size());
+        assertTrue(report.kept().stream().anyMatch(k -> k.object().contains("kdps:default/ns/assistant: volume")
+                && k.reason().contains("aigov-ns")));
+    }
+
+    @Test
+    void removingEverythingTakesTheDataPoliciesToo() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+
+        ExternalCleanup.run("ns", "assistant", ledger(record()), ExternalCleanup.Mode.ALL, true, Map.of(), platform);
+
+        ArgumentCaptor<PlatformGrantsRecord> removed = ArgumentCaptor.forClass(PlatformGrantsRecord.class);
+        verify(platform).removePlatformGrants(removed.capture());
+        assertEquals(2, removed.getValue().policies().size());
+    }
+
+    @Test
+    void settingsAnotherReleaseOfTheSameAccountRecordsStay() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+        PlatformGrantsRecord other = new PlatformGrantsRecord();
+        other.settings().put("ranger-admin-site", new java.util.LinkedHashMap<>(Map.of("ranger.proxyuser.aigov-ns.hosts",
+                PlatformGrantsRecord.hash("10.0.0.1"))));
+
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.CREDENTIALS, true, Map.of("ns/second", ledger(other)), platform);
+
+        ArgumentCaptor<PlatformGrantsRecord> removed = ArgumentCaptor.forClass(PlatformGrantsRecord.class);
+        verify(platform).removePlatformGrants(removed.capture());
+        assertEquals(Set.of("ranger.proxyuser.aigov-ns.groups"),
+                removed.getValue().settings().get("ranger-admin-site").keySet());
+        assertTrue(report.kept().stream().anyMatch(k -> k.object().endsWith("ranger.proxyuser.aigov-ns.hosts")
+                && k.reason().contains("ns/second")));
+    }
+
+    @Test
+    void aPolicyNameAnotherReleaseRecordsIsNeverDeleted() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+        PlatformGrantsRecord other = new PlatformGrantsRecord();
+        other.policies().add(new PlatformGrantsRecord.Policies(null, "c1_hadoop", "hdfs",
+                List.of("kdps:default/ns/assistant: scratch"), false, List.of()));
+
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.ALL, true, Map.of("ns/assistant@east", ledger(other)), platform);
+
+        ArgumentCaptor<PlatformGrantsRecord> removed = ArgumentCaptor.forClass(PlatformGrantsRecord.class);
+        verify(platform).removePlatformGrants(removed.capture());
+        assertTrue(removed.getValue().policies().stream().noneMatch(p -> p.names().contains(
+                "kdps:default/ns/assistant: scratch")));
+        assertTrue(report.kept().stream().anyMatch(k -> k.object().contains("scratch")));
+    }
+
+    @Test
+    void keepingEverythingTouchesNothingAndListsIt() throws Exception {
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.NONE, true, Map.of(), platform);
+
+        verify(platform, never()).removePlatformGrants(any());
+        assertFalse(report.kept().isEmpty());
+    }
+
+    @Test
+    void theUninstallConfirmationListsWhatGoesAndWhatStays() {
+        ExternalCleanup.Report preview = ExternalCleanup.preview("ns", ledger(record()), ExternalCleanup.Mode.CREDENTIALS,
+                Map.of());
+
+        assertTrue(preview.removed().stream().anyMatch(r -> r.contains("ranger.proxyuser.aigov-ns.hosts")));
+        assertTrue(preview.removed().stream().anyMatch(r -> r.contains("trusted proxy")));
+        assertTrue(preview.kept().stream().anyMatch(k -> k.object().contains("volume")));
+    }
+
+    @Test
+    void aFailureIsReportedWithWhatIsLeft() throws Exception {
+        when(platform.removePlatformGrants(any())).thenThrow(new IllegalStateException("Ranger is down"));
+
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.CREDENTIALS, true, Map.of(), platform);
+
+        assertTrue(report.left().stream().anyMatch(l -> l.reason().contains("Ranger is down")));
+    }
+}

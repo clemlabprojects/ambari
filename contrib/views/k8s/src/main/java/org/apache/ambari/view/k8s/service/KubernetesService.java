@@ -2363,6 +2363,30 @@ public class KubernetesService {
     }
 
     /**
+     * The addresses a pod of this cluster reaches the platform from by default: each node's internal addresses, which
+     * a pod's traffic leaving the cluster carries once translated. Pod networks are not included: they matter only
+     * when pods reach the platform without address translation, and the operator then types them. Empty when KDPS may
+     * not list the nodes.
+     */
+    public List<String> clusterAddresses() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        try {
+            for (Node node : client.nodes().list().getItems()) {
+                if (node.getStatus() != null && node.getStatus().getAddresses() != null) {
+                    for (NodeAddress a : node.getStatus().getAddresses()) {
+                        if ("InternalIP".equalsIgnoreCase(a.getType()) && a.getAddress() != null && !a.getAddress().isBlank()) {
+                            out.add(a.getAddress().trim());
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            LOG.warn("Could not read the addresses of the Kubernetes nodes: {}", e.getMessage());
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
      * Find a node InternalIP that is most likely reachable from the Ambari host to build NodePort URLs.
      * @return node IP as string or null if none found
      */

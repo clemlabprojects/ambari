@@ -1,0 +1,158 @@
+{
+  "_comment": "What the Clemlab Assistant add-on (CLEMLAB_AI_GOVERNANCE/service.json) adds so that KDPS gives its account aigov-<namespace> its rights on the platform, in place of deploy/ansible/enable-platform.yml (tags ranger, ambari, ozone). Add the three fields of 'form' to the 'platform' group of the add-on's form (after platformMcp.enabled), 'platformGrants' at the top level, and the binding of 'bindings' to the add-on's bindings. The documents' volume is the account's own, aigov-<namespace>: remove the 'spaces.volume' field from the add-on's form, the binding sets that chart value. The definition's kerberos entry 'platform' ({{service}}-{{namespace}}@{{realm}}, serviceName aigov) names the account. Not covered here, still done by the playbook: Atlas's read-only role (tag atlas), the KDPS view granted to the groups and their Ambari cluster roles (tag kdps, ambari roles).",
+  "form": [
+    {
+      "name": "ui_people_groups",
+      "label": "Groups of people who use the assistant",
+      "type": "string",
+      "excludeFromValues": true,
+      "placeholder": "analysts,data-platform-admins",
+      "condition": { "field": "platformMcp.enabled", "value": true },
+      "help": "Comma-separated groups. The assistant can act in Ambari, Ranger and Ozone for every member of these groups. Left blank on an upgrade: the groups of the last deploy stay."
+    },
+    {
+      "name": "ui_auditor_group",
+      "label": "Group whose members read Ranger's audits (optional)",
+      "type": "string",
+      "excludeFromValues": true,
+      "placeholder": "auditors",
+      "condition": { "field": "platformMcp.enabled", "value": true },
+      "help": "One of the groups above. Ranger's user sync gives its members the read-only auditor role. Blank: no role is given."
+    },
+    {
+      "name": "ui_proxy_hosts",
+      "label": "Addresses the assistant connects from (optional)",
+      "type": "string",
+      "excludeFromValues": true,
+      "placeholder": "the addresses of the Kubernetes nodes",
+      "condition": { "field": "platformMcp.enabled", "value": true },
+      "help": "Comma-separated addresses, networks (10.0.0.0/24) or host names. Blank: the addresses of the Kubernetes nodes, as KDPS reads them. Add the pod network only if pods reach Ambari, Ranger and Ozone without address translation. Type * only to accept any address."
+    }
+  ],
+  "bindings": [
+    {
+      "name": "spaces-volume",
+      "_description": "The documents' volume is the release account's own (aigov-<namespace>), the one platformGrants gives the account in Ranger.",
+      "targets": [
+        { "path": "spaces.volume", "op": "set", "from": { "type": "template", "template": "aigov-${namespace}" } }
+      ]
+    }
+  ],
+  "platformGrants": {
+    "_description": "The account aigov-<namespace> acts for people: Ranger, Ambari and Ozone's HttpFS gateway accept it as a trusted proxy for the chosen groups and from the cluster's addresses; in Ozone it manages the release's volume, people read and write their own bucket home-<user name> only, and it writes the Ranger rules of the shared workspaces (buckets ws-*) only.",
+    "account": "platform",
+    "groups": {
+      "people": { "field": "ui_people_groups", "label": "Groups of people who use the assistant", "required": true },
+      "auditors": { "field": "ui_auditor_group", "label": "Group whose members read Ranger's audits", "single": true, "within": "people" }
+    },
+    "hosts": { "field": "ui_proxy_hosts" },
+    "actions": [
+      {
+        "key": "ranger-proxy",
+        "kind": "ambariConfig",
+        "label": "Ranger accepts the assistant acting for people",
+        "when": "platformMcp.enabled",
+        "configs": {
+          "ranger-admin-site": {
+            "ranger.authentication.allow.trustedproxy": "true",
+            "ranger.proxyuser.{{account}}.hosts": "{{proxyHosts}}",
+            "ranger.proxyuser.{{account}}.groups": "{{groups.people}}"
+          },
+          "ranger-ugsync-site": {
+            "ranger.usersync.group.based.role.assignment.rules": {
+              "addEntry": "ROLE_ADMIN_AUDITOR:g:{{groups.auditors}}",
+              "separator": "&"
+            }
+          }
+        }
+      },
+      {
+        "key": "ambari-proxy",
+        "kind": "ambariTrustedProxy",
+        "label": "Ambari accepts the assistant acting for people",
+        "when": "platformMcp.enabled",
+        "groups": "{{groups.people}}"
+      },
+      {
+        "key": "ozone-gateway",
+        "kind": "ambariConfig",
+        "label": "Ozone's HttpFS gateway accepts the assistant acting for people",
+        "when": "spaces.enabled",
+        "configs": {
+          "ozone-httpfs-site": {
+            "httpfs.proxyuser.{{account}}.hosts": "{{proxyHosts}}",
+            "httpfs.proxyuser.{{account}}.groups": "{{groups.people}}"
+          }
+        }
+      },
+      {
+        "key": "ozone-spaces",
+        "kind": "rangerPolicies",
+        "label": "Ozone: the assistant's volume and each person's own space",
+        "when": "spaces.enabled",
+        "serviceType": "ozone",
+        "serviceNameField": "ui_ranger_ozone",
+        "keepWithData": true,
+        "policies": [
+          {
+            "name": "volume",
+            "description": "The volume of the assistant: managed by its account, seen by the people who use it.",
+            "resources": { "volume": ["{{account}}"] },
+            "items": [
+              { "users": ["{{account}}"], "accesses": ["read", "write", "create", "list", "delete", "read_acl", "write_acl"] },
+              { "groups": ["{{groups.people}}"], "accesses": ["read"] }
+            ]
+          },
+          {
+            "name": "buckets",
+            "description": "The account creates the bucket of each person and of each shared workspace.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["*"] },
+            "items": [
+              { "users": ["{{account}}"], "accesses": ["read", "write", "create", "list", "delete", "read_acl", "write_acl"] }
+            ]
+          },
+          {
+            "name": "keys",
+            "description": "The account manages the spaces it created.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["*"], "key": ["*"] },
+            "items": [
+              { "users": ["{{account}}"], "accesses": ["read", "write", "create", "list", "delete", "read_acl", "write_acl"] }
+            ]
+          },
+          {
+            "name": "workspaces",
+            "description": "The account writes the rules of shared workspaces (buckets ws-*), and of nothing else.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["ws-*"] },
+            "items": [
+              { "users": ["{{account}}"], "accesses": ["read", "write", "create", "list", "delete", "read_acl", "write_acl"], "delegateAdmin": true }
+            ]
+          },
+          {
+            "name": "workspace files",
+            "description": "The account writes the rules of the files of shared workspaces (buckets ws-*), and of nothing else.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["ws-*"], "key": ["*"] },
+            "items": [
+              { "users": ["{{account}}"], "accesses": ["read", "write", "create", "list", "delete", "read_acl", "write_acl"], "delegateAdmin": true }
+            ]
+          },
+          {
+            "name": "personal space",
+            "description": "Each person sees their own bucket only.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["home-{USER}"] },
+            "items": [
+              { "groups": ["{{groups.people}}"], "accesses": ["read", "list"] }
+            ]
+          },
+          {
+            "name": "personal files",
+            "description": "Each person reads and writes the files of their own bucket only.",
+            "resources": { "volume": ["{{account}}"], "bucket": ["home-{USER}"], "key": ["*"] },
+            "items": [
+              { "groups": ["{{groups.people}}"], "accesses": ["read", "write", "create", "list", "delete"] }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

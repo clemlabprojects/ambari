@@ -63,6 +63,17 @@
       "group": "Ozone"
     },
     {
+      "name": "rangerServiceName",
+      "configKey": "ozoneRangerServiceName",
+      "label": "Ozone Ranger service name",
+      "type": "string",
+      "appliesTo": "EXTERNAL,CDP,REMOTE",
+      "placeholder": "cl1_ozone",
+      "help": "Name of the Ranger service (repository) protecting this Ozone. KDPS writes there the policies a service definition's platformGrants gives a release on its own volume. For a MANAGED context KDPS reads it from ranger-ozone-security when the Ozone Ranger plugin is on (else <cluster>_ozone); it is left blank when the plugin is off.",
+      "managedResolver": "ozone.rangerServiceName",
+      "group": "Ozone"
+    },
+    {
       "name": "omServiceId",
       "label": "Ozone Manager service id",
       "type": "string",

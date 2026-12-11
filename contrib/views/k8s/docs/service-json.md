@@ -210,6 +210,147 @@ Use `dependencies` for pre-install components (e.g., webhooks). The backend will
 
 A `ranger-tagsync-settings` entry marks a service that can register itself as a Ranger TagSync source (OpenMetadata). The registration runs only when the release's values turn it on at `enabled_helm_prop`: the wizard sends the `ranger` block for every release attached to a platform context, so the block alone never means "register". With the switch off, on a platform KDPS configures, the deploy still runs the step as a check ("Ranger: check TagSync configuration") that only reads `ranger-tagsync-site` and warns about what earlier KDPS versions left there (the Atlas tag source turned off while Atlas is installed, an OpenMetadata source with a bot token stored in clear); it writes nothing and restarts nothing. With the switch on, a deploy is refused before Helm runs unless the values at `airflow_enabled_helm_prop` are `true` and `endpoint_helm_prop` is set. The check is skipped when the registration would not run: a GitOps deploy, or a platform context with auto-configuration off. The registration never changes the cluster's other tag sources (Atlas included; it warns when the Atlas source is off while Atlas is installed, also when it cannot go on), and stores the OpenMetadata bot token as a password property (Ambari's Ranger service then keeps it on the Ranger TagSync host in a credential store, not in `ranger-tagsync-site.xml`, which Ranger TagSync prints in its log on each start). OpenMetadata creates the bot with a token that never expires and does not let KDPS rotate it: such a token is registered with a warning that says how to replace it with one that expires; an expired token is refused. It writes only when something changed, and restarts Ranger TagSync only right after it wrote: Ambari does not say which configuration change a pending restart is for, so a pending restart is reported, not made.
 
+## Platform grants
+`platformGrants` declares what the release's own Kerberos account needs on the platform: settings of the cluster this
+Ambari manages (proxy-user rights), Ambari's own trusted proxy, and Ranger policies. KDPS applies them with every
+deploy, upgrade and reconfiguration, before the chart is installed, and takes back at uninstall what it added. Built-in
+services and add-ons use the same block; an add-on's is read only from a definition the add-on directory trusts (see
+ADDONS.md). The example the Clemlab Assistant add-on carries is in
+[addon-example/clemlab-assistant-platform-grants.json](addon-example/clemlab-assistant-platform-grants.json).
+
+```json
+"platformGrants": {
+  "account": "platform",
+  "groups": {
+    "people":   { "field": "ui_people_groups", "label": "Groups of people who use the assistant", "required": true },
+    "auditors": { "field": "ui_auditor_group", "label": "Group whose members read Ranger's audits", "single": true, "within": "people" }
+  },
+  "hosts": { "field": "ui_proxy_hosts" },
+  "actions": [
+    { "key": "ranger-proxy", "kind": "ambariConfig", "when": "platformMcp.enabled",
+      "configs": { "ranger-admin-site": { "ranger.authentication.allow.trustedproxy": "true",
+                                          "ranger.proxyuser.{{account}}.hosts": "{{proxyHosts}}",
+                                          "ranger.proxyuser.{{account}}.groups": "{{groups.people}}" },
+                   "ranger-ugsync-site": { "ranger.usersync.group.based.role.assignment.rules":
+                                           { "addEntry": "ROLE_ADMIN_AUDITOR:g:{{groups.auditors}}", "separator": "&" } } } },
+    { "key": "ambari-proxy", "kind": "ambariTrustedProxy", "when": "platformMcp.enabled", "groups": "{{groups.people}}" },
+    { "key": "ozone-spaces", "kind": "rangerPolicies", "when": "spaces.enabled", "serviceType": "ozone",
+      "serviceNameField": "ui_ranger_ozone", "keepWithData": true,
+      "policies": [ { "name": "volume", "description": "...",
+                      "resources": { "volume": ["{{account}}"] },
+                      "items": [ { "users": ["{{account}}"], "accesses": ["read", "list"] },
+                                 { "groups": ["{{groups.people}}"], "accesses": ["read"] } ] } ] }
+  ]
+}
+```
+
+Fields:
+- `account`: the `key` of the `kerberos` entry whose principal is the release's account; the first entry when absent.
+  The entry's `principalTemplate` must be exactly `<service>-{{namespace}}@{{realm}}`, the form the Ambari server's
+  keytab policy issues for one namespace, with a constant service name (lower-case letters, digits and inner dashes,
+  30 at most) written in the template or, for `{{service}}`, given by the entry's `serviceName` (never the release
+  name). `{{account}}` is its short name (`aigov-<namespace>`), rendered and shortened exactly as the keytab step does.
+  Anything else, and a release that signs in with the keytab of a Secret the operator chose, gets no grant: the first
+  is refused with the rule named, the second only noted.
+- `groups`: the group inputs, by name. `field` is the form field (comma-separated) the operator fills in; `label` names
+  it in messages; `required` refuses the deploy while it is empty and an action uses it; `single` allows one group only;
+  `within` names another input the group must belong to. Group names are letters, digits, `.`, `_`, `@`, `-` and
+  spaces; `*` and Ranger's `public` (every user) are refused. Left blank on an upgrade, an input keeps the groups of the
+  release's last deploy. The release can act for every member of these groups: say so in the field's help.
+- `hosts`: `field` is a form field where the operator may type the addresses the release connects from (addresses,
+  networks such as `10.0.0.0/24`, host names, or `*` for any). Blank: the internal addresses of the Kubernetes nodes, as
+  KDPS reads them; pod networks are added only when typed (they matter only when pods reach the platform without address
+  translation). With neither, the deploy is refused. The addresses are not recorded.
+- `actions`: what is given, each with a unique `key` (lower-case letters, digits, `-`), a `kind`, an optional `label`
+  and an optional `when` (a form field path; the action applies only while it is true). An action that stops applying
+  on an upgrade (its `when` turned off, a group removed) has what KDPS added for it taken back.
+
+Templates: `{{releaseName}}`, `{{namespace}}`, `{{realm}}`, `{{account}}`, `{{proxyHosts}}`, `{{groups.<name>}}`,
+`{{form.<path>}}` (the form value, a list joined with commas), `{{context.<capability>.<field>}}` (the resolved
+platform context). `{{a|b}}` takes the first that is not blank. `{USER}` (single braces) is Ranger's macro, left as is.
+Where a resource or a property name must be the release's own (below), only the forms listed there are accepted.
+
+Kinds, and what KDPS accepts in each (anything else refuses the deploy, with the rule broken):
+- `ambariConfig`: `configs` maps a configuration type of the cluster to properties. A property is one of:
+  - a proxy-user property of the release's own account in one of the types KDPS allows, exactly
+    `ranger-admin-site/ranger.proxyuser.{{account}}.hosts|groups` or
+    `ozone-httpfs-site/httpfs.proxyuser.{{account}}.hosts|groups`: `.hosts` set to exactly `{{proxyHosts}}`, `.groups`
+    set to exactly one `{{groups.<name>}}` (no `.users`, which would let through users without the group check).
+    Allowing another type is a change of KDPS;
+  - a shared switch with its one value: `ranger-admin-site/ranger.authentication.allow.trustedproxy` = `true`. It is
+    never recorded nor taken back, other releases may rely on it;
+  - an entry added to a list property, `{"addEntry": ..., "separator": ...}`:
+    `ranger-ugsync-site/ranger.usersync.group.based.role.assignment.rules`, separator `&`, entry
+    `ROLE_ADMIN_AUDITOR:g:{{groups.<single input>}}` only. The other entries stay as they are; an empty optional group
+    adds nothing.
+
+  Only for the cluster this Ambari manages: with another platform context the wizard says what to set there by hand.
+- `ambariTrustedProxy`: `groups` is exactly one `{{groups.<name>}}`. KDPS sets `ambari.tproxy.authentication.enabled`
+  (shared, never taken back) and the account's `.hosts` ({{proxyHosts}}), `.users` and `.groups` in Ambari's
+  `tproxy-configuration`. KDPS writes `.users=*`: Ambari accepts a proxied user only when the user and one of its groups
+  match, so whoever holds the release's keytab can act in Ambari as any member of the chosen groups, with that member's
+  Ambari rights, from the chosen addresses. Ambari reads the change at once: no restart.
+- `rangerPolicies`: policies kept by name in the Ranger service of `serviceType` (`ozone` or `hdfs`): the context's
+  `ozone.rangerServiceName` or `hadoop.hdfsRangerServiceName`, unless `serviceNameField` names a form field the operator
+  filled in. KDPS checks the service is of that type. `keepWithData: true` marks policies that let people reach data the
+  release leaves behind (see Uninstall). Each policy: `name` (letters, digits, spaces, `.`, `_`, `,`, `(`, `)`, `-`),
+  `description`, `resources` (a list of values, or `{"values": [...], "isRecursive": true}`) and `items`: `users` may hold
+  only `{{account}}`, `groups` only `{{groups.<name>}}`, `accesses` only those of the type (ozone: read, write, create,
+  list, delete, read_acl, write_acl; hdfs: read, write, execute), `delegateAdmin` only on an item naming the account
+  alone; no roles. Resources must be the release's own, checked on the templates before anything is rendered:
+  - an Ozone policy names its `volume` as exactly `{{account}}`, or a name followed by `-{{namespace}}` or
+    `-{{account}}` (no form value, no fallback: the account is the release's alone, so is the volume); never `s3v`, a
+    name Ozone refuses, or a volume another release's policies are on. Buckets and keys below it are free;
+  - an HDFS `path` is a fixed directory of the definition followed by `/{{account}}`, or by `/{{namespace}}` only at
+    or under a directory KDPS keeps for its releases (`/kdps`), never at or under one other users share (`/user`,
+    `/tmp`, `/apps`, `/warehouse`, `/data`...), then fixed directories only: no other token, no wildcard, no `.` or `..`.
+
+  KDPS names each policy `kdps:<cluster>/<namespace>/<release>: <name>` (the Kubernetes cluster's id; `:` and `/`
+  cannot appear in a namespace) and ends its description with `(KDPS <cluster>/<namespace>/<release>)`; a description
+  may hold neither form values nor `(KDPS`. A policy is the release's only when its name has that prefix and its
+  description ends with the marker the prefix names: one made by hand, or by another release, is never changed, and
+  the step stops naming it. A policy changed by hand (items, deny items, exceptions, conditions,
+  validity schedules, priority, deny-all-else, zone, labels, enabled) is put back as KDPS wants it.
+
+How it runs:
+- Before the deploy is submitted, the wizard asks the server what would change (`POST commands/helm/platform-grants/preview`:
+  the settings by cluster service with their value before and after, Ambari's own settings, the policies, the notices
+  and the refusal, if any). When a cluster service would be left with outdated settings, it shows one dialog,
+  "Automatically restart outdated services": each service by the name Ambari shows, all ticked, with select all and
+  the changes of each. Nothing changes: no dialog. Policies and Ambari's own settings need no restart and are not in it.
+- Two steps run before the chart: "Ranger: policies of the release" (each policy created when missing, updated when
+  different, left alone when equal; those an earlier deploy made and no longer wanted are deleted), then "Ambari:
+  settings of the release, and restarts". Each configuration type is read right before it is written, and written
+  (one new version tagged `kdps-grants`, merged into the properties already there) only when one of its values differs
+  and only while that version is still the current one: changed meanwhile, it is read again once, then the step stops
+  with nothing written there. Ambari has no compare-and-set, so a change in the instant between that check and the
+  write is still merged, not lost. Removing one of Ambari's trusted-proxy properties replaces that category from a read
+  made right before. Then each changed service that was left ticked gets all its components waiting for a restart
+  restarted (as Ambari's "Restart all required" does, so also for changes made earlier by others), as an Ambari
+  request the step follows to its end in its log. An unticked service is written, not restarted: Ambari shows it as
+  needing a restart. A deploy that changes nothing writes nothing and restarts nothing.
+- What is recorded with the release is only what KDPS added or changed: a property it wrote (with a short hash of the
+  value it wrote), an entry it added, a trusted-proxy property it wrote, the policies it keeps, the groups chosen. A
+  property or an entry that already had the wanted value is not recorded, and so is never taken back. Each change is
+  recorded before it is written, so that a step that fails half-way still has it taken back; when it cannot be
+  recorded (the record cannot be stored, or would no longer fit), the change is not made and the step stops saying
+  so. A write refused because the settings changed meanwhile withdraws what it recorded before reading again. A
+  deploy whose record would not fit what a release can record is refused before anything is written.
+- The platform context the deploy names must still exist and be readable, at deploy and at uninstall; KDPS never falls
+  back to the managed cluster.
+- Ranger is reached with what KDPS already uses: through the Ambari server (`ranger_policy`, `namedPolicies` mode, with
+  the Ranger administrator Ambari holds) for a managed context, with the context's own Ranger administrator for an
+  external one. Ambari is reached with the deploying user's session. No new credential is stored. The steps log the
+  properties they set and the policies' names, never a secret.
+
+Uninstall: with "Remove access and credentials" (the default), what KDPS recorded is taken back: a property only while
+it still holds the value KDPS wrote (one changed since by someone else stays), an entry from its list, the trusted-proxy
+properties, the policies (only those carrying the release's marker), except those marked `keepWithData`, which are
+listed as kept: removing them would leave the data in the volume unreachable. "Remove everything" deletes those too.
+"Keep everything" changes nothing. Shared switches stay; so does what another release of the same account records, or a
+policy name another release records. When settings are taken back, the same restart dialog is shown first; restarts
+then run as Ambari background operations. Data volumes, buckets and files are never deleted.
+
 ## OpenShift SCCs
 `openshiftScc` lists `{ "scc": "<name>", "serviceAccounts": [...] }` entries for pods that the default `restricted-v2` SCC refuses (a pinned UID/GID, root). Name only the service accounts that need the SCC, never the whole project; `{{releaseName}}` is expanded. Ignored on plain Kubernetes. On OpenShift:
 - A direct deploy first checks whether each service account may already use its SCC (LocalSubjectAccessReview, then PodSecurityPolicySubjectReview for grants in the SCC's own users/groups). When all may, nothing is written.

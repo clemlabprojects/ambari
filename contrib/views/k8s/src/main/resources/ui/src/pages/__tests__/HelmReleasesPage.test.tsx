@@ -31,6 +31,7 @@ jest.mock('../../api/client', () => ({
   uninstallHelm: jest.fn(),
   getReleaseKdpsObjects: jest.fn(),
   getReleaseExternalRegistrations: jest.fn(),
+  getPlatformGrantsRemoval: jest.fn(() => Promise.resolve({ services: [] })),
   getReleaseActionRefusals: jest.fn(),
   getReleaseHistory: jest.fn(),
   rollbackReleaseToRevision: jest.fn(),
@@ -257,7 +258,7 @@ describe('HelmReleasesPage uninstall outcome', () => {
 
     expect(within(confirm).getByText(/KDPS also removes: Keycloak client 'trino-analytics'\./)).toBeTruthy();
     expect(within(confirm).getByText(/It keeps: Ranger repository 'trino-analytics'/)).toBeTruthy();
-    await user.click(within(confirm).getByText(/Remove everything, the Ranger repositories of the release included/));
+    await user.click(within(confirm).getByText(/Remove everything, the Ranger repositories of the release/));
     expect(await within(confirm).findByText(/also removes: .*Ranger repository 'trino-analytics'\./)).toBeTruthy();
     await user.click(within(confirm).getByRole('button', { name: 'Uninstall' }));
 

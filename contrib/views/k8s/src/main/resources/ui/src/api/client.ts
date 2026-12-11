@@ -1812,6 +1812,36 @@ export async function getReleaseKdpsObjects(name: string, namespace: string, clu
   return Array.isArray(body?.objects) ? body.objects.map(String) : [];
 }
 
+/** What a deploy or an uninstall would change on the platform for a service's platformGrants (see the server). */
+export type PlatformGrantsPreview = {
+  services: { service: string; label: string; changes: { configType: string; property: string; before?: string | null; after?: string | null }[] }[];
+  ambariChanges?: { configType: string; property: string; before?: string | null; after?: string | null }[];
+  notices?: string[];
+  refusal?: string;
+};
+
+/** What the deploy about to be submitted would change on the platform (reads only). */
+export const previewPlatformGrants = (request: Record<string, any>) =>
+  fetchJson<PlatformGrantsPreview>('/commands/helm/platform-grants/preview', {
+    method: 'POST',
+    body: JSON.stringify(request),
+  });
+
+/** What the uninstall of a release would take back of its platform settings; empty when it cannot be read. */
+export async function getPlatformGrantsRemoval(name: string, namespace: string, mode: ExternalCleanupMode,
+                                               cluster?: string): Promise<PlatformGrantsPreview> {
+  const url = `${API_BASE_URL}${onCluster(`/helm/release/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+    + `/platform-grants/removal?mode=${encodeURIComponent(mode)}`, cluster)}`;
+  const response = await apiFetch(url, { method: 'GET' });
+  if (!response.ok) return { services: [] };
+  const body: any = await response.json().catch(() => null);
+  return {
+    services: Array.isArray(body?.services) ? body.services : [],
+    ambariChanges: Array.isArray(body?.ambariChanges) ? body.ambariChanges : [],
+    refusal: typeof body?.refusal === 'string' ? body.refusal : undefined,
+  };
+}
+
 /**
  * What the uninstall of a release would do outside Kubernetes with the given mode, for its confirmation to list. Null
  * when it cannot be read: the uninstall still does it, and its result says what was done.

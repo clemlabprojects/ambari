@@ -141,6 +141,7 @@ public class ManagedContextResolver {
                 case "ozone.s3AccessKeyId":        return ozoneS3AccessKeyId();
                 // ----- Apache Ozone HttpFS gateway: files read and written with each person's rights -----
                 case "ozone.httpfsUrl":            return ozoneHttpfsUrl();
+                case "ozone.rangerServiceName":   return rangerPluginService("ozone", "ozone", "_ozone");
                 case "ozone.omServiceId":         return ozoneAvailable() ? firstNonBlank(t(cfg("ozone-site", "ozone.om.internal.service.id")), firstOf(cfg("ozone-site", "ozone.om.service.ids"))) : null;
                 default:
                     return null;
@@ -490,6 +491,20 @@ public class ManagedContextResolver {
     }
 
     private static boolean blank(String s) { return s == null || s.trim().isEmpty(); }
+    /**
+     * The Ranger service (repository) of a plugin of the cluster, when Ranger is installed and the plugin is on
+     * ({@code ranger-<plugin>-plugin-properties/ranger-<plugin>-plugin-enabled} is Yes): its
+     * {@code ranger.plugin.<type>.service.name}, or {@code <cluster><suffix>} when the stack leaves it templated or
+     * blank. Null otherwise: KDPS cannot write policies a plugin does not read.
+     */
+    private String rangerPluginService(String plugin, String type, String suffix) throws Exception {
+        if (!rangerAvailable()) return null;
+        String enabled = t(cfg("ranger-" + plugin + "-plugin-properties", "ranger-" + plugin + "-plugin-enabled"));
+        if (!"yes".equalsIgnoreCase(enabled) && !"true".equalsIgnoreCase(enabled)) return null;
+        String name = t(cfg("ranger-" + plugin + "-security", "ranger.plugin." + type + ".service.name"));
+        return name.isEmpty() || name.contains("{{") ? cluster + suffix : name;
+    }
+
     private static String t(String s) { return s == null ? "" : s.trim(); }
     private static String nullIfBlank(String s) { return blank(s) ? null : s.trim(); }
 }

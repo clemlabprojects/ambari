@@ -78,6 +78,12 @@ import com.google.inject.Inject;
  * (comma-separated) the administrators of the service and takes that status back from {@code revokeUserNames} and
  * {@code revokeGroups}; it needs no access type, resources or policy name.
  *
+ * <p>With {@code namedPolicies} (a JSON array of policies) and/or {@code removeNamedPolicies} (a JSON array of names),
+ * the request keeps those policies of the service by their name: created, updated or deleted, nothing else touched;
+ * with {@code serviceType} the service must be of that type, and {@code ownerMarker} names the owner every policy
+ * carries in its description: a stored policy without it is never changed. It takes no user, group, access type or resources of its
+ * own. An Ambari server older than this mode refuses the properties, so a caller is never misread.
+ *
  * <p>Because the grant is made with those administrator credentials, only cluster administrators
  * of the cluster named in the request may ask for it.
  *
@@ -134,6 +140,15 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
     private static final String PROPERTY_REVOKE_GROUPS         = "revokeGroups";
     private static final String PROPERTY_REVOKE_GROUPS_NS      = "RangerPolicy/revokeGroups";
 
+    private static final String PROPERTY_NAMED_POLICIES        = "namedPolicies";
+    private static final String PROPERTY_NAMED_POLICIES_NS     = "RangerPolicy/namedPolicies";
+    private static final String PROPERTY_REMOVE_NAMED          = "removeNamedPolicies";
+    private static final String PROPERTY_REMOVE_NAMED_NS       = "RangerPolicy/removeNamedPolicies";
+    private static final String PROPERTY_SERVICE_TYPE          = "serviceType";
+    private static final String PROPERTY_SERVICE_TYPE_NS       = "RangerPolicy/serviceType";
+    private static final String PROPERTY_OWNER_MARKER          = "ownerMarker";
+    private static final String PROPERTY_OWNER_MARKER_NS       = "RangerPolicy/ownerMarker";
+
     private static final String PROPERTY_CONTEXT               = "context";
     private static final String PROPERTY_CONTEXT_NS            = "RequestInfo/context";
 
@@ -163,7 +178,11 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
                 PROPERTY_SERVICE_ADMINS, PROPERTY_SERVICE_ADMINS_NS,
                 PROPERTY_USER_NAMES, PROPERTY_USER_NAMES_NS,
                 PROPERTY_REVOKE_USER_NAMES, PROPERTY_REVOKE_USER_NAMES_NS,
-                PROPERTY_REVOKE_GROUPS, PROPERTY_REVOKE_GROUPS_NS
+                PROPERTY_REVOKE_GROUPS, PROPERTY_REVOKE_GROUPS_NS,
+                PROPERTY_NAMED_POLICIES, PROPERTY_NAMED_POLICIES_NS,
+                PROPERTY_REMOVE_NAMED, PROPERTY_REMOVE_NAMED_NS,
+                PROPERTY_SERVICE_TYPE, PROPERTY_SERVICE_TYPE_NS,
+                PROPERTY_OWNER_MARKER, PROPERTY_OWNER_MARKER_NS
         );
         PROPERTY_IDS = Collections.unmodifiableSet(propertyIds);
 
@@ -299,6 +318,19 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
             String revokeGroups      = firstNonBlank(
                     stringValue(properties.get(PROPERTY_REVOKE_GROUPS)),
                     stringValue(properties.get(PROPERTY_REVOKE_GROUPS_NS)));
+            String namedPolicies     = firstNonBlank(
+                    stringValue(properties.get(PROPERTY_NAMED_POLICIES)),
+                    stringValue(properties.get(PROPERTY_NAMED_POLICIES_NS)));
+            String removeNamed       = firstNonBlank(
+                    stringValue(properties.get(PROPERTY_REMOVE_NAMED)),
+                    stringValue(properties.get(PROPERTY_REMOVE_NAMED_NS)));
+            String serviceType       = firstNonBlank(
+                    stringValue(properties.get(PROPERTY_SERVICE_TYPE)),
+                    stringValue(properties.get(PROPERTY_SERVICE_TYPE_NS)));
+            String ownerMarker       = firstNonBlank(
+                    stringValue(properties.get(PROPERTY_OWNER_MARKER)),
+                    stringValue(properties.get(PROPERTY_OWNER_MARKER_NS)));
+            boolean named            = StringUtils.isNotBlank(namedPolicies) || StringUtils.isNotBlank(removeNamed);
             if (StringUtils.isBlank(accessTypes) && policyType != 0) {
                 accessTypes = "select";
             }
@@ -309,7 +341,16 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
             if (StringUtils.isBlank(rangerServiceName)) {
                 throw new SystemException("rangerServiceName is required");
             }
-            if (serviceAdmins) {
+            if (named && StringUtils.isBlank(ownerMarker)) {
+                throw new SystemException("namedPolicies and removeNamedPolicies need the ownerMarker of the policies");
+            }
+            if (named) {
+                if (serviceAdmins || revoke || policyType != 0 || StringUtils.isNotBlank(userName)
+                        || StringUtils.isNotBlank(groups)) {
+                    throw new SystemException("namedPolicies cannot be combined with serviceAdmins, revoke, a policyType,"
+                            + " userName or groups");
+                }
+            } else if (serviceAdmins) {
                 if (revoke || policyType != 0) {
                     throw new SystemException("serviceAdmins cannot be combined with revoke or a policyType");
                 }
@@ -335,13 +376,13 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
             if (ownedPolicyOnly && !revoke) {
                 throw new SystemException("ownedPolicyOnly applies to a revoke only");
             }
-            if (!serviceAdmins && StringUtils.isBlank(accessTypes)) {
+            if (!serviceAdmins && !named && StringUtils.isBlank(accessTypes)) {
                 throw new SystemException("accessTypes is required");
             }
-            if (!serviceAdmins && StringUtils.isBlank(resourcesJson)) {
+            if (!serviceAdmins && !named && StringUtils.isBlank(resourcesJson)) {
                 throw new SystemException("resourcesJson is required");
             }
-            if (!serviceAdmins && StringUtils.isBlank(policyNameHint)) {
+            if (!serviceAdmins && !named && StringUtils.isBlank(policyNameHint)) {
                 throw new SystemException("policyNameHint is required");
             }
 
@@ -355,6 +396,12 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
                 commandParameters.put("rangerServiceName", rangerServiceName);
                 if (StringUtils.isNotBlank(userName)) {
                     commandParameters.put("userName", userName);
+                }
+                if (named) {
+                    putIfNotBlank(commandParameters, "namedPolicies", namedPolicies);
+                    putIfNotBlank(commandParameters, "removeNamedPolicies", removeNamed);
+                    putIfNotBlank(commandParameters, "serviceType", serviceType);
+                    putIfNotBlank(commandParameters, "ownerMarker", ownerMarker);
                 }
                 if (serviceAdmins) {
                     commandParameters.put("serviceAdmins", "true");
@@ -414,7 +461,8 @@ public class RangerPolicyResourceProvider extends AbstractControllerResourceProv
                         cluster.getClusterName(),
                         new ServiceComponentHostServerActionEvent(null, System.currentTimeMillis()),
                         commandParameters,
-                        serviceAdmins ? "Ensure Ranger service administrators"
+                        named ? "Ensure named Ranger policies"
+                                : serviceAdmins ? "Ensure Ranger service administrators"
                                 : revoke ? "Revoke Ranger access" : "Ensure Ranger policy",
                         managementController.findConfigurationTagsWithOverrides(cluster, null, null),
                         timeoutSeconds,

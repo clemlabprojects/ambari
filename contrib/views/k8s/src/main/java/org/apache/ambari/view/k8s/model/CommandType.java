@@ -379,4 +379,17 @@ public enum CommandType {
      * into a K8s Secret the chart can mount.
      */
     INGRESS_TLS_EXTERNAL_SECRET,
+
+    /**
+     * Keeps the Ranger policies a definition's {@code platformGrants} gives the release (by name: created, updated,
+     * untouched), and deletes those an earlier deploy made and the release no longer needs.
+     */
+    PLATFORM_GRANTS_POLICIES,
+
+    /**
+     * Writes the cluster settings and Ambari's trusted proxy a definition's {@code platformGrants} gives the release
+     * (only what differs), then restarts the components left with outdated settings of the services the operator did
+     * not untick.
+     */
+    PLATFORM_GRANTS_SETTINGS,
 }

@@ -47,4 +47,9 @@ describe('deployFormValues', () => {
 
     expect(sent).toEqual({ _atlasRestartAuthorized: 'true' });
   });
+
+  it('names the services left unticked in the restart dialog, and only those', () => {
+    expect(deployFormValues({ _platformRestartDeclined: 'HDFS' }, true)).toEqual({ _atlasRestartAuthorized: 'true' });
+    expect(deployFormValues({}, true, ['OZONE', 'RANGER'])._platformRestartDeclined).toBe('OZONE,RANGER');
+  });
 });
