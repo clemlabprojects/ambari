@@ -18,7 +18,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Modal, Alert, Collapse, Progress, Typography, Space, Button, Spin, Tree, Tag, message } from 'antd';
-import { LoadingOutlined, CheckCircleTwoTone, CloseCircleTwoTone, ClockCircleOutlined } from '@ant-design/icons';
+import { LoadingOutlined, CheckCircleTwoTone, CloseCircleTwoTone, ClockCircleOutlined, StopTwoTone } from '@ant-design/icons';
 import { cancelCommand, resumeCommand, getCommandStatus, listCommands, listChildCommands, refreshDependencies, getCommandLogs, type CommandStatus } from '../../api/client';
 import { describeGitOps, gitOpsResult, operationNotices, waitingForMerge } from './operationOutcome';
 
@@ -39,6 +39,28 @@ type BackgroundOperationsModalProps = {
  * A step in an operation's plan, stored as PLAIN DATA (not pre-rendered JSX) so it can be merged in
  * place across refreshes. `key` is the command id and never changes for a given step.
  */
+/** The colour of an operation that was aborted: it neither failed nor succeeded, and it is not running. */
+export const CANCELLED_COLOR = '#faad14';
+
+/** The backend says CANCELED; older ones said CANCELLED. */
+export const isCancelledState = (state?: string) => state === 'CANCELED' || state === 'CANCELLED';
+
+/** How a step of an aborted operation is shown: what had not ended did not run to its end. */
+export const stepStateOfCancelled = (state?: string) =>
+  (state === 'SUCCEEDED' || state === 'FAILED' || isCancelledState(state)) ? state : 'CANCELED';
+
+/**
+ * The look of a state: the tag's colour, the progress bar's status and, when the default is not right, its colour.
+ * An aborted operation is yellow and its bar stands still; only an operation that is pending or running is blue with a
+ * moving bar.
+ */
+export const operationLook = (state?: string): { color: string; progress: 'exception' | 'success' | 'normal' | 'active'; stroke?: string } => {
+  if (state === 'FAILED') return { color: 'red', progress: 'exception' };
+  if (state === 'SUCCEEDED') return { color: 'green', progress: 'success' };
+  if (isCancelledState(state)) return { color: 'gold', progress: 'normal', stroke: CANCELLED_COLOR };
+  return { color: 'blue', progress: 'active' };
+};
+
 type StepNode = {
   key: string;
   message: string;
@@ -492,19 +514,25 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
     }
   };
 
-  const stateColor = (s?: string) => s === 'FAILED' ? 'red' : s === 'SUCCEEDED' ? 'green' : 'blue';
-  const progressStatus = (s?: string) => s === 'FAILED' ? 'exception' : s === 'SUCCEEDED' ? 'success' : 'active';
+  const stateColor = (s?: string) => operationLook(s).color;
+  const progressStatus = (s?: string) => operationLook(s).progress;
+  const progressStroke = (s?: string) => operationLook(s).stroke;
 
   // Render StepNode data → antd Tree nodes. Keys are stable command ids so antd reconciles in place
   // (no remount / no lost expansion) across refreshes — only each title's status/percent changes.
   const stepIcon = (state?: string) => {
     if (state === 'SUCCEEDED') return <CheckCircleTwoTone twoToneColor="#52c41a" />;
     if (state === 'FAILED') return <CloseCircleTwoTone twoToneColor="#ff4d4f" />;
+    if (isCancelledState(state)) return <StopTwoTone twoToneColor={CANCELLED_COLOR} />;
     if (state === 'RUNNING') return <LoadingOutlined style={{ color: 'var(--accent, #1677ff)' }} />;
     return <ClockCircleOutlined style={{ color: 'var(--ink-dim, #8a97a9)' }} />; // PENDING / other
   };
 
-  const stepToTreeData = (nodes: StepNode[]): any[] => nodes.map((n) => ({
+  // The steps an aborted operation never ran, or was running when it stopped, are shown stopped too: nothing of an
+  // operation that has ended is still in progress.
+  const stepToTreeData = (nodes: StepNode[], operationCancelled = false): any[] => nodes.map((raw) => {
+    const n = operationCancelled ? { ...raw, state: stepStateOfCancelled(raw.state) } : raw;
+    return ({
     key: n.key,
     // width:100% + right-aligned fixed columns → the state Tag and progress bar line up on the panel's
     // right edge at EVERY tree depth (paired with the .bgops-steps CSS that makes the node fill the row).
@@ -514,11 +542,11 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
         <span style={{ fontSize: 14, lineHeight: 1 }}>{stepIcon(n.state)}</span>
         <Typography.Text ellipsis title={n.message} style={{ minWidth: 0, fontWeight: 500 }}>{n.message}</Typography.Text>
         <Tag color={stateColor(n.state)} style={{ margin: 0, textAlign: 'center', width: '100%' }}>{n.state}</Tag>
-        <Progress percent={n.percent} size="small" status={progressStatus(n.state) as any} showInfo style={{ marginBottom: 0, width: 130 }} />
+        <Progress percent={n.percent} size="small" status={progressStatus(n.state) as any} strokeColor={progressStroke(n.state)} showInfo style={{ marginBottom: 0, width: 130 }} />
       </div>
     ),
-    children: n.children.length ? stepToTreeData(n.children) : undefined,
-  }));
+    children: n.children.length ? stepToTreeData(n.children, operationCancelled) : undefined,
+  }); });
 
   // Accordion toggle: opening a panel loads its steps + logs; closing clears the selection so the
   // 2s poller stops tailing it.
@@ -611,7 +639,7 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
                 className="bgops-steps"
                 defaultExpandAll
                 selectable={false}
-                treeData={stepToTreeData(steps)}
+                treeData={stepToTreeData(steps, isCancelledState(op.state))}
               />
             ) : (
               <Typography.Text type="secondary">{running ? 'Planning steps…' : 'No steps available.'}</Typography.Text>
@@ -687,7 +715,7 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
                       whether or not it has an action. */}
                   <div style={{ display: 'grid', gridTemplateColumns: '120px 150px 190px 96px', columnGap: 12, alignItems: 'center', flexShrink: 0 }}>
                   <Tag color={stateColor(op.state)} style={{ margin: 0, width: '100%', textAlign: 'center' }}>{op.state}</Tag>
-                  <Progress percent={displayPercent(op)} size="small" status={progressStatus(op.state) as any} style={{ width: '100%', marginBottom: 0 }} />
+                  <Progress percent={displayPercent(op)} size="small" status={progressStatus(op.state) as any} strokeColor={progressStroke(op.state)} style={{ width: '100%', marginBottom: 0 }} />
                   <Typography.Text type="secondary" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{formatTimestamp(op.updatedAt)}</Typography.Text>
                   {(op.state === 'RUNNING' || op.state === 'PENDING') ? (
                     <Button size="small" danger block onClick={async (e) => {

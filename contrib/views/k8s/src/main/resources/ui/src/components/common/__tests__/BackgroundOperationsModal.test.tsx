@@ -31,7 +31,7 @@ import {
   cancelCommand
 } from '../../../api/client';
 
-import BackgroundOperationsModal from '../BackgroundOperationsModal';
+import BackgroundOperationsModal, { operationLook, stepStateOfCancelled, CANCELLED_COLOR } from '../BackgroundOperationsModal';
 
 describe('BackgroundOperationsModal', () => {
   beforeEach(() => {
@@ -299,6 +299,40 @@ describe('BackgroundOperationsModal', () => {
 
       expect(onAutoClose).not.toHaveBeenCalled();
     }, 15000);
+  });
+
+  describe('an aborted operation', () => {
+    it('is yellow and its progress stands still, whichever spelling the backend uses', () => {
+      for (const state of ['CANCELED', 'CANCELLED']) {
+        expect(operationLook(state)).toEqual({ color: 'gold', progress: 'normal', stroke: CANCELLED_COLOR });
+      }
+      // Only an operation that is pending or running is blue with a moving bar.
+      expect(operationLook('RUNNING')).toEqual({ color: 'blue', progress: 'active' });
+      expect(operationLook('PENDING')).toEqual({ color: 'blue', progress: 'active' });
+      expect(operationLook('FAILED')).toEqual({ color: 'red', progress: 'exception' });
+      expect(operationLook('SUCCEEDED')).toEqual({ color: 'green', progress: 'success' });
+    });
+
+    it('shows as stopped the steps that had not ended, and keeps those that had', () => {
+      expect(stepStateOfCancelled('RUNNING')).toBe('CANCELED');
+      expect(stepStateOfCancelled('PENDING')).toBe('CANCELED');
+      expect(stepStateOfCancelled(undefined)).toBe('CANCELED');
+      expect(stepStateOfCancelled('SUCCEEDED')).toBe('SUCCEEDED');
+      expect(stepStateOfCancelled('FAILED')).toBe('FAILED');
+    });
+
+    it('renders its tag in yellow and a bar that is not active', async () => {
+      (listCommands as jest.Mock).mockResolvedValue([
+        { id: 'c1', state: 'CANCELED', message: 'Install trino', percent: 40, updatedAt: '2026-12-11T15:20:00Z' },
+      ]);
+      (getCommandStatus as jest.Mock).mockResolvedValue({ id: 'c1', state: 'CANCELED', message: 'Install trino', percent: 40 });
+      render(<BackgroundOperationsModal open onClose={() => {}} />);
+      const tag = await screen.findByText('CANCELED');
+      expect(tag.className).toContain('ant-tag-gold');
+      expect(tag.className).not.toContain('ant-tag-blue');
+      expect(document.querySelector('.ant-progress-status-active')).toBeNull();
+      expect(document.querySelector('.ant-progress-status-normal')).not.toBeNull();
+    });
   });
 
   describe('Abort', () => {
