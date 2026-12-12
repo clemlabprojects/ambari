@@ -47,6 +47,14 @@ export function uninstallFollowUps(notes: UninstallNotes | undefined): Uninstall
     || (objects.kept || []).length > 0)) {
     out.push({ title: 'Objects KDPS created for the release', text: objects.note || kdpsObjectsText(objects) });
   }
+  const kept = notes?.keptOnUninstall;
+  if (kept && ((kept.kept || []).length > 0 || (kept.removed || []).length > 0 || (kept.left || []).length > 0)) {
+    const lines: string[] = [];
+    (kept.kept || []).forEach((k) => lines.push(`Kept ${k}: a release of the same name installed again in this namespace uses it.`));
+    (kept.removed || []).forEach((r) => lines.push(`Deleted ${r}.`));
+    (kept.left || []).forEach((l) => lines.push(`Could not delete ${l.object} (${l.reason})${l.command ? `: ${l.command}` : ''}`));
+    out.push({ title: 'Kept on uninstall', text: lines.join('\n') });
+  }
   const external = notes?.externalCleanup;
   if (external && ((external.removed || []).length > 0 || (external.left || []).length > 0
     || (external.kept || []).length > 0)) {

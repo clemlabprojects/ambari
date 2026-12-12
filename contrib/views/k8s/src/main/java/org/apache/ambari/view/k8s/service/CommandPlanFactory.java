@@ -806,6 +806,17 @@ public class CommandPlanFactory {
     }
 
     /**
+     * Plans the {@code POLARIS_DEFAULT_CATALOG_STORAGE} step. Queued before the chart is installed, so the Secret
+     * with the S3 key exists by the time the chart's catalog Job reads it.
+     */
+    public String createPolarisDefaultCatalogStorage(CommandEntity rootCommand, Map<String, Object> params) {
+        return queueAtlasFederationStep(rootCommand, params,
+                CommandType.POLARIS_DEFAULT_CATALOG_STORAGE,
+                "Polaris: prepare the object store of the default catalog",
+                "-polaris-catalog-storage-");
+    }
+
+    /**
      * Plans the {@code DBT_PUBLISH_AIRFLOW_DAG} step. Queued after the chart is installed, because
      * the DAG refers to the scheduled-run template the chart creates.
      */

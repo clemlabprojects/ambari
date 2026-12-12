@@ -325,6 +325,12 @@ public enum CommandType {
      * Airflow already watches. Replayable: the DAG text is derived from the release, so an
      * unchanged re-install rewrites identical content and produces no commit.
      */
+    /**
+     * Prepares the object store of the default catalog of a Polaris release KDPS installs, before the chart: the
+     * bucket, the S3 key (the operator's, the platform context's, or one the Ambari-managed cluster makes for the
+     * release on Ozone) and the Secret the chart's catalog Job reads it from.
+     */
+    POLARIS_DEFAULT_CATALOG_STORAGE,
     DBT_PUBLISH_AIRFLOW_DAG,
     RANGER_POLICY_GRANT_TRINO_IMPERSONATE,
 

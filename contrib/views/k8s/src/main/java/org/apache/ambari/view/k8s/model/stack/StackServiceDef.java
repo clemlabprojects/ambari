@@ -370,6 +370,16 @@ public class StackServiceDef {
     public List<Map<String, Object>> replayableActions;
 
     /**
+     * Objects the chart leaves in place when the release is uninstalled ({@code helm.sh/resource-policy: keep}), such as
+     * Polaris' CloudNativePG database, so that a release installed again under the same name finds its data. Each entry:
+     * {@code {"key": ..., "label": ..., "help": ..., "group": ..., "version": ..., "plural": ..., "kind": ...,
+     * "nameTemplate": "{{releaseName}}-db", "whenValuesTrue": ["<values path>", ...]}}. The uninstall confirmation offers
+     * to keep each one that the release's deployed values say exists and is kept (kept by default); one the operator
+     * chooses not to keep is deleted after the release. See {@code KeptOnUninstall}.
+     */
+    public List<Map<String, Object>> keptOnUninstall;
+
+    /**
      * Settings of the service's Flux HelmRelease in GitOps mode: {@code {"timeout": "20m"}} is how long Flux lets Helm
      * install or upgrade the release and wait for it to be ready, a Go duration such as {@code 600s}, {@code 20m} or
      * {@code 1h30m}. Absent, a HelmRelease gets the 15 minutes a direct deploy gives Helm. Set it for a chart that

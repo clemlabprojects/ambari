@@ -6732,6 +6732,7 @@ public class CommandService {
         // before anything is prepared for it: its pods would never be admitted, and the install would only time out.
         // The catalog already hides it there; this also covers a deploy sent straight to the API.
         checkSupportedPlatform(request);
+        checkOpenShiftOperators(request);
         checkServiceInRelease(request);
         // A Helm call KDPS started on the release, canceled or not, may still be running. Refuse before anything
         // is done: planning the deploy already rewrites the release's TLS and truststore Secrets and its Hadoop
@@ -7497,6 +7498,39 @@ public class CommandService {
         StackServiceDef def = serviceDefinition(request.getServiceKey());
         if (def == null || def.platforms == null || def.platforms.isEmpty()) return;
         String problem = unsupportedPlatformProblem(def, request.getServiceKey(), kubernetesService.isOpenShiftCluster());
+        if (problem != null) {
+            LOG.warn("Deploy of {} as {}/{} refused: {}", request.getServiceKey(), request.getNamespace(),
+                    request.getReleaseName(), problem);
+            throw new IllegalStateException(problem);
+        }
+    }
+
+    /**
+     * Refuses, on OpenShift, a deploy that needs an operator KDPS does not install there and that is missing: a
+     * dependency with {@code skipOnOpenShift} and {@code openShiftOperator: {"crd": ..., "message": ...}}, needed by the
+     * release ({@code onlyWhenValueTrue}). Without it Helm would fail later on a kind the cluster does not know.
+     *
+     * @throws IllegalStateException with the dependency's message when the operator's CRD is not served
+     */
+    @SuppressWarnings("unchecked")
+    void checkOpenShiftOperators(HelmDeployRequest request) {
+        StackServiceDef def = serviceDefinition(request.getServiceKey());
+        if (def == null || def.dependencies == null || def.dependencies.isEmpty()) return;
+        String problem = null;
+        for (Object raw : def.dependencies.values()) {
+            if (!(raw instanceof Map<?, ?> spec) || !(spec.get("openShiftOperator") instanceof Map<?, ?> operator)) continue;
+            String when = stringValue(spec.get("onlyWhenValueTrue"));
+            if (!when.isBlank() && !"true".equalsIgnoreCase(stringValue(
+                    ConfigResolutionService.getByDottedPath(request.getValues(), when)))) continue;
+            String crd = stringValue(operator.get("crd"));
+            if (crd.isBlank()) continue;
+            if (problem == null && !kubernetesService.isOpenShiftCluster()) return;
+            if (!kubernetesService.crdExists(crd)) {
+                problem = stringValue(operator.get("message"));
+                if (problem.isBlank()) problem = "The operator serving " + crd + " is not installed on this OpenShift cluster.";
+                break;
+            }
+        }
         if (problem != null) {
             LOG.warn("Deploy of {} as {}/{} refused: {}", request.getServiceKey(), request.getNamespace(),
                     request.getReleaseName(), problem);
@@ -10236,6 +10270,39 @@ public class CommandService {
             throw refused;
         }
 
+        // 2quinquies. A Polaris release KDPS installs: the object store of its default catalog (bucket, S3 key, the
+        // Secret the chart's catalog Job reads) is prepared before the chart is installed. Declared by the service
+        // definition (platformOps op=polaris.defaultCatalogStorage) and gated on its toggle.
+        {
+            Map<String, Object> fvCatalog = (params.get("formValues") instanceof Map)
+                    ? (Map<String, Object>) params.get("formValues") : null;
+            StackServiceDef catalogDef = request.getServiceKey() == null || request.getServiceKey().isBlank() ? null
+                    : new StackDefinitionService(this.ctx).getServiceDefinition(request.getServiceKey());
+            if (hasPlatformOp(catalogDef, PolarisCatalogStorage.PLATFORM_OP) && PolarisCatalogStorage.enabled(fvCatalog,
+                    platformOpWhen(catalogDef, PolarisCatalogStorage.PLATFORM_OP, PolarisCatalogStorage.ENABLED_FIELD))) {
+                Map<String, Object> sp = PolarisCatalogStorage.stepParams(fvCatalog, request.getReleaseName(),
+                        request.getNamespace(), request.getServiceKey());
+                if (params.get("_cluster") != null) sp.put("_cluster", params.get("_cluster"));
+                if (params.get("_baseUri") != null) sp.put("_baseUri", params.get("_baseUri"));
+                if (params.get("_callerHeaders") != null) sp.put("_callerHeaders", params.get("_callerHeaders"));
+                org.apache.ambari.view.k8s.model.ResolvedContext catalogCtx = null;
+                try {
+                    catalogCtx = resolvePlatformContextForStep(sp);
+                } catch (Exception e) {
+                    LOG.warn("Polaris default catalog: could not resolve the platform context ({}); the object store"
+                            + " is taken from the form alone.", e.toString());
+                }
+                PolarisCatalogStorage.chartOverrides(sp, catalogCtx == null ? null : catalogCtx.getResolvedFields())
+                        .forEach((path, value) -> this.commandUtils.addOverride(params, path, value));
+                rootCommand.setParamsJson(gson.toJson(params));
+                childCommands.add(this.commandPlanFactory.createPolarisDefaultCatalogStorage(rootCommand, sp));
+                rootCommand.setChildListJson(gson.toJson(childCommands));
+                store(rootCommand);
+                LOG.info("Queued POLARIS_DEFAULT_CATALOG_STORAGE for release '{}' in namespace '{}'.",
+                        request.getReleaseName(), request.getNamespace());
+            }
+        }
+
         // The release's generated credentials (an administrator password, the passwords of the bundled databases):
         // created now, before the Helm or GitOps steps are planned, so those steps get the Secrets' names.
         boolean credentialsApplied;
@@ -12349,6 +12416,10 @@ public class CommandService {
                 }
                 case POLARIS_PROVISION_CATALOG -> {
                     String result = provisionPolarisCatalog(childParams, root);
+                    if (result != null) childSt.setResultJson(result);
+                }
+                case POLARIS_DEFAULT_CATALOG_STORAGE -> {
+                    String result = preparePolarisDefaultCatalogStorage(childParams);
                     if (result != null) childSt.setResultJson(result);
                 }
                 case RANGER_POLICY_GRANT_TRINO_IMPERSONATE -> {
@@ -19627,6 +19698,162 @@ public class CommandService {
             }
         }
         return held;
+    }
+
+    /**
+     * Body of {@link CommandType#POLARIS_DEFAULT_CATALOG_STORAGE}: makes sure the default catalog of a Polaris release
+     * has a bucket and an S3 key, and writes the key to the Secret the chart's catalog Job reads
+     * ({@link PolarisCatalogStorage#secretName}). The key is, in this order: the one in the Secret the operator named
+     * (nothing is written then), the one typed in the wizard, one the Ambari-managed cluster makes for the release on
+     * its Ozone (the Polaris service's PROVISION_OZONE_BUCKET command, which also creates the bucket), the one entered
+     * on the platform context. Replayable: the bucket and identity are named after the release and namespace, and a
+     * key the Secret already holds for the same identity is set again, not replaced.
+     */
+    String preparePolarisDefaultCatalogStorage(Map<String, Object> childParams) throws Exception {
+        String releaseName = Objects.requireNonNull((String) childParams.get("releaseName"), "releaseName");
+        String namespace = Objects.requireNonNull((String) childParams.get("namespace"), "namespace");
+        org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(childParams);
+        Map<String, String> resolved = (rc != null && rc.getResolvedFields() != null)
+                ? rc.getResolvedFields() : Collections.emptyMap();
+
+        String formEndpoint = stringValue(childParams.get("s3Endpoint"));
+        PolarisProvisioningService.Request req = new PolarisProvisioningService.Request();
+        req.s3Endpoint = firstNonBlank(formEndpoint, resolved.get("ozone.s3Endpoint"));
+        req.s3Region = firstNonBlank((String) childParams.get("s3Region"), resolved.get("ozone.s3Region"), "us-east-1");
+        req.s3PathStyleAccess = !"false".equalsIgnoreCase(firstNonBlank(
+                (String) childParams.get("s3PathStyleAccess"), resolved.get("ozone.s3PathStyleAccess"), "true"));
+        String bucket = PolarisCatalogStorage.bucket(childParams);
+        req.baseLocation = "s3://" + bucket + "/";
+
+        String secretName = PolarisCatalogStorage.secretName(releaseName);
+        String operatorSecret = stringValue(childParams.get("s3CredentialSecret"));
+        String origin;
+        boolean writeSecret = true;
+        if (!operatorSecret.isBlank()) {
+            origin = "the Secret " + operatorSecret;
+            writeSecret = false;
+            req.s3AccessKeyId = kubernetesService.readOpaqueSecretKeyAsString(namespace, operatorSecret,
+                    PolarisCatalogStorage.ACCESS_KEY).orElse(null);
+            req.s3SecretAccessKey = kubernetesService.readOpaqueSecretKeyAsString(namespace, operatorSecret,
+                    PolarisCatalogStorage.SECRET_KEY).orElse(null);
+            if (req.s3AccessKeyId == null || req.s3SecretAccessKey == null) {
+                throw new IllegalStateException("Secret " + namespace + "/" + operatorSecret + " must hold the keys '"
+                        + PolarisCatalogStorage.ACCESS_KEY + "' and '" + PolarisCatalogStorage.SECRET_KEY
+                        + "' for the default catalog of release " + releaseName + ".");
+            }
+        } else if (!stringValue(childParams.get("s3AccessKeyId")).isBlank()) {
+            origin = "the key given in the wizard";
+            req.s3AccessKeyId = stringValue(childParams.get("s3AccessKeyId"));
+            req.s3SecretAccessKey = stringValue(childParams.get("s3SecretAccessKey"));
+        } else {
+            String cluster = (String) childParams.get("_cluster");
+            String baseUriStr = (String) childParams.get("_baseUri");
+            boolean managedCtx = rc == null || rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
+            // The cluster can only act on its own Ozone: an endpoint typed in the wizard is another store.
+            String contextEndpoint = stringValue(resolved.get("ozone.s3Endpoint"));
+            boolean clusterOzone = managedCtx && cluster != null && baseUriStr != null && !contextEndpoint.isBlank()
+                    && (formEndpoint.isBlank() || formEndpoint.equals(contextEndpoint));
+            AmbariActionClient ambari = null;
+            String whyNotCluster = null;
+            if (clusterOzone) {
+                ambari = new AmbariActionClient(ctx, java.net.URI.create(baseUriStr).resolve("/api/v1").toString(),
+                        cluster, AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
+                List<String> polarisHosts;
+                try {
+                    polarisHosts = ambari.getComponentHosts(cluster, "POLARIS", "POLARIS_SERVER");
+                } catch (Exception e) {
+                    polarisHosts = List.of();
+                }
+                if (polarisHosts == null || polarisHosts.isEmpty()) {
+                    ambari = null;
+                    whyNotCluster = "the cluster runs no Polaris service, whose command creates Ozone buckets and S3"
+                            + " identities for KDPS";
+                }
+            }
+            String contextKey = resolved.get("ozone.s3AccessKeyId");
+            if (ambari != null) {
+                origin = "an Ozone identity the cluster made for the release";
+                String realm = resolved.get("kerberos.realm");
+                String identity = PolarisProvisioningService.deterministicPrincipalName(releaseName, namespace);
+                String accessId = (realm == null || realm.isBlank()) ? identity : identity + "@" + realm;
+                String secret = kubernetesService.readOpaqueSecretKeyAsString(namespace, secretName,
+                        PolarisCatalogStorage.SECRET_KEY).orElse(null);
+                String heldAccess = kubernetesService.readOpaqueSecretKeyAsString(namespace, secretName,
+                        PolarisCatalogStorage.ACCESS_KEY).orElse(null);
+                if (!accessId.equals(heldAccess) || secret == null || secret.isBlank()) {
+                    byte[] rnd = new byte[30];
+                    new java.security.SecureRandom().nextBytes(rnd);
+                    secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(rnd);
+                }
+                Map<String, String> cmdParams = new LinkedHashMap<>();
+                cmdParams.put("kdps_bucket", bucket);
+                cmdParams.put("kdps_access_id", accessId);
+                cmdParams.put("kdps_s3_password", secret);
+                int reqId = ambari.submitCustomCommand("POLARIS", "POLARIS_SERVER", "PROVISION_OZONE_BUCKET", cmdParams,
+                        "KDPS: Ozone bucket " + bucket + " and S3 identity for release " + releaseName);
+                if (!ambari.waitUntilComplete(reqId, 10, java.util.concurrent.TimeUnit.MINUTES)) {
+                    throw new IllegalStateException("The cluster could not provision the Ozone bucket '" + bucket
+                            + "' for release " + releaseName + " (Ambari request " + reqId + " ended "
+                            + ambari.getRequestStatus(reqId) + "). See that request's task output in Ambari.");
+                }
+                req.s3AccessKeyId = accessId;
+                req.s3SecretAccessKey = secret;
+                req.bucketProvisioned = true;
+            } else if (contextKey != null && !contextKey.isBlank() && rc != null) {
+                origin = "the S3 key of the platform context";
+                req.s3AccessKeyId = contextKey;
+                req.s3SecretAccessKey = new ContextService(ctx).readSecret(rc.getId(), "s3SecretKey");
+            } else {
+                throw new IllegalStateException("No S3 key for the default catalog of release " + releaseName + ": "
+                        + (whyNotCluster != null ? whyNotCluster + ", and " : "")
+                        + "none is entered on the platform context or in the wizard. Give an access key and secret"
+                        + " key (or a Secret holding them) under 'Default catalog', or turn the default catalog off.");
+            }
+        }
+        if (req.s3AccessKeyId == null || req.s3AccessKeyId.isBlank()
+                || req.s3SecretAccessKey == null || req.s3SecretAccessKey.isBlank()) {
+            throw new IllegalStateException("The S3 key for the default catalog of release " + releaseName + " (" + origin
+                    + ") is incomplete: both an access key and a secret key are needed.");
+        }
+
+        boolean bucketCreated = req.bucketProvisioned;
+        String bucketWarning = null;
+        if (!req.bucketProvisioned) {
+            if (req.s3Endpoint == null || req.s3Endpoint.isBlank()) {
+                bucketWarning = "No S3 endpoint is set, so the store is AWS S3: KDPS did not create bucket '" + bucket
+                        + "'. It must exist and the key must be allowed to write to it.";
+            } else {
+                try {
+                    bucketCreated = new PolarisProvisioningService(java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(15)).build()).ensureBucket(req);
+                } catch (Exception e) {
+                    bucketWarning = "Could not create bucket '" + bucket + "' on " + req.s3Endpoint + " ("
+                            + reasonOf(e) + "). Create it, or check the key and the endpoint's certificate; the"
+                            + " catalog is created regardless and fails on its first table until the bucket exists.";
+                    LOG.warn("Polaris default catalog of {}/{}: {}", namespace, releaseName, bucketWarning);
+                }
+            }
+        }
+
+        if (writeSecret) {
+            kubernetesService.createNamespace(namespace);
+            Map<String, byte[]> data = new LinkedHashMap<>();
+            data.put(PolarisCatalogStorage.ACCESS_KEY, req.s3AccessKeyId.getBytes(StandardCharsets.UTF_8));
+            data.put(PolarisCatalogStorage.SECRET_KEY, req.s3SecretAccessKey.getBytes(StandardCharsets.UTF_8));
+            kubernetesService.createOrUpdateOpaqueSecret(namespace, secretName, data,
+                    KdpsReleaseObjects.labels(releaseName), KdpsReleaseObjects.annotations(namespace));
+        }
+        LOG.info("Polaris default catalog of {}/{}: bucket '{}' ({}), key from {}, endpoint {}.", namespace, releaseName,
+                bucket, bucketCreated ? "created" : "not created here", origin,
+                req.s3Endpoint == null || req.s3Endpoint.isBlank() ? "AWS S3" : req.s3Endpoint);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("bucket", bucket);
+        result.put("bucketCreated", bucketCreated);
+        result.put("keyFrom", origin);
+        result.put("secret", writeSecret ? secretName : operatorSecret);
+        if (bucketWarning != null) putWarnings(result, List.of(bucketWarning));
+        return gson.toJson(result);
     }
 
     static final String S3_KEY_FROM_OPERATOR = "operator";

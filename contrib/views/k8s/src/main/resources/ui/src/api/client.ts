@@ -1788,6 +1788,23 @@ export interface UninstallNotes {
   kdpsObjectsCleanup?: KdpsObjectsCleanup;
   /** What became of what KDPS registered for the release outside Kubernetes (Ranger access, Atlas, Ranger TagSync, ...). */
   externalCleanup?: ExternalCleanupReport;
+  /** What the chart left in place on purpose (a database, say): kept, removed on request, or left with the command. */
+  keptOnUninstall?: KeptOnUninstallReport;
+}
+
+/** What the uninstall did with what the chart leaves in place, as `<Kind>/<name>`. */
+export interface KeptOnUninstallReport {
+  kept: string[];
+  removed: string[];
+  left: KdpsObjectLeftover[];
+}
+
+/** Something the chart of a release leaves in place when it is uninstalled, which the confirmation offers to keep. */
+export interface KeptOnUninstallEntry {
+  key: string;
+  label: string;
+  help?: string;
+  object: string;
 }
 
 /** How far the uninstall of a release goes outside Kubernetes. */
@@ -1890,6 +1907,15 @@ export async function getPlatformGrantsRemoval(name: string, namespace: string, 
     ambariChanges: Array.isArray(body?.ambariChanges) ? body.ambariChanges : [],
     refusal: typeof body?.refusal === 'string' ? body.refusal : undefined,
   };
+}
+
+/** What the chart of a release leaves in place on uninstall; empty when nothing or when it cannot be read. */
+export async function getReleaseKeptOnUninstall(name: string, namespace: string, cluster?: string): Promise<KeptOnUninstallEntry[]> {
+  const url = `${API_BASE_URL}${onCluster(`/helm/release/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/kept-on-uninstall`, cluster)}`;
+  const response = await apiFetch(url, { method: 'GET' });
+  if (!response.ok) return [];
+  const body: any = await response.json().catch(() => ({}));
+  return Array.isArray(body?.entries) ? body.entries : [];
 }
 
 /**

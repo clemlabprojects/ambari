@@ -1,0 +1,1325 @@
+{
+  "label": "Polaris",
+  "chart": "polaris",
+  "secretName": "registry-credentials",
+  "version": "0.1.2",
+  "requiredChartVersion": ">=0.1.2",
+  "description": "Apache Polaris, the Iceberg REST catalog: one catalog service for Trino, Spark and Flink, with its Console and its MCP server. Authorization by Polaris roles or by the platform's Ranger.",
+  "releaseNameValues": [
+    "fullnameOverride"
+  ],
+  "dynamicValues": [
+    "AMBARI_KERBEROS_REALM:global.security.kerberos.realm",
+    "AMBARI_OIDC_REALM:global.security.auth.oidc.realm",
+    "AMBARI_OIDC_ISSUER_URL:global.security.auth.oidc.issuerUrl"
+  ],
+  "dependencies": {
+    "kerberos-keytab-mutating-webhook": {
+      "fullnameOverride": "keytab-webhook",
+      "secretName": "regcred",
+      "chart": "kerberos-keytab-mutating-webhook",
+      "chartVersion": "0.2.0",
+      "imageTag": "1.0.0.10",
+      "imageRepository": "registry.clemlab.com/clemlabprojects",
+      "namespace": "ambari-mutating-webhooks",
+      "imageGlobalRegistryProperty": "global.imageRegistry",
+      "crds": [],
+      "dynamicValues": [
+        "AMBARI_KERBEROS_REALM:backend.krbRealm"
+      ],
+      "isWebhook": true,
+      "serviceAccounts": [
+        "kerberos-keytab-mutating-webhook"
+      ]
+    },
+    "cloudnative-pg": {
+      "_comment": "The CloudNativePG operator, for a Polaris database of its own (persistence.cnpg.enabled). Installed once per cluster and reused: skipped when an operator already serves its CRD. On OpenShift it comes from OperatorHub; the deploy is refused there while it is missing.",
+      "secretName": "regcred",
+      "chart": "cloudnative-pg",
+      "chartVersion": "0.30.0",
+      "imageTag": "1.31.0",
+      "imageRepository": "registry.clemlab.com/clemlabprojects",
+      "imageGlobalRegistryProperty": "global.imageRegistry",
+      "namespace": "cnpg-system",
+      "onlyWhenValueTrue": "persistence.cnpg.enabled",
+      "skipIfReleaseExists": true,
+      "skipIfCrdExists": "clusters.postgresql.cnpg.io",
+      "skipOnOpenShift": true,
+      "openShiftOperator": {
+        "crd": "clusters.postgresql.cnpg.io",
+        "message": "This Polaris release keeps its database in a CloudNativePG cluster, and the CloudNativePG operator is not installed on this OpenShift cluster. Install 'CloudNativePG' from OperatorHub (all namespaces), or choose an existing PostgreSQL under 'Database'."
+      },
+      "crds": [
+        "clusters.postgresql.cnpg.io"
+      ],
+      "serviceAccounts": [
+        "cloudnative-pg"
+      ]
+    }
+  },
+  "oidc": [
+    {
+      "key": "polaris",
+      "_comment": "The server's own client: Polaris validates the identity provider's tokens beside its own (authentication type mixed). First entry: it wires global.security.auth.*.",
+      "clientIdTemplate": "{{releaseName}}-{{namespace}}",
+      "secretNameTemplate": "{{releaseName}}-oidc-client",
+      "redirectUriTemplate": "https://{{ingressHost}}/",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "enabled": true
+    },
+    {
+      "key": "console",
+      "_comment": "The Console is a browser application: a public client (authorization code with PKCE). The chart reads its id from the Secret (console.oidc.secretRef.name).",
+      "clientIdTemplate": "{{releaseName}}-console-{{namespace}}",
+      "secretNameTemplate": "{{releaseName}}-console-oidc-client",
+      "redirectUriTemplate": "https://{{ingressHost}}/*",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "enabled": true
+    }
+  ],
+  "ranger": {
+    "ranger-plugin-settings": {
+      "type": "ranger-plugin-settings",
+      "serviceAdmins": {
+        "usersField": "ranger.adminUsers",
+        "groupsField": "ranger.adminGroups",
+        "_users": "Polaris' bootstrap principal: the chart's catalog Job and the first administrator act as it.",
+        "users": [
+          "root"
+        ],
+        "pluginPrincipal": false
+      },
+      "repository_name_property": "ranger.serviceName",
+      "service_type": "polaris",
+      "extraConfigs": []
+    },
+    "ranger-polaris-security": {
+      "service_type": "polaris",
+      "krb5_princ_srv": "polaris",
+      "krb5_keytab_path": "/etc/security/keytabs/service.keytab",
+      "ranger_policymgr_file": "/etc/polaris/ranger/conf/ranger-policymgr-ssl.xml",
+      "helm_values_ranger_policymgr_file": "ranger.policymgrssl_path",
+      "type": "ranger-security",
+      "cm_name": "{{releaseName}}-ranger-polaris-security",
+      "cm_type": "config-map",
+      "helm_values_property": "ranger.securityConfigMapName",
+      "plugin_username": "polaris_ranger_plugin_user",
+      "ranger_policycache_dir": "/var/lib/polaris/ranger/policycache",
+      "ranger_policycache_dir_helm_property": "ranger.policyCacheDir"
+    },
+    "ranger-polaris-audit": {
+      "service_type": "polaris",
+      "krb5_princ_srv": "polaris",
+      "type": "ranger-audit",
+      "cm_name": "{{releaseName}}-ranger-polaris-audit",
+      "cm_type": "config-map",
+      "helm_values_property": "ranger.auditConfigMapName"
+    },
+    "ranger-policymgr-ssl": {
+      "service_type": "polaris",
+      "type": "ranger-policymgr-ssl",
+      "cm_name": "{{releaseName}}-ranger-policymgr-ssl",
+      "cm_type": "config-map",
+      "helm_values_property": "ranger.policymgrSslConfigMapName",
+      "ranger_plugin_credential_provider_path": "/etc/polaris/ranger/cred",
+      "ranger_plugin_credential_provider_path_helm_prop": "ranger.cred.providerPath",
+      "ranger_plugin_credential_provider_file": "cred.jceks",
+      "ranger_plugin_credential_provider_file_helm_prop": "ranger.cred.providerFile",
+      "ranger_plugin_credential_provider_secretName": "{{releaseName}}-ranger-polaris-plugin-credential-provider",
+      "ranger_plugin_credential_provider_secretName_helm_prop": "ranger.cred.secretName"
+    },
+    "ranger-admin-truststore": {
+      "service_type": "polaris",
+      "type": "ranger-admin-truststore",
+      "cm_name": "{{releaseName}}-ranger-admin-truststore",
+      "cm_type": "secret",
+      "helm_values_property": "ranger.admin.ssl.truststore.secretName",
+      "truststore_password_secret_name": "{{releaseName}}-ranger-admin-ts-pass",
+      "truststore_password_helm_values_property": "ranger.admin.ssl.truststore.passwordSecretName",
+      "truststore_file_key": "truststore.jks",
+      "truststore_file_key_helm_values_property": "ranger.admin.ssl.truststore.fileKey",
+      "truststore_password_secret_key_value": "password",
+      "truststore_password_secret_key_name": "ranger.admin.ssl.truststore.passwordKey"
+    }
+  },
+  "kerberos": [
+    {
+      "key": "server",
+      "serviceName": "polaris",
+      "principalTemplate": "polaris-{{namespace}}@{{realm}}",
+      "_principalValuePath": "The principal the keytab was really issued for (KDPS shortens long names), which the Ranger plugin logs in as.",
+      "principalValuePath": "server.kerberos.principal",
+      "secretNameTemplate": "{{releaseName}}-keytab",
+      "keyNameInSecret": "service.keytab",
+      "mountPath": "/etc/security/keytabs"
+    }
+  ],
+  "endpoints": [
+    {
+      "id": "polaris-rest",
+      "label": "Iceberg REST catalog",
+      "description": "Catalog API of Polaris inside the cluster (clients add /api/catalog)",
+      "urlTemplate": "http://{{host}}:{{port}}",
+      "properties": {
+        "host": {
+          "source": "template",
+          "type": "string",
+          "template": "{{releaseName}}.{{namespace}}.svc.cluster.local"
+        },
+        "port": {
+          "source": "helm",
+          "type": "integer",
+          "path": "server.service.port"
+        }
+      }
+    }
+  ],
+  "mounts": [],
+  "variables": [
+    {
+      "name": "ingressEnabled",
+      "from": {
+        "type": "form",
+        "field": "ingress.enabled"
+      }
+    },
+    {
+      "name": "ingressClassName",
+      "from": {
+        "type": "form",
+        "field": "ingress.ingressClassName"
+      }
+    },
+    {
+      "name": "ingressHost",
+      "from": {
+        "type": "form",
+        "field": "ingress.host"
+      }
+    },
+    {
+      "name": "ingressTLSSecret",
+      "from": {
+        "type": "form",
+        "field": "ingress.tlsSecret"
+      }
+    },
+    {
+      "name": "ingressProxyBufferSize",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyBufferSize"
+      }
+    },
+    {
+      "name": "ingressProxyBuffersNumber",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyBuffersNumber"
+      }
+    },
+    {
+      "name": "ingressProxyBusyBuffersSize",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyBusyBuffersSize"
+      }
+    },
+    {
+      "name": "ingressProxyBodySize",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyBodySize"
+      }
+    },
+    {
+      "name": "ingressProxyReadTimeout",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyReadTimeout"
+      }
+    },
+    {
+      "name": "ingressProxyConnectTimeout",
+      "from": {
+        "type": "form",
+        "field": "ingress.tuning.proxyConnectTimeout"
+      }
+    },
+    {
+      "name": "routeIpWhitelist",
+      "from": {
+        "type": "form",
+        "field": "ingress.route.ipWhitelist"
+      }
+    },
+    {
+      "name": "namespace",
+      "from": {
+        "type": "form",
+        "field": "namespace"
+      }
+    },
+    {
+      "name": "releaseName",
+      "from": {
+        "type": "form",
+        "field": "releaseName"
+      }
+    },
+    {
+      "name": "ingressTLSSecretUpload",
+      "from": {
+        "type": "form",
+        "field": "ingress.tlsUpload.secretName"
+      }
+    },
+    {
+      "name": "ingressCertManagerIssuerName",
+      "from": {
+        "type": "form",
+        "field": "ingress.certManager.issuerName"
+      }
+    },
+    {
+      "name": "ingressCertManagerValidityDays",
+      "from": {
+        "type": "form",
+        "field": "ingress.certManager.validityDays"
+      }
+    },
+    {
+      "name": "ingressExternalSecretStoreName",
+      "from": {
+        "type": "form",
+        "field": "ingress.externalSecret.secretStoreName"
+      }
+    },
+    {
+      "name": "ingressExternalSecretRemoteKey",
+      "from": {
+        "type": "form",
+        "field": "ingress.externalSecret.remoteKey"
+      }
+    },
+    {
+      "name": "ingressExternalSecretRefreshInterval",
+      "from": {
+        "type": "form",
+        "field": "ingress.externalSecret.refreshInterval"
+      }
+    },
+    {
+      "name": "kerberos.enabled",
+      "template": "enabled"
+    }
+  ],
+  "bindings": [
+    {
+      "name": "ingress-setup",
+      "_description": "The host and certificate in the shape every KDPS chart takes (hosts[], tls[]). The chart routes the paths itself: /api to the server, /mcp to the MCP server, / to the Console.",
+      "targets": [
+        {
+          "path": "ingress.hosts[]",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": {
+              "host": "${ingressHost}",
+              "paths": [
+                {
+                  "path": "/",
+                  "pathType": "Prefix"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "path": "ingress.tls[]",
+          "skipIfVarEmpty": "ingressTLSSecret",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": {
+              "secretName": "${ingressTLSSecret}",
+              "hosts": [
+                "${ingressHost}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "openshift-route-allowlist",
+      "_description": "On OpenShift the chart copies ingress.annotations onto its Route; some clusters refuse a Route without this router annotation.",
+      "targets": [
+        {
+          "path": "ingress.annotations.haproxy\\.router\\.openshift\\.io/ip_whitelist",
+          "skipIfVarEmpty": "routeIpWhitelist",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${routeIpWhitelist}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "ingress-nginx-tuning",
+      "_description": "Backslash-escaped dots in the leaf key — the UI binding engine (bindings.ts:pathToParts) treats backslash-dot as a literal dot so the rendered values look like `ingress.annotations: { \"nginx.ingress.kubernetes.io/proxy-buffer-size\": \"...\" }`.",
+      "targets": [
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-buffer-size",
+          "skipIfVarEmpty": "ingressProxyBufferSize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyBufferSize}"
+          }
+        },
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-buffers-number",
+          "skipIfVarEmpty": "ingressProxyBuffersNumber",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyBuffersNumber}"
+          }
+        },
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-busy-buffers-size",
+          "skipIfVarEmpty": "ingressProxyBusyBuffersSize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyBusyBuffersSize}"
+          }
+        },
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-body-size",
+          "skipIfVarEmpty": "ingressProxyBodySize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyBodySize}"
+          }
+        },
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-read-timeout",
+          "skipIfVarEmpty": "ingressProxyReadTimeout",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyReadTimeout}"
+          }
+        },
+        {
+          "path": "ingress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-connect-timeout",
+          "skipIfVarEmpty": "ingressProxyConnectTimeout",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${ingressProxyConnectTimeout}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "kerberos-keytab-secret",
+      "targets": [
+        {
+          "path": "global.security.kerberos.keytab.secretName",
+          "from": {
+            "type": "template",
+            "template": "${kerberos.server.secretName}"
+          }
+        },
+        {
+          "path": "global.security.kerberos.keytab.secretDataKey",
+          "from": {
+            "type": "template",
+            "template": "${kerberos.server.keyNameInSecret}"
+          }
+        },
+        {
+          "path": "global.security.kerberos.keytab.mountPath",
+          "from": {
+            "type": "template",
+            "template": "${kerberos.server.mountPath}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "ranger-plugin",
+      "_description": "The Ranger Admin truststore KDPS writes is mounted when the Secret exists. Polaris does not bundle Ranger's HDFS audit writer, so that destination stays off whatever the platform context's Ranger does.",
+      "targets": [
+        {
+          "path": "ranger.admin.ssl.enabled",
+          "op": "set",
+          "value": true
+        },
+        {
+          "path": "ranger.audit.hdfsMode",
+          "op": "set",
+          "value": "off"
+        }
+      ]
+    },
+    {
+      "name": "console-oidc-client",
+      "_description": "The Secret of the Console's public OIDC client (oidc[] entry 'console'). Read only when the security profile sets OIDC.",
+      "targets": [
+        {
+          "path": "console.oidc.secretRef.name",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "${releaseName}-console-oidc-client"
+          }
+        }
+      ]
+    }
+  ],
+  "valueAliases": {
+    "ingress.ingressClassName": "ingress.className"
+  },
+  "platformOps": [
+    {
+      "op": "polaris.defaultCatalogStorage",
+      "when": "defaultCatalog.enabled",
+      "_description": "Before the chart is installed, KDPS prepares the object store of the default catalog: the bucket (named in the wizard, else <release>-<namespace>) and the S3 key, written to the Secret <release>-default-catalog-s3 {access-key, secret-key} that the chart's catalog Job reads (defaultCatalog.s3.existingSecret). The key is, in this order: the one in a Secret the operator names (nothing is written), the one typed in the wizard, an Ozone identity the Ambari-managed cluster makes for the release (the cluster's Polaris service command PROVISION_OZONE_BUCKET, which also creates the bucket), the S3 key entered on the platform context. With none of them the deploy stops and asks for a key. KDPS also sets defaultCatalog.baseLocation and defaultCatalog.s3.{endpoint,region,pathStyleAccess} from the wizard or the context's Ozone S3 gateway."
+    }
+  ],
+  "securityCoupling": {
+    "requireIngress": true,
+    "minTlsMode": "signedByAmbariCA",
+    "tlsProvisioning": "k8s-view"
+  },
+  "secretChartVersions": {
+    "_comment": "The chart keeps these in Secrets, never in a ConfigMap, from its first version.",
+    "global.security.auth.oidc.clientSecret": {
+      "range": ">=0.1.0",
+      "label": "the security profile's OIDC client secret"
+    },
+    "persistence.jdbc.password": {
+      "range": ">=0.1.0",
+      "label": "the PostgreSQL password"
+    }
+  },
+  "gitOpsSecretReferences": [
+    {
+      "_comment": "A GitOps profile commits the values to Git: each secret goes to a Secret of the release namespace, which the values name."
+    },
+    {
+      "secret": "kdps-auth",
+      "keys": {
+        "global.security.auth.oidc.clientSecret": "oidc-client-secret"
+      },
+      "reference": "global.security.auth.existingSecret",
+      "range": ">=0.1.0",
+      "label": "the security profile's OIDC client secret"
+    },
+    {
+      "secret": "kdps-polaris-db",
+      "keys": {
+        "persistence.jdbc.url": "jdbc-url",
+        "persistence.jdbc.username": "username",
+        "persistence.jdbc.password": "password"
+      },
+      "reference": "persistence.jdbc.existingSecret",
+      "range": ">=0.1.0",
+      "label": "the PostgreSQL connection of Polaris"
+    }
+  ],
+  "sizing": {
+    "_comment": "Sizes offered at step 3 of the wizard. A size fills the listed form fields; M is the fields' defaults.",
+    "default": "M",
+    "fields": [
+      "server.replicas",
+      "server.resources.requests.cpu",
+      "server.resources.requests.memory",
+      "server.resources.limits.memory"
+    ],
+    "presets": [
+      {
+        "key": "S",
+        "label": "Small",
+        "summary": "1 server, 0.25 CPU / 1 GiB",
+        "values": {
+          "server.replicas": 1,
+          "server.resources.requests.cpu": "250m",
+          "server.resources.requests.memory": "1Gi",
+          "server.resources.limits.memory": "1Gi"
+        }
+      },
+      {
+        "key": "M",
+        "label": "Medium",
+        "summary": "1 server, 0.5 CPU / 2 GiB",
+        "values": {
+          "server.replicas": 1,
+          "server.resources.requests.cpu": "500m",
+          "server.resources.requests.memory": "2Gi",
+          "server.resources.limits.memory": "2Gi"
+        }
+      },
+      {
+        "key": "L",
+        "label": "Large",
+        "summary": "2 servers, 2 CPU / 4 GiB each",
+        "values": {
+          "server.replicas": 2,
+          "server.resources.requests.cpu": "2",
+          "server.resources.requests.memory": "4Gi",
+          "server.resources.limits.memory": "4Gi"
+        }
+      }
+    ]
+  },
+  "form": [
+    {
+      "name": "releaseName",
+      "label": "Release name",
+      "type": "string",
+      "required": true,
+      "pattern": "^(?=.{1,53}$)[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+      "validationHint": "Use at most 53 lower-case letters, digits, '-' and '.', starting and ending with a letter or digit (Helm's rule for release names)."
+    },
+    {
+      "name": "namespace",
+      "label": "Namespace Kubernetes",
+      "type": "string",
+      "required": true,
+      "defaultValue": "polaris-ns"
+    },
+    {
+      "name": "ingressConfig",
+      "label": "HTTP(S) ingress",
+      "type": "group",
+      "fields": [
+        {
+          "name": "ingress.enabled",
+          "label": "Enable Ingress",
+          "type": "boolean",
+          "defaultValue": false,
+          "autoEnableWhenCapability": "ingress",
+          "help": "Expose Polaris outside the cluster on one hostname: the catalog API at /api, the MCP server at /mcp, the Console at /.",
+          "helpMore": "Required with an OIDC security profile: the Console's sign-in needs a public hostname and HTTPS."
+        },
+        {
+          "name": "ingress.ingressClassName",
+          "label": "Ingress class",
+          "type": "string",
+          "capability": "kubernetes",
+          "keepWhenHidden": true,
+          "required": true,
+          "defaultValue": "nginx",
+          "help": "Ingress class name (e.g. 'nginx', 'openshift-default'). Leave empty for the default controller.",
+          "condition": {
+            "field": "ingress.enabled",
+            "value": true
+          }
+        },
+        {
+          "name": "ingress.host",
+          "label": "Hostname (DNS)",
+          "type": "string",
+          "required": true,
+          "excludeFromValues": true,
+          "help": "Hostname of Polaris: clients use https://<host>/api/catalog, the Console is at https://<host>/.",
+          "helpMore": "On OpenShift it must sit under the cluster's ingress domain (…apps-<cluster>).\nWith OIDC it is also the Console's sign-in redirect: with an external identity provider, register https://<host>/ there.",
+          "condition": {
+            "field": "ingress.enabled",
+            "value": true
+          }
+        },
+        {
+          "name": "ingress.tlsMode",
+          "label": "TLS mode",
+          "type": "select",
+          "defaultValue": "signedByAmbariCA",
+          "excludeFromValues": true,
+          "help": "Where the service's TLS certificate comes from.",
+          "helpMore": "Sign via cert-manager: recommended when cert-manager is installed (renews automatically).\nSign with Company CA: a CA uploaded under Security → Certificate Authorities.\nSign with Ambari Internal CA: for tests, browsers warn.\nModes whose system is not installed are hidden. TLS is required with an authentication profile.\nOn Upgrade/Config this starts on 'Keep current certificate' (or 'None' for plain HTTP). Pick another mode only to replace the certificate; you are asked to confirm, and a Secret kept by cert-manager or an external store is never overwritten.",
+          "options": [
+            {
+              "label": "Keep current certificate",
+              "value": "keepCurrent",
+              "upgradeOnly": true
+            },
+            {
+              "label": "Sign via cert-manager (recommended)",
+              "value": "signedByClusterIssuer",
+              "capability": "certManager"
+            },
+            {
+              "label": "Source from external Secret store (Vault, ESO)",
+              "value": "sourcedFromExternalSecret",
+              "capability": "externalSecrets"
+            },
+            {
+              "label": "Sign with Company CA (production)",
+              "value": "signedByCompanyCA"
+            },
+            {
+              "label": "Bring your own Secret",
+              "value": "bringYourOwn"
+            },
+            {
+              "label": "Upload cert + key",
+              "value": "uploadLeaf"
+            },
+            {
+              "label": "Sign with Ambari Internal CA (testing)",
+              "value": "signedByAmbariCA"
+            },
+            {
+              "label": "None (HTTP only — not allowed with auth)",
+              "value": "none"
+            }
+          ],
+          "condition": {
+            "field": "ingress.enabled",
+            "value": true
+          }
+        },
+        {
+          "name": "ingress.tlsSecret",
+          "label": "Existing TLS Secret name",
+          "type": "string",
+          "help": "Name of a kubernetes.io/tls Secret already present in the release namespace. The chart references it via ingress.tls[].secretName.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "bringYourOwn"
+          }
+        },
+        {
+          "name": "ingress.tlsUpload.cert",
+          "label": "TLS certificate (PEM, leaf + chain)",
+          "type": "content",
+          "language": "plaintext",
+          "excludeFromValues": true,
+          "help": "Paste the full chain (leaf first). Saved as tls.crt in the new Secret.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "uploadLeaf"
+          }
+        },
+        {
+          "name": "ingress.tlsUpload.key",
+          "label": "TLS private key (PEM)",
+          "type": "content",
+          "language": "plaintext",
+          "excludeFromValues": true,
+          "help": "Paste the private key matching the certificate above. Saved as tls.key.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "uploadLeaf"
+          }
+        },
+        {
+          "name": "ingress.tlsUpload.secretName",
+          "label": "Target Secret name",
+          "type": "string",
+          "excludeFromValues": true,
+          "help": "Secret created from the uploaded certificate. Blank: <release>-ingress-tls.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "uploadLeaf"
+          }
+        },
+        {
+          "name": "ingress.tlsSelfSign.caName",
+          "label": "Company CA",
+          "type": "secret-discovery",
+          "lookupLabel": "ambari.clemlab.com/resource-type=issuing-ca",
+          "excludeFromValues": true,
+          "help": "Company CA that signs the service's certificate.",
+          "helpMore": "KDPS signs the certificate itself: the CA key never goes to the release's cluster. Upload CAs under Security → Certificate Authorities.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "signedByCompanyCA"
+          }
+        },
+        {
+          "name": "ingress.tlsSelfSign.validityDays",
+          "label": "Leaf validity (days)",
+          "type": "string",
+          "defaultValue": "90",
+          "excludeFromValues": true,
+          "help": "How long the minted leaf certificate is valid. Capped server-side at 825 (CA/Browser Forum baseline).",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": [
+              "signedByAmbariCA",
+              "signedByCompanyCA"
+            ]
+          }
+        },
+        {
+          "name": "ingress.certManager.issuerName",
+          "label": "ClusterIssuer",
+          "type": "cluster-issuer-discovery",
+          "excludeFromValues": true,
+          "help": "cert-manager issuer that signs and renews the certificate.",
+          "helpMore": "KDPS writes a Certificate before the install; cert-manager creates the Secret and renews it before it expires.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "signedByClusterIssuer"
+          }
+        },
+        {
+          "name": "ingress.certManager.validityDays",
+          "label": "Leaf validity (days)",
+          "type": "string",
+          "defaultValue": "90",
+          "excludeFromValues": true,
+          "help": "Validity in days. Translated to durationHours on the Certificate resource. cert-manager renews at duration/6 before expiry.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "signedByClusterIssuer"
+          }
+        },
+        {
+          "name": "ingress.externalSecret.secretStoreName",
+          "label": "SecretStore",
+          "type": "secret-store-discovery",
+          "excludeFromValues": true,
+          "help": "Pick an external-secrets SecretStore or ClusterSecretStore. Typically Vault-backed for TLS leaves (PKI mount).",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "sourcedFromExternalSecret"
+          }
+        },
+        {
+          "name": "ingress.externalSecret.remoteKey",
+          "label": "Remote key / path",
+          "type": "string",
+          "excludeFromValues": true,
+          "help": "Path of the certificate in the external store.",
+          "helpMore": "Vault PKI: pki/issue/<role>. Vault KV: secret/data/tls/<name>. AWS Secrets Manager: the secret's name.",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "sourcedFromExternalSecret"
+          }
+        },
+        {
+          "name": "ingress.externalSecret.refreshInterval",
+          "label": "Refresh interval",
+          "type": "string",
+          "defaultValue": "1h",
+          "excludeFromValues": true,
+          "help": "ESO refresh cadence. e.g. '1h', '15m', '0' (no periodic refresh).",
+          "condition": {
+            "field": "ingress.tlsMode",
+            "value": "sourcedFromExternalSecret"
+          }
+        },
+        {
+          "name": "ingress.route.ipWhitelist",
+          "label": "Allowed source IPs (OpenShift Route)",
+          "type": "string",
+          "excludeFromValues": true,
+          "condition": {
+            "field": "ingress.enabled",
+            "value": true
+          },
+          "help": "Source IPs or CIDRs allowed to reach the Route, space separated. Blank: all.",
+          "helpMore": "OpenShift only, e.g. 10.0.0.0/8 172.16.20.0/24. Set it when the cluster requires the haproxy.router.openshift.io/ip_whitelist annotation on every Route."
+        },
+        {
+          "name": "ingressTuning",
+          "label": "Ingress tuning (nginx)",
+          "type": "group",
+          "capability": "kubernetes",
+          "condition": {
+            "field": "ingress.enabled",
+            "value": true
+          },
+          "fields": [
+            {
+              "name": "ingress.tuning.proxyBufferSize",
+              "label": "proxy-buffer-size",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx proxy-buffer-size. Blank: the chart's default.",
+              "helpMore": "16k under OIDC, else nginx's default (4k/8k). Raise it on 502 'upstream sent too big header' after sign-in."
+            },
+            {
+              "name": "ingress.tuning.proxyBuffersNumber",
+              "label": "proxy-buffers-number",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx.ingress.kubernetes.io/proxy-buffers-number. Total response buffers = number × size."
+            },
+            {
+              "name": "ingress.tuning.proxyBusyBuffersSize",
+              "label": "proxy-busy-buffers-size",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx.ingress.kubernetes.io/proxy-busy-buffers-size. Should be ≥ proxy-buffer-size and ≤ total buffer capacity."
+            },
+            {
+              "name": "ingress.tuning.proxyBodySize",
+              "label": "proxy-body-size",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx.ingress.kubernetes.io/proxy-body-size. Maximum request body the proxy accepts (e.g. '64m'). Bump for large uploads / file imports."
+            },
+            {
+              "name": "ingress.tuning.proxyReadTimeout",
+              "label": "proxy-read-timeout (seconds)",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx.ingress.kubernetes.io/proxy-read-timeout. Bump for long-running queries (Trino, Superset). Default 60."
+            },
+            {
+              "name": "ingress.tuning.proxyConnectTimeout",
+              "label": "proxy-connect-timeout (seconds)",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "nginx.ingress.kubernetes.io/proxy-connect-timeout. Time the proxy waits when opening a connection to the backend pod."
+            }
+          ],
+          "collapsed": true,
+          "help": "Advanced nginx settings: usually leave blank.",
+          "helpMore": "Override them for large OAuth headers, long-running queries or big uploads."
+        }
+      ]
+    },
+    {
+      "name": "database",
+      "label": "Database (PostgreSQL)",
+      "type": "group",
+      "help": "Polaris keeps its catalogs, principals and grants in PostgreSQL: a cluster of the release's own, or one you provide.",
+      "helpMore": "The release creates the schema, upgrades it with later versions, and creates the 'root' principal on first start. The root secret is kept in the Secret <release>-root.",
+      "fields": [
+        {
+          "name": "persistence.cnpg.enabled",
+          "label": "PostgreSQL cluster of the release (CloudNativePG)",
+          "type": "boolean",
+          "defaultValue": true,
+          "help": "KDPS runs a PostgreSQL cluster for this release with the CloudNativePG operator, on a persistent volume.",
+          "helpMore": "On Kubernetes KDPS installs the operator when the cluster has none (namespace cnpg-system). On OpenShift install 'CloudNativePG' from OperatorHub first. Turn it off to use a PostgreSQL you already run."
+        },
+        {
+          "name": "persistence.cnpg.storage.size",
+          "label": "Volume size",
+          "type": "string",
+          "defaultValue": "10Gi",
+          "condition": {
+            "field": "persistence.cnpg.enabled",
+            "value": true
+          }
+        },
+        {
+          "name": "persistence.cnpg.storage.storageClass",
+          "label": "StorageClass",
+          "type": "string",
+          "defaultValue": "",
+          "omitWhenBlank": true,
+          "condition": {
+            "field": "persistence.cnpg.enabled",
+            "value": true
+          },
+          "help": "Blank: the cluster's default StorageClass."
+        },
+        {
+          "name": "persistence.cnpg.instances",
+          "label": "PostgreSQL instances",
+          "type": "number",
+          "min": 1,
+          "defaultValue": 1,
+          "condition": {
+            "field": "persistence.cnpg.enabled",
+            "value": true
+          },
+          "help": "More than one adds streaming replicas the operator fails over to."
+        },
+        {
+          "name": "persistence.cnpg.keepOnUninstall",
+          "label": "Keep the database when the release is uninstalled",
+          "type": "boolean",
+          "defaultValue": true,
+          "condition": {
+            "field": "persistence.cnpg.enabled",
+            "value": true
+          },
+          "help": "The uninstall then asks whether to keep it; kept, a release of the same name installed again finds its data."
+        },
+        {
+          "name": "externalDatabase",
+          "label": "Existing PostgreSQL",
+          "type": "group",
+          "condition": {
+            "field": "persistence.cnpg.enabled",
+            "value": false
+          },
+          "help": "An empty database and a user owning it.",
+          "fields": [
+            {
+              "name": "persistence.jdbc.existingSecret",
+              "label": "Existing connection Secret",
+              "type": "secret-discovery",
+              "help": "Secret with the keys jdbc-url, username and password. Optional; replaces the three fields below.",
+              "helpMore": "kubectl -n <ns> create secret generic polaris-db --from-literal=jdbc-url=jdbc:postgresql://db.example.com:5432/polaris --from-literal=username=polaris --from-literal=password=…"
+            },
+            {
+              "name": "persistence.jdbc.url",
+              "label": "JDBC URL",
+              "type": "string",
+              "defaultValue": "",
+              "placeholder": "jdbc:postgresql://db.example.com:5432/polaris",
+              "omitWhenBlank": true,
+              "requiredUnlessAny": {
+                "fields": [
+                  "persistence.jdbc.existingSecret",
+                  "persistence.cnpg.enabled"
+                ],
+                "message": "Give the JDBC URL of the PostgreSQL database, or a Secret holding the connection."
+              },
+              "condition": {
+                "field": "persistence.jdbc.existingSecret",
+                "operator": "empty"
+              },
+              "help": "Address of the PostgreSQL database."
+            },
+            {
+              "name": "persistence.jdbc.username",
+              "label": "User",
+              "type": "string",
+              "defaultValue": "polaris",
+              "condition": {
+                "field": "persistence.jdbc.existingSecret",
+                "operator": "empty"
+              }
+            },
+            {
+              "name": "persistence.jdbc.password",
+              "label": "Password",
+              "type": "password",
+              "sensitive": true,
+              "omitWhenBlank": true,
+              "condition": {
+                "field": "persistence.jdbc.existingSecret",
+                "operator": "empty"
+              },
+              "help": "Kept in a Secret of the release."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "serverResources",
+      "label": "Server resources",
+      "type": "group",
+      "fields": [
+        {
+          "name": "server.replicas",
+          "label": "Servers",
+          "type": "number",
+          "min": 1,
+          "defaultValue": 1,
+          "help": "Polaris servers behind the Service. They share the database and the token key."
+        },
+        {
+          "name": "server.resources.requests.cpu",
+          "label": "CPU request",
+          "type": "string",
+          "defaultValue": "500m"
+        },
+        {
+          "name": "server.resources.requests.memory",
+          "label": "Memory request",
+          "type": "string",
+          "defaultValue": "2Gi",
+          "resourceCheck": {
+            "kind": "memoryRequest",
+            "limitField": "server.resources.limits.memory"
+          }
+        },
+        {
+          "name": "server.resources.limits.memory",
+          "label": "Memory limit",
+          "type": "string",
+          "defaultValue": "2Gi"
+        }
+      ]
+    },
+    {
+      "name": "components",
+      "label": "Console and MCP server",
+      "type": "group",
+      "fields": [
+        {
+          "name": "console.enabled",
+          "label": "Deploy the Polaris Console",
+          "type": "boolean",
+          "defaultValue": true,
+          "help": "Web interface to browse and administer catalogs, at the root of the hostname.",
+          "helpMore": "With an OIDC security profile users sign in through the identity provider; otherwise with a Polaris principal's client id and secret."
+        },
+        {
+          "name": "mcp.enabled",
+          "label": "Deploy the MCP server",
+          "type": "boolean",
+          "defaultValue": true,
+          "help": "Lets AI assistants query the catalog over the Model Context Protocol, at /mcp.",
+          "helpMore": "It calls Polaris as the 'root' principal unless you give it its own (chart value mcp.credentials.existingSecret): whatever reaches /mcp then reads everything root can, catalog definitions and the S3 keys stored in them included. Turn it off, or give it a limited principal, before exposing it widely."
+        }
+      ]
+    },
+    {
+      "name": "acls",
+      "label": "Access control",
+      "type": "group",
+      "fields": [
+        {
+          "name": "accessControl.type",
+          "label": "Authorization",
+          "type": "select",
+          "options": [
+            {
+              "label": "Polaris roles",
+              "value": "internal"
+            },
+            {
+              "label": "Ranger",
+              "value": "ranger"
+            }
+          ],
+          "defaultValue": "internal",
+          "help": "Who decides what a principal may do: Polaris' own roles and grants, or the platform's Ranger.",
+          "helpMore": "With Ranger, KDPS creates a 'polaris' service in the context's Ranger (it needs Ranger 2.8 or later, which defines that service type) and Polaris makes no grants of its own: access is given by Ranger policies. Users signed in through OIDC are then authorized by their name and groups in Ranger."
+        },
+        {
+          "name": "rangerAdminUrl",
+          "label": "Ranger admin",
+          "type": "context-resolved",
+          "contextField": "ranger.rangerUrl",
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "excludeFromValues": true,
+          "help": "The Ranger whose policies Polaris enforces, from the platform context."
+        },
+        {
+          "name": "ranger.audit.solrMode",
+          "label": "Ranger audit to Solr",
+          "type": "select",
+          "options": [
+            {
+              "label": "Follow the platform context",
+              "value": "auto"
+            },
+            {
+              "label": "On",
+              "value": "on"
+            },
+            {
+              "label": "Off",
+              "value": "off"
+            }
+          ],
+          "defaultValue": "auto",
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "help": "Send Ranger audit events to Solr, shown in Ranger's audit page.",
+          "helpMore": "'Follow the platform context' audits to Solr when the context's Ranger does. 'On' and 'Off' decide for this release only."
+        },
+        {
+          "name": "ranger.audit.solrUrls",
+          "label": "Solr URLs",
+          "type": "string",
+          "defaultValue": "",
+          "omitWhenBlank": true,
+          "placeholder": "http://solr.example.com:8886/solr/ranger_audits",
+          "condition": {
+            "field": "ranger.audit.solrMode",
+            "value": "on"
+          },
+          "help": "Solr URLs for the audit, comma separated. Blank: the context's.",
+          "helpMore": "Replaces the context's Solr endpoint, ZooKeeper included."
+        },
+        {
+          "name": "ranger.audit.solrZookeepers",
+          "label": "Solr ZooKeeper",
+          "type": "string",
+          "defaultValue": "",
+          "omitWhenBlank": true,
+          "placeholder": "zk1.example.com:2181/infra-solr",
+          "condition": {
+            "field": "ranger.audit.solrMode",
+            "value": "on"
+          },
+          "help": "ZooKeeper of a SolrCloud, with its chroot. Blank: the context's.",
+          "helpMore": "Use it instead of Solr URLs. Replaces the context's Solr endpoint, URLs included."
+        },
+        {
+          "name": "ranger.audit.log4j",
+          "label": "Also write Ranger audit to the pod log",
+          "type": "boolean",
+          "defaultValue": true,
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "help": "Also write the audit events to the Trino pod log."
+        },
+        {
+          "name": "ranger.adminUsers",
+          "label": "Ranger admin users",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "alice,bob",
+          "excludeFromValues": true,
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "help": "Users with every right on this Polaris, comma separated.",
+          "helpMore": "KDPS adds them, with delegated administration, to each policy of the Polaris service in Ranger that covers every resource of a kind ('all - root, catalog'...). It does the same for 'root', Polaris' bootstrap principal. A name removed from this list loses those rights at the next deploy, unless it held them before KDPS added it."
+        },
+        {
+          "name": "ranger.adminGroups",
+          "label": "Ranger admin groups",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "polaris-admins",
+          "excludeFromValues": true,
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "help": "Groups with every right on this Trino, comma separated.",
+          "helpMore": "Their members get what 'Ranger admin users' get. The groups are created in Ranger when it does not have them."
+        }
+      ]
+    },
+    {
+      "name": "defaultCatalogGroup",
+      "label": "Default catalog",
+      "type": "group",
+      "help": "Optionally create a first Iceberg catalog, stored on the platform's Ozone or on any S3-compatible store.",
+      "fields": [
+        {
+          "name": "defaultCatalog.enabled",
+          "label": "Create a default catalog",
+          "type": "boolean",
+          "defaultValue": false,
+          "autoEnableWhenContext": "ozone",
+          "help": "On by default when the selected context exposes Ozone.",
+          "helpMore": "KDPS prepares the bucket and the S3 key before the install, and the release creates the catalog once Polaris is up. Later deploys only update the key. Uninstalling the release leaves the bucket and its data in place."
+        },
+        {
+          "name": "defaultCatalog.name",
+          "label": "Catalog name",
+          "type": "string",
+          "defaultValue": "lakehouse",
+          "condition": {
+            "field": "defaultCatalog.enabled",
+            "value": true
+          },
+          "help": "Clients name it as their warehouse."
+        },
+        {
+          "name": "defaultCatalog.s3Endpoint",
+          "label": "Object store (S3 endpoint)",
+          "type": "context-resolved",
+          "contextField": "ozone.s3Endpoint",
+          "condition": {
+            "field": "defaultCatalog.enabled",
+            "value": true
+          },
+          "excludeFromValues": true,
+          "help": "Where the catalog's tables are stored: the context's Ozone S3 gateway by default.",
+          "helpMore": "Override it for another S3-compatible store, and give its access key below. Without a context Ozone and without an override the store is AWS S3."
+        },
+        {
+          "name": "defaultCatalog.s3Region",
+          "label": "S3 region",
+          "type": "context-resolved",
+          "contextField": "ozone.s3Region",
+          "condition": {
+            "field": "defaultCatalog.enabled",
+            "value": true
+          },
+          "excludeFromValues": true
+        },
+        {
+          "name": "defaultCatalog.bucket",
+          "label": "Bucket",
+          "type": "string",
+          "defaultValue": "",
+          "condition": {
+            "field": "defaultCatalog.enabled",
+            "value": true
+          },
+          "excludeFromValues": true,
+          "placeholder": "<release>-<namespace>",
+          "help": "Blank: a bucket named after the release and namespace. KDPS creates it when it does not exist."
+        },
+        {
+          "name": "defaultCatalogCredentials",
+          "label": "S3 key",
+          "type": "group",
+          "collapsed": true,
+          "condition": {
+            "field": "defaultCatalog.enabled",
+            "value": true
+          },
+          "help": "Leave empty on an Ambari-managed cluster with Ozone and the Polaris service: the cluster makes an S3 identity for this release.",
+          "helpMore": "Otherwise KDPS uses the S3 key entered on the platform context, or the one you give here. Polaris stores the key in the catalog's properties: anyone allowed to read the catalog definition can read it.",
+          "fields": [
+            {
+              "name": "defaultCatalog.credentialSecret",
+              "label": "Existing S3 key Secret",
+              "type": "secret-discovery",
+              "excludeFromValues": true,
+              "help": "Secret with the keys access-key and secret-key. Takes precedence over the fields below."
+            },
+            {
+              "name": "defaultCatalog.accessKey",
+              "label": "S3 access key",
+              "type": "string",
+              "sensitive": true,
+              "excludeFromValues": true
+            },
+            {
+              "name": "defaultCatalog.secretKey",
+              "label": "S3 secret key",
+              "type": "password",
+              "sensitive": true,
+              "excludeFromValues": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "keptOnUninstall": [
+    {
+      "key": "database",
+      "label": "the Polaris database (CloudNativePG cluster, its volume and its data)",
+      "help": "Kept, a release of the same name installed again in this namespace finds its catalogs, principals and grants as they were, e.g. to move the release or change how it is deployed. Not kept, the database and its volume are deleted for good.",
+      "group": "postgresql.cnpg.io",
+      "version": "v1",
+      "plural": "clusters",
+      "kind": "Cluster",
+      "nameTemplate": "{{releaseName}}-db",
+      "whenValuesTrue": [
+        "persistence.cnpg.enabled",
+        "persistence.cnpg.keepOnUninstall"
+      ]
+    }
+  ]
+}

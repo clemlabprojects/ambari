@@ -18,9 +18,9 @@
 
 // ui/src/pages/HelmReleasesPage.tsx
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Typography, Button, Table, Input, Space, Modal, message, Dropdown, Skeleton, Result, Tag, Tooltip, Switch, Descriptions, Row, Col, Progress, Radio, Select } from 'antd';
+import { Alert, Typography, Button, Table, Input, Space, Modal, message, Dropdown, Skeleton, Result, Tag, Tooltip, Switch, Descriptions, Row, Col, Progress, Radio, Select, Checkbox } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getServiceSummaries, getReleaseValues, uninstallHelm, getReleaseKdpsObjects, getReleaseExternalRegistrations, getPlatformGrantsRemoval, type ExternalCleanupMode, type ExternalCleanupReport, getHelmReleases, getReleaseStatus, submitHelmDeploy, regenerateReleaseKeytabs, reapplyReleaseRangerRepository, registerReleaseOidcClient, getReleaseActionRefusals, upgradeReleaseChart, rollbackReleaseToRevision, getReleaseHistory, getReleaseTlsState, renewReleaseTls, triggerReplayableAction, checkReleaseAtlasFederation, fixRestartAtlasFederation, getAmbariRequestProgress, adoptRelease, retryReleaseReconcile, type AtlasFederationCheck, type ReleaseTlsEntry, type ReplayableAction } from '../api/client';
+import { getServiceSummaries, getReleaseValues, uninstallHelm, getReleaseKdpsObjects, getReleaseKeptOnUninstall, type KeptOnUninstallEntry, getReleaseExternalRegistrations, getPlatformGrantsRemoval, type ExternalCleanupMode, type ExternalCleanupReport, getHelmReleases, getReleaseStatus, submitHelmDeploy, regenerateReleaseKeytabs, reapplyReleaseRangerRepository, registerReleaseOidcClient, getReleaseActionRefusals, upgradeReleaseChart, rollbackReleaseToRevision, getReleaseHistory, getReleaseTlsState, renewReleaseTls, triggerReplayableAction, checkReleaseAtlasFederation, fixRestartAtlasFederation, getAmbariRequestProgress, adoptRelease, retryReleaseReconcile, type AtlasFederationCheck, type ReleaseTlsEntry, type ReplayableAction } from '../api/client';
 import { EXTERNAL_CLEANUP_CHOICES, UNINSTALL_POLARIS_REVOCATION, uninstallExternalRemovals, uninstallFollowUps, uninstallKdpsObjectRemovals, uninstallSignInRemovals } from '../utils/uninstallFollowUps';
 import type { HelmHistoryEntry } from '../api/client';
 import { getPods, listDeployments, type DeploymentRow } from '../api/client';
@@ -1024,6 +1024,14 @@ const HelmReleasesPage: React.FC = () => {
               // Not listed: the uninstall still removes them, and its result says which.
             }
             const objectRemovals = uninstallKdpsObjectRemovals(kdpsObjects);
+            // What the chart leaves in place on purpose (a database, say): kept unless the operator unticks it.
+            let keptEntries: KeptOnUninstallEntry[] = [];
+            try {
+              keptEntries = await getReleaseKeptOnUninstall(record.name, record.namespace, record.kubernetesCluster);
+            } catch {
+              // Not offered: the chart keeps them, and the uninstall's result says so.
+            }
+            const removeKept = new Set<string>();
             // What KDPS registered outside Kubernetes, as each choice of the confirmation would leave it.
             const modes: ExternalCleanupMode[] = ['credentials', 'all', 'none'];
             const previewOf = async (m: ExternalCleanupMode) => {
@@ -1043,6 +1051,16 @@ const HelmReleasesPage: React.FC = () => {
                   <span>{UNINSTALL_POLARIS_REVOCATION}</span>
                   {signInRemovals ? <span>{signInRemovals}</span> : null}
                   {objectRemovals ? <span>{objectRemovals}</span> : null}
+                  {keptEntries.map((entry) => (
+                    <Space key={entry.key} direction="vertical" size={0}>
+                      <Checkbox defaultChecked onChange={(e) => {
+                        if (e.target.checked) removeKept.delete(entry.key); else removeKept.add(entry.key);
+                      }}>
+                        Keep {entry.label} ({entry.object})
+                      </Checkbox>
+                      {entry.help ? <Typography.Text type="secondary">{entry.help}</Typography.Text> : null}
+                    </Space>
+                  ))}
                   <ExternalCleanupChoice previews={previews} onChange={(m) => { choice.mode = m; }} />
                 </Space>
               ),
@@ -1064,6 +1082,7 @@ const HelmReleasesPage: React.FC = () => {
                     if (record.deploymentMode) params.set('deploymentMode', record.deploymentMode);
                     params.set('externalCleanup', choice.mode);
                     if (declined.length > 0) params.set('platformRestartDeclined', declined.join(','));
+                    removeKept.forEach((key) => params.append('removeKept', key));
                     if (confirm) params.set('confirmCluster', confirm);
                     return uninstallHelm(record.name, record.namespace, params, record.kubernetesCluster);
                   });

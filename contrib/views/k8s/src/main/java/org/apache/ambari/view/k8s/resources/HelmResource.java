@@ -32,6 +32,7 @@ import org.apache.ambari.view.k8s.model.HelmReleasesResponse;
 import org.apache.ambari.view.k8s.requests.HelmDeployRequest;
 import org.apache.ambari.view.k8s.requests.HelmUpgradeRequest;
 import org.apache.ambari.view.k8s.security.AuthHelper;
+import org.apache.ambari.view.k8s.model.stack.StackServiceDef;
 import org.apache.ambari.view.k8s.service.*;
 import org.apache.ambari.view.k8s.service.deployment.FluxGitOpsBackend;
 import org.apache.ambari.view.k8s.service.deployment.ReleaseHeldInGitException;
@@ -1856,6 +1857,8 @@ public class HelmResource {
             return Response.status(Response.Status.CONFLICT).entity(Map.of("error", busy.getMessage())).build();
         }
         boolean gitOps = meta != null && "FLUX_GITOPS".equalsIgnoreCase(meta.getDeploymentMode());
+        // What the chart leaves in place (a database, say), read while the release and its values still exist.
+        List<KeptOnUninstall.Entry> keptEntries = keptOnUninstallOf(namespace, releaseName, meta);
         if (gitOps) {
             // A GitOps release whose recorded Git directory is not its own is refused here, before the cleanup below:
             // its manifests stay in Git and Flux keeps running it, so it keeps its catalog credential and its record,
@@ -2038,7 +2041,21 @@ public class HelmResource {
             LOG.warn("Cleanup of what KDPS registered for {}/{} outside Kubernetes failed: {}", namespace, releaseName,
                     ex.toString());
         }
+        // What the chart left in place on purpose: kept, unless the operator chose to delete it. Never fails the
+        // uninstall.
+        Map<String, Object> keptReport = null;
+        try {
+            // removeKept: the keys of the kept objects the operator chose to delete (read from the URL, which the
+            // existing callers of this method do not pass).
+            List<String> removeKept = uriInfo == null || uriInfo.getQueryParameters() == null ? null
+                    : uriInfo.getQueryParameters().get("removeKept");
+            keptReport = KeptOnUninstall.apply(keptEntries.isEmpty() ? null : kubernetesService.getClient(), namespace,
+                    keptEntries, removeKept);
+        } catch (Exception ex) {
+            LOG.warn("Kept objects of {}/{}: {}", namespace, releaseName, ex.toString());
+        }
         Map<String, Object> notes = new LinkedHashMap<>();
+        if (keptReport != null) notes.put("keptOnUninstall", keptReport);
         if (polarisCleanupNote != null) notes.put("polarisCleanup", polarisCleanupNote);
         if (oidcCleanupNote != null) notes.put("oidcCleanup", oidcCleanupNote);
         if (sccCleanupNote != null) notes.put("sccCleanup", sccCleanupNote);
@@ -2052,6 +2069,36 @@ public class HelmResource {
                     + " only deploys does not, so remove it there.");
         }
         return notes.isEmpty() ? Response.ok().build() : Response.ok(notes).build();
+    }
+
+    /** What the chart of a release leaves in place on uninstall, see {@link KeptOnUninstall}; empty when nothing. */
+    private List<KeptOnUninstall.Entry> keptOnUninstallOf(String namespace, String releaseName, K8sReleaseEntity meta) {
+        try {
+            String serviceKey = meta == null ? null : meta.getServiceKey();
+            if (serviceKey == null || serviceKey.isBlank()) return List.of();
+            StackServiceDef def = new StackDefinitionService(viewContext).getServiceDefinition(serviceKey);
+            if (def == null || def.keptOnUninstall == null) return List.of();
+            return KeptOnUninstall.of(def, releaseName, kubernetesService.getHelmReleaseValues(namespace, releaseName));
+        } catch (Exception ex) {
+            LOG.warn("Could not tell what {}/{} keeps on uninstall: {}", namespace, releaseName, ex.toString());
+            return List.of();
+        }
+    }
+
+    /**
+     * What the chart of a release leaves in place when it is uninstalled (a database, say), for the uninstall
+     * confirmation to offer keeping it.
+     *
+     * @return 200 with {@code entries}: {@code key}, {@code label}, {@code help}, {@code object}
+     */
+    @GET
+    @Path("/release/{namespace}/{name}/kept-on-uninstall")
+    public Response keptOnUninstallOfRelease(@PathParam("namespace") String namespace,
+                                             @PathParam("name") String releaseName) {
+        authHelper.checkWritePermission();
+        K8sReleaseEntity meta = releaseMetadataService.find(namespace, releaseName);
+        return Response.ok(Map.of("entries",
+                KeptOnUninstall.describe(keptOnUninstallOf(namespace, releaseName, meta)))).build();
     }
 
     /**

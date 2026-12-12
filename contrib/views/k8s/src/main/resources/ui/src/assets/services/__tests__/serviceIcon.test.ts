@@ -20,6 +20,7 @@ jest.mock('../trino.svg', () => 'trino.svg');
 jest.mock('../superset.svg', () => 'superset.svg');
 jest.mock('../sql-assistant.svg', () => 'sql-assistant.svg');
 jest.mock('../openmetadata.svg', () => 'openmetadata.svg');
+jest.mock('../polaris.svg', () => 'polaris.svg');
 jest.mock('../generic.svg', () => 'generic.svg');
 
 import { serviceIcon, SERVICE_ICONS, DEFAULT_SERVICE_ICON } from '../index';
@@ -28,6 +29,11 @@ import { API_BASE_URL } from '../../../api/client';
 describe('serviceIcon', () => {
   it('keeps the logo of a built-in service, whatever its definition says', () => {
     expect(serviceIcon('trino', { addon: { icon: true } })).toBe(SERVICE_ICONS.TRINO);
+  });
+
+  it('gives Polaris its own logo', () => {
+    expect(serviceIcon('POLARIS')).toBe(SERVICE_ICONS.POLARIS);
+    expect(SERVICE_ICONS.POLARIS).not.toBe(DEFAULT_SERVICE_ICON);
   });
 
   it('asks the backend for the icon of an add-on that ships one', () => {

@@ -31,6 +31,7 @@ public final class RangerConfigDefaultsRegistry {
 
     static {
         register(new TrinoRangerConfigDefaultsProvider());
+        register(new PolarisRangerConfigDefaultsProvider());
     }
 
     private RangerConfigDefaultsRegistry() {}
