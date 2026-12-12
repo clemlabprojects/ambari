@@ -296,6 +296,8 @@ public final class ExternalCleanup {
             ledger.oidcClients().forEach(this::deleteKeycloakClient);
         }
         ledger.rangerGrants().forEach(this::revokeRangerGrant);
+        // Before the release's own Ranger service may go: the policies KDPS gave it are taken back in it.
+        if (ledger.platformGrants() != null) removePlatformGrants(ledger.platformGrants(), mode);
         for (ProvisioningLedger.RangerRepository repository : ledger.rangerRepositories()) {
             if (mode == Mode.ALL) {
                 deleteRangerRepository(repository);
@@ -309,7 +311,6 @@ public final class ExternalCleanup {
         if (ledger.tagSyncSource() != null) removeTagSyncSource(ledger.tagSyncSource());
         ledger.viewInstances().forEach(this::deleteViewInstance);
         ledger.vaultPaths().forEach(this::deleteVaultPath);
-        if (ledger.platformGrants() != null) removePlatformGrants(ledger.platformGrants(), mode);
         if (ledger.isTruncated()) left.add(truncatedLeftover());
     }
 

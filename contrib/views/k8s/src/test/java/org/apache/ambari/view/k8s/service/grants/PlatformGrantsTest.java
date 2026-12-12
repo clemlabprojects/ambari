@@ -144,15 +144,30 @@ public class PlatformGrantsTest {
     }
 
     @Test
-    public void theGroupsOfTheLastDeployStayWhenTheFieldIsLeftBlank() throws Exception {
-        PlatformGrants.Release r = release(form("ui_people_groups", "", "ui_auditor_group", ""));
+    public void theGroupsOfTheLastDeployStayOnlyWhenNoFormIsSent() throws Exception {
+        Map<String, Object> noField = form("ui_auditor_group", "");
+        noField.remove("ui_people_groups");
+        PlatformGrants.Release r = release(noField);
         r.recorded = new PlatformGrantsRecord();
         r.recorded.groups().put("people", List.of("analysts"));
 
         PlatformGrants.Plan plan = PlatformGrants.plan(assistantBlock(), r);
 
         assertNull(plan.refusal());
-        assertEquals("analysts", plan.settings.get("ranger-admin-site").get("ranger.proxyuser.aigov-analytics.groups").value());
+        assertEquals("a redeploy without the wizard keeps them", "analysts",
+                plan.settings.get("ranger-admin-site").get("ranger.proxyuser.aigov-analytics.groups").value());
+    }
+
+    @Test
+    public void anEmptiedRequiredGroupFieldIsRefusedPlainly() throws Exception {
+        PlatformGrants.Release r = release(form("ui_people_groups", "", "ui_auditor_group", ""));
+        r.recorded = new PlatformGrantsRecord();
+        r.recorded.groups().put("people", List.of("analysts"));
+
+        String refusal = PlatformGrants.plan(assistantBlock(), r).refusal();
+
+        assertNotNull("emptied in the wizard: not taken for the last groups", refusal);
+        assertTrue(refusal, refusal.contains("Name the groups in 'Groups of people who use the assistant'"));
     }
 
     @Test

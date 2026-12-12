@@ -26,7 +26,7 @@ import { serverMessage } from '../utils/serverMessage';
 import { GITOPS_LAYOUT, submittedDeployment, wizardMode } from '../utils/deploymentModes';
 import yaml from 'yaml';
 
-import { previewGitOpsProfile, previewPlatformGrants, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
+import { previewGitOpsProfile, previewPlatformGrants, getPlatformGrantsGroups, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
 import { TargetClusterContext } from '../context/TargetClusterContext';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import type { HelmRepo } from '../types';
@@ -35,6 +35,9 @@ import ConfigurationStep from '../components/wizard/ConfigurationStep';
 import ReviewStep from '../components/wizard/ReviewStep';
 import { deepMerge } from '../components/ServiceInstallationModal/bindings';
 import { seedFieldsFromRelease } from '../components/ServiceInstallationModal/seedFromRelease';
+import {
+  platformGrantGroupFields, seedPlatformGrantGroups, withPlatformGrantGroupFields,
+} from '../components/ServiceInstallationModal/platformGrantGroups';
 import { gitOptionsToSubmit } from '../utils/gitOpsBranches';
 import { deploySubmittedMessage } from '../components/common/operationOutcome';
 import { useClusterCapabilities, fieldCapabilityAvailable } from '../components/ServiceInstallationModal/capabilities';
@@ -347,6 +350,12 @@ const ServiceWizardPage: React.FC = () => {
                   // from the deployed value, not their default. After the host back-map: a seed may
                   // compare against the address derived from it.
                   seededFromReleaseRef.current = new Set(seedFieldsFromRelease(svcDef?.form, initial));
+                  // The groups of people the platform grants were given to are not in the values: shown as the last
+                  // deploy chose them, so that what the fields show is what applies (emptied: nobody).
+                  if (platformGrantGroupFields(svcDef).length > 0) {
+                    seedPlatformGrantGroups(svcDef, initial, await getPlatformGrantsGroups(initial.releaseName,
+                      initial.namespace, initial.kubernetesCluster).catch(() => ({})));
+                  }
                   // The TLS mode is not in the values, so the field would show its default ("Sign with Ambari
                   // Internal CA") and the upgrade would replace the release's certificate with a testing one.
                   // Start on "Keep current certificate" instead, and say which certificate that is (an Ingress
@@ -938,7 +947,8 @@ const ServiceWizardPage: React.FC = () => {
         // excludeFromValues form fields when rendering OIDC redirectUriTemplate etc.
         // Without this, JupyterHub's "{{jupyterHost}}" renders empty server-side and
         // Keycloak rejects the client registration with HTTP 400 invalid_input.
-        formValues: deployFormValues(installValues, atlasRestartAuthorized, platformRestartDeclined),
+        formValues: withPlatformGrantGroupFields(def,
+          deployFormValues(installValues, atlasRestartAuthorized, platformRestartDeclined)),
       };
   };
 

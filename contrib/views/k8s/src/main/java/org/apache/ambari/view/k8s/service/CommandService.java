@@ -19962,6 +19962,12 @@ public class CommandService {
             });
         }
         r.otherReleasesVolumes = volumes;
+        Map<String, String> repositories = new LinkedHashMap<>();
+        if (others != null) {
+            others.forEach((other, ledger) -> ledger.rangerRepositories()
+                    .forEach(repository -> repositories.putIfAbsent(repository.name(), other)));
+        }
+        r.otherReleasesRangerServices = repositories;
         r.managedCluster = rc.getKind() == null || "MANAGED".equalsIgnoreCase(rc.getKind());
         r.rangerReachable = rc.hasDirectRangerCreds() || rc.isRangerManaged();
         r.contextName = stringValue(rc.getName());
@@ -19977,6 +19983,35 @@ public class CommandService {
                 AmbariActionClient.toAuthHeaders(params.get("_callerHeaders")));
     }
 
+    /** The groups the last deploy of the release chose, by group input (see {@code platformGrants.groups}). */
+    public Map<String, List<String>> platformGrantsGroups(String namespace, String releaseName) {
+        PlatformGrantsRecord recorded = releases().provisioningOf(namespace, releaseName).platformGrants();
+        return recorded == null ? Map.of() : new LinkedHashMap<>(recorded.groups());
+    }
+
+    /** Step parameter: the release's own Ranger service, as the Ranger steps of its deploy named its repository. */
+    static final String RELEASE_RANGER_SERVICE = "_releaseRangerService";
+
+    /**
+     * The release's own Ranger service, from the plan KDPS made (the repository name its Ranger step resolved, carried
+     * by a step, or kept in the overrides as {@code ranger.serviceName}), never from the request's form; null when the
+     * plan names none.
+     */
+    static String releaseRangerService(Map<String, Object> params) {
+        if (params == null) return null;
+        String carried = stringValue(params.get(RELEASE_RANGER_SERVICE));
+        if (!carried.isBlank()) return carried;
+        // The name the repository step creates or finds for this release (planRangerRepositoryCreation): the one the
+        // values name, else <release>-<namespace>. The override below is there only when the values named none.
+        String repository = stringValue(params.get("_rangerRepositoryName"));
+        if (!repository.isBlank()) return repository;
+        if (params.get("_ov") instanceof Map<?, ?> ov && ov.get("ranger.serviceName") != null
+                && !String.valueOf(ov.get("ranger.serviceName")).isBlank()) {
+            return String.valueOf(ov.get("ranger.serviceName"));
+        }
+        return null;
+    }
+
     /** The plan of a release's platform grants, from the server's own copy of its service definition. */
     org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan planPlatformGrants(
             StackServiceDef def, String releaseName, String namespace, Map<String, Object> formValues,
@@ -19985,8 +20020,9 @@ public class CommandService {
                 formValues == null ? Map.of() : formValues, "platformContextId"));
         if (contextId.isBlank()) contextId = stringValue(params.get("_platformContextId"));
         org.apache.ambari.view.k8s.model.ResolvedContext rc = platformGrantsContext(params, contextId);
-        return org.apache.ambari.view.k8s.service.grants.PlatformGrants.plan(def.platformGrants,
-                platformGrantsRelease(def, releaseName, namespace, formValues, rc, operatorKeytab));
+        var release = platformGrantsRelease(def, releaseName, namespace, formValues, rc, operatorKeytab);
+        release.rangerService = releaseRangerService(params);
+        return org.apache.ambari.view.k8s.service.grants.PlatformGrants.plan(def.platformGrants, release);
     }
 
     /** The cluster this Ambari manages, as the platform grants runner reads and changes it. */
@@ -20320,6 +20356,8 @@ public class CommandService {
         for (String k : List.of("_cluster", "_baseUri", "_callerHeaders")) {
             if (params.get(k) != null) stepParams.put(k, params.get(k));
         }
+        String ownService = releaseRangerService(params);
+        if (ownService != null) stepParams.put(RELEASE_RANGER_SERVICE, ownService);
         stepParams.put(PLATFORM_GRANTS_FORM, org.apache.ambari.view.k8s.service.grants.PlatformGrants.formSubset(
                 formValues, org.apache.ambari.view.k8s.service.grants.PlatformGrants.formPaths(def.platformGrants)));
         stepParams.put(PLATFORM_RESTART_DECLINED, stringValue(formValues.get(PLATFORM_RESTART_DECLINED)));

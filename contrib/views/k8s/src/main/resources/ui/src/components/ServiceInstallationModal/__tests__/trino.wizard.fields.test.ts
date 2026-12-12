@@ -112,3 +112,40 @@ describe('OpenShift monitoring notice', () => {
     for (const s of [true, false, null]) expect(openShiftMonitoringNotice(s).description).toContain('monitoring-edit');
   });
 });
+
+describe('Groups of people who use this Trino', () => {
+  const people = () => svc.form.flatMap((g: any) => g.fields || []).find((f: any) => f.name === 'ui_trino_people_groups');
+
+  it('is asked with Ranger access control, optional, and never sent to the chart', () => {
+    const f = people();
+    expect(f.label).toBe('Groups of people who use this Trino');
+    expect(f.condition).toEqual({ field: 'accessControl.type', value: 'ranger' });
+    expect(f.excludeFromValues).toBe(true);
+    expect(f.defaultValue === undefined || f.defaultValue === '').toBe(true);
+    expect(f.help).toContain('Comma-separated groups');
+    expect(f.help).toContain('Blank: only Trino');
+    const values = buildChartValues({
+      form: svc.form, bindings: [], variables: [], retiredValues: svc.retiredValues,
+      formValues: { releaseName: 'trino', ui_trino_people_groups: 'analysts' },
+    });
+    expect(JSON.stringify(values)).not.toContain('analysts');
+  });
+
+  it('gives those groups queries and catalogs only, in the release\'s own Ranger service', () => {
+    const grants = svc.platformGrants;
+    expect(grants.groups.people).toEqual({ field: 'ui_trino_people_groups', label: 'Groups of people who use this Trino' });
+    const action = grants.actions.find((a: any) => a.key === 'people');
+    expect(action.serviceType).toBe('trino');
+    expect(action.serviceNameField).toBeUndefined();
+    expect(action.when).toBe('accessControl.type=ranger');
+    expect(action.policies.map((p: any) => [Object.keys(p.resources), p.items[0].accesses])).toEqual([
+      [['queryid'], ['execute']],
+      [['catalog'], ['show', 'use']],
+    ]);
+    for (const p of action.policies) {
+      expect(Object.values(p.resources)).toEqual([['?*']]);
+      expect(p.items).toEqual([expect.objectContaining({ groups: ['{{groups.people}}'] })]);
+      expect(p.items[0].users).toBeUndefined();
+    }
+  });
+});

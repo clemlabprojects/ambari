@@ -162,6 +162,23 @@ class ExternalCleanupPlatformGrantsTest {
     }
 
     @Test
+    void thePoliciesGoBeforeTheReleasesOwnRangerServiceDoes() throws Exception {
+        when(platform.removePlatformGrants(any())).thenReturn(List.of());
+        when(platform.deleteRangerRepository(any())).thenReturn(true);
+        PlatformGrantsRecord r = new PlatformGrantsRecord();
+        r.policies().add(new PlatformGrantsRecord.Policies(null, "trino-ns", "trino",
+                List.of("kdps:default/ns/trino: people run queries"), false, List.of()));
+        ProvisioningLedger ledger = ledger(r);
+        ledger.addRangerRepository(new ProvisioningLedger.RangerRepository(null, "trino-ns"));
+
+        ExternalCleanup.run("ns", "trino", ledger, ExternalCleanup.Mode.ALL, true, Map.of(), platform);
+
+        org.mockito.InOrder order = org.mockito.Mockito.inOrder(platform);
+        order.verify(platform).removePlatformGrants(any());
+        order.verify(platform).deleteRangerRepository(any());
+    }
+
+    @Test
     void keepingEverythingTouchesNothingAndListsIt() throws Exception {
         ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
                 ExternalCleanup.Mode.NONE, true, Map.of(), platform);

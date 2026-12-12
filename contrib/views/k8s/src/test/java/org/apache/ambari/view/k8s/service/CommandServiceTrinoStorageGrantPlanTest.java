@@ -93,8 +93,10 @@ class CommandServiceTrinoStorageGrantPlanTest {
         assertEquals("TRINO", params.get("serviceKey"));
         @SuppressWarnings("unchecked")
         Map<String, Object> form = (Map<String, Object>) params.get(CommandService.PLATFORM_GRANTS_FORM);
-        assertEquals(List.of("hiveCatalog.enabled"), List.copyOf(form.keySet()),
+        assertEquals(java.util.Set.of("hiveCatalog.enabled"), java.util.Set.copyOf(form.keySet()),
                 "only the form values the block reads travel with the step");
+        assertEquals("trino-analytics", params.get("_releaseRangerService"),
+                "the release's own Ranger service, as its Ranger steps named the repository");
     }
 
     @Test
@@ -170,6 +172,37 @@ class CommandServiceTrinoStorageGrantPlanTest {
 
         assertTrue(fixture.ambari.requests.stream().anyMatch(r -> r.equals("POST /api/v1/clusters/c1/ranger_policy")),
                 "the account is taken back through the Ambari server");
+    }
+
+    @Test
+    void theGroupsOfPeopleGetTheirPoliciesOnceTheReleasesRangerServiceExists() throws Exception {
+        HelmDeployRequest request = trino(false);
+        request.getFormValues().put("ui_trino_people_groups", "analysts");
+        request.getFormValues().put("accessControl", Map.of("type", "ranger"));
+
+        List<String> types = DeployPlanningFixture.types(fixture.steps(fixture.plan(request)));
+
+        int policies = types.indexOf(CommandType.PLATFORM_GRANTS_POLICIES.name());
+        assertTrue(policies > types.indexOf(CommandType.RANGER_REPOSITORY_CREATION.name()), types.toString());
+        assertTrue(policies < types.indexOf(CommandType.HELM_DEPLOY.name()), types.toString());
+        assertTrue(types.indexOf(CommandType.RANGER_REPOSITORY_CREATION.name()) >= 0, types.toString());
+    }
+
+    @Test
+    void aRangerServiceNamedInTheValuesIsTheOneThePeoplePoliciesGoTo() throws Exception {
+        HelmDeployRequest request = trino(false);
+        request.getFormValues().put("ui_trino_people_groups", "analysts");
+        request.getFormValues().put("accessControl", Map.of("type", "ranger"));
+        request.getValues().put("ranger", new java.util.LinkedHashMap<>(Map.of("serviceName", "trino-custom")));
+
+        List<CommandEntity> steps = fixture.steps(fixture.plan(request));
+
+        Map<String, Object> repository = fixture.params(DeployPlanningFixture.step(steps,
+                CommandType.RANGER_REPOSITORY_CREATION.name()));
+        Map<String, Object> policies = fixture.params(DeployPlanningFixture.step(steps,
+                CommandType.PLATFORM_GRANTS_POLICIES.name()));
+        assertEquals("trino-custom", repository.get("_rangerRepositoryName"));
+        assertEquals("trino-custom", policies.get("_releaseRangerService"), "the same service as the repository step");
     }
 
     @Test

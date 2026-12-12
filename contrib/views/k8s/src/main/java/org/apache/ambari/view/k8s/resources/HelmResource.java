@@ -2046,6 +2046,25 @@ public class HelmResource {
      * @param mode the {@code externalCleanup} the uninstall would be given
      * @return 200 with {@code services} and {@code ambariChanges}, and {@code refusal} when the settings cannot be read
      */
+    /**
+     * The groups the last deploy of a release chose for its platform grants, by group input of its definition's
+     * {@code platformGrants.groups}: what Upgrade/Config shows in those fields, so that what is shown is what applies.
+     *
+     * @return 200 with {@code groups} ({@code input -> [group, ...]}), empty when the release has none recorded
+     */
+    @GET
+    @Path("/release/{namespace}/{name}/platform-grants/groups")
+    public Response platformGrantsGroupsOfRelease(@PathParam("namespace") String namespace,
+                                                  @PathParam("name") String releaseName) {
+        authHelper.checkWritePermission();
+        try {
+            return Response.ok(Map.of("groups", commandService.platformGrantsGroups(namespace, releaseName))).build();
+        } catch (Exception ex) {
+            LOG.warn("Could not read the platform grant groups of {}/{}: {}", namespace, releaseName, ex.toString());
+            return Response.ok(Map.of("groups", Map.of())).build();
+        }
+    }
+
     @GET
     @Path("/release/{namespace}/{name}/platform-grants/removal")
     public Response platformGrantsRemovalOfRelease(@PathParam("namespace") String namespace,

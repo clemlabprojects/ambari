@@ -273,6 +273,27 @@ managed context they go through the Ambari `ranger_policy` action (`namedPolicie
 straight to the context's Ranger with its administrator. Uninstalling removes them, except those marked `keepWithData`
 unless the uninstall removes everything.
 
+### People who use a Trino release
+
+A new Trino release's Ranger service holds rules for Trino's own accounts only, so every statement of a person is
+refused ("Access Denied: Cannot execute query"). The Trino wizard asks for "Groups of people who use this Trino"
+(with Ranger access control). For those groups KDPS keeps two policies of its own in the release's Ranger service:
+
+| Policy | Resource | Accesses |
+| --- | --- | --- |
+| `kdps:<cluster>/<namespace>/<release>: people run queries` | `queryid` = `?*` | execute |
+| `kdps:<cluster>/<namespace>/<release>: people see catalogs` | `catalog` = `?*` (alone) | show, use |
+
+Nothing on data: what the people may read or change is up to the operator's own policies on catalogs, schemas, tables
+and columns (or tags). `?*` matches every query id and every catalog name; it is not `*` because Ranger refuses a second
+policy over exactly the same resources as the service's default `all - queryid` and `all - catalog` policies (error
+3010), which KDPS leaves as they are. The policies carry the release's marker, are written again only when they differ
+(a second deploy writes nothing), and go at uninstall, before the release's Ranger service itself. Left blank, nobody
+but Trino's own accounts may run queries. Upgrade/Config shows the groups of the last deploy; emptying the field
+removes the two policies, so nobody but Trino's own accounts may run queries again. The groups must be ones Ranger
+knows (Usersync): a name Ranger does not know is refused with a message naming it, never created. The groups are
+those Ranger knows, through Usersync, which is also where Trino takes a person's groups from (above).
+
 ### Trino's storage rights
 
 Trino's Hive catalog opens table files itself, as `trino-<namespace>` (no impersonation), like the `hive` user. The

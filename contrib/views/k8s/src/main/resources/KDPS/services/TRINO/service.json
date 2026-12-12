@@ -2847,6 +2847,16 @@
           "help": "Groups with every right on this Trino, comma separated.", "helpMore": "Their members get what 'Ranger admin users' get. The groups are created in Ranger when it does not have them."
         },
         {
+          "name": "ui_trino_people_groups",
+          "label": "Groups of people who use this Trino",
+          "type": "string",
+          "excludeFromValues": true,
+          "placeholder": "analysts,data-engineers",
+          "condition": { "field": "accessControl.type", "value": "ranger" },
+          "help": "Comma-separated groups. Their members may run queries and see the catalogs; what they read stays up to the Ranger policies on the data. Blank: only Trino's own accounts may run queries. Upgrade/Config shows the groups of the last deploy; emptying the field takes the right back from them.",
+          "helpMore": "KDPS writes two policies in the release's Ranger service, named kdps:<cluster>/<namespace>/<release>: people run queries and people see catalogs, and takes them back at uninstall. The groups must be ones Ranger knows (Usersync): a name it does not know is refused, never created."
+        },
+        {
           "name": "nodePort.port",
           "label": "Node port (optional)",
           "type": "number",
@@ -3267,9 +3277,34 @@
   "coordinatorHttpGuard": true,
   "_coordinatorHttpGuard": "With the ingress on and HTTPS on the coordinator, Trino processes forwarded headers (web-ui-enable): KDPS then writes the NetworkPolicy <release>-kdps-coordinator-http, which lets only the release's pods reach the coordinator's plain HTTP port and leaves its other ports (HTTPS, metrics, JMX) open to all, as before. Removed when either is off, and at uninstall.",
   "platformGrants": {
+    "_people": "The groups of 'Groups of people who use this Trino' may run queries (queryid, execute) and see the catalogs (show, use) through two policies of the release's own Ranger service, and nothing on data: rights on schemas, tables and columns stay with the operator's policies. Ranger refuses a second policy over the same resources as the service's default ones (queryid *, catalog *), so KDPS's hold ?* (any non-empty name), which reaches the same and leaves the defaults untouched.",
     "_description": "Trino's Hive catalog opens the table files itself, with the release's Kerberos account trino-<namespace> (hive.hdfs.trino.principal, no impersonation), as the hive user does. While the Hive catalog is on, KDPS gives that account read and write on the Hive warehouses the platform context names (managed and external), through Ranger policies in the HDFS or Ozone service that holds each. KDPS shares those policies per location between the releases (named kdps:storage/..., marked (KDPS storage)): a release adds its own account to them, and turning the catalog off or uninstalling takes back that account only; the last one out deletes the policy. Nothing is given on a file system Ranger does not protect on the context. The Iceberg catalog of Apache Polaris reaches its tables with the catalog's own credentials (POLARIS_PROVISION_CATALOG), not this account.",
     "account": "coordinator",
+    "groups": {
+      "people": { "field": "ui_trino_people_groups", "label": "Groups of people who use this Trino" }
+    },
     "actions": [
+      {
+        "key": "people",
+        "kind": "rangerPolicies",
+        "label": "People of the chosen groups run queries and see the catalogs",
+        "when": "accessControl.type=ranger",
+        "serviceType": "trino",
+        "policies": [
+          {
+            "name": "people run queries",
+            "description": "Members of the groups chosen for this Trino may run queries.",
+            "resources": { "queryid": ["?*"] },
+            "items": [ { "groups": ["{{groups.people}}"], "accesses": ["execute"] } ]
+          },
+          {
+            "name": "people see catalogs",
+            "description": "Members of the groups chosen for this Trino see the catalogs, not their data.",
+            "resources": { "catalog": ["?*"] },
+            "items": [ { "groups": ["{{groups.people}}"], "accesses": ["show", "use"] } ]
+          }
+        ]
+      },
       {
         "key": "hive-warehouse",
         "kind": "storageAccess",

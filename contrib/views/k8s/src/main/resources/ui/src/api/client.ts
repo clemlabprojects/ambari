@@ -1827,6 +1827,17 @@ export const previewPlatformGrants = (request: Record<string, any>) =>
     body: JSON.stringify(request),
   });
 
+/** The groups the last deploy of a release chose for its platform grants, by group input; empty when unknown. */
+export async function getPlatformGrantsGroups(name: string, namespace: string,
+                                              cluster?: string): Promise<Record<string, string[]>> {
+  const url = `${API_BASE_URL}${onCluster(`/helm/release/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+    + '/platform-grants/groups', cluster)}`;
+  const response = await apiFetch(url, { method: 'GET' });
+  if (!response.ok) return {};
+  const body: any = await response.json().catch(() => null);
+  return body?.groups && typeof body.groups === 'object' ? body.groups : {};
+}
+
 /** What the uninstall of a release would take back of its platform settings; empty when it cannot be read. */
 export async function getPlatformGrantsRemoval(name: string, namespace: string, mode: ExternalCleanupMode,
                                                cluster?: string): Promise<PlatformGrantsPreview> {

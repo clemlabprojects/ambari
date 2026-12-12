@@ -60,6 +60,7 @@ public class EnsureRangerPolicyServerActionNamedPoliciesTest {
     ranger = new FakeRangerAdmin();
     ranger.services.put(SERVICE, "ozone");
     ranger.services.put("c1_hadoop", "hdfs");
+    ranger.services.put("trino-analytics", "trino");
   }
 
   @After
@@ -253,6 +254,49 @@ public class EnsureRangerPolicyServerActionNamedPoliciesTest {
     String message = EnsureRangerPolicyServerAction.conflictMessage("hive warehouse", VOLUME);
     assertTrue(message.contains("'hive warehouse'"));
     assertTrue(message.contains("does not change a policy it did not write"));
+  }
+
+  @Test
+  public void aTrinoPolicyNamingAGroupRangerDoesNotKnowIsRefusedAndTheGroupNotCreated() throws Exception {
+    JsonObject queries = new JsonObject();
+    queries.addProperty("name", "kdps:default/analytics/trino: people run queries");
+    queries.addProperty("description", "test (KDPS default/analytics/trino)");
+    queries.add("resources", JsonParser.parseString("{\"queryid\":{\"values\":[\"?*\"]}}"));
+    queries.add("policyItems", JsonParser.parseString(
+        "[{\"groups\":[\"analysts\",\"anlysts\"],\"accesses\":[{\"type\":\"execute\",\"isAllowed\":true}]}]"));
+    JsonObject analysts = new JsonObject();
+    analysts.addProperty("name", "analysts");
+    ranger.groups.put("analysts", analysts);
+    Map<String, String> params = new HashMap<>();
+    params.put("clusterName", "c1");
+    params.put("rangerServiceName", "trino-analytics");
+    params.put("serviceType", "trino");
+    params.put("ownerMarker", "(KDPS default/analytics/trino)");
+    JsonArray all = new JsonArray();
+    all.add(queries);
+    params.put("namedPolicies", all.toString());
+
+    CommandReport report = run(params);
+
+    assertEquals("FAILED", report.getStatus());
+    assertTrue(report.getStdErr(), report.getStdErr().contains("Ranger knows no group 'anlysts'"));
+    assertEquals("nothing written", 0, ranger.policies.size());
+    assertEquals("no group created", java.util.Set.of("analysts"), ranger.groups.keySet());
+
+    JsonObject typo = new JsonObject();
+    typo.addProperty("name", "anlysts");
+    ranger.groups.put("anlysts", typo);
+    assertEquals("COMPLETED", run(params).getStatus());
+  }
+
+  @Test
+  public void anOzonePolicyStillCreatesTheGroupsItNames() throws Exception {
+    JsonObject p = policy(VOLUME, "assistant", "read");
+    p.getAsJsonArray("policyItems").get(0).getAsJsonObject().add("groups",
+        JsonParser.parseString("[\"analysts\"]"));
+
+    assertEquals("COMPLETED", run(named(p)).getStatus());
+    assertTrue(ranger.groups.containsKey("analysts"));
   }
 
   private static JsonObject policy(String name, String volume, String... accesses) {

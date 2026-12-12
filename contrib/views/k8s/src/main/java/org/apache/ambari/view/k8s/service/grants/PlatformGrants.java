@@ -53,7 +53,9 @@ import com.google.gson.JsonObject;
  *       {@code {{groups.<name>}}}, accesses of {@link #ACCESSES} only, delegated administration only for the account
  *       alone, and resources of the release only (see {@link #volumeTemplateProblem} and
  *       {@link #hdfsTemplateProblem}). Its name starts with {@code kdps:<cluster>/<namespace>/<release>: } and its
- *       description carries {@code (KDPS <cluster>/<namespace>/<release>)}.</li>
+ *       description carries {@code (KDPS <cluster>/<namespace>/<release>)}. A Trino policy goes in the release's own
+ *       Ranger service only and gives groups only what {@link #TRINO_RESOURCES} allows: running queries and seeing
+ *       catalogs, nothing on schemas, tables or columns.</li>
  *   <li>Storage rights ({@code storageAccess}) are given only on locations the platform context names
  *       ({@code {{context.<capability>.<field>}}}), read or read and write, and nothing on a location too wide
  *       ({@link StorageLocation}).</li>
@@ -120,7 +122,27 @@ public final class PlatformGrants {
     /** The accesses a policy may grant, by Ranger service type. */
     static final Map<String, Set<String>> ACCESSES = Map.of(
             "ozone", Set.of("read", "write", "create", "list", "delete", "read_acl", "write_acl"),
-            "hdfs", Set.of("read", "write", "execute"));
+            "hdfs", Set.of("read", "write", "execute"),
+            "trino", Set.of("execute", "show", "use"));
+
+    /**
+     * What a Trino policy may name, by resource, with the accesses allowed on it: running queries ({@code queryid},
+     * execute) and seeing catalogs ({@code catalog} alone, show and use). Nothing on schemas, tables, columns, users,
+     * functions or system information: rights on data stay with the operator's own policies.
+     */
+    static final Map<String, Set<String>> TRINO_RESOURCES = Map.of(
+            "queryid", Set.of("execute"),
+            "catalog", Set.of("show", "use"));
+
+    /**
+     * The only value a Trino policy's resource may hold: every query id, every catalog. Ranger refuses a second policy
+     * over the same resources as one already there (error 3010), and the service's default policies hold {@code *}
+     * for queryid and catalog; {@code ?*} (one character or more) is another value with the same reach, as query ids
+     * and catalog names are never empty, so KDPS's own policy stands beside the defaults without touching them.
+     */
+    static final String TRINO_ANY = "?*";
+
+
 
     /** Ozone's volume of S3 buckets, shared by every S3 user: never a release's own. */
     static final String OZONE_S3_VOLUME = "s3v";
@@ -171,6 +193,13 @@ public final class PlatformGrants {
         /** Whether KDPS can write Ranger policies on the context's Ranger. */
         public boolean rangerReachable = true;
         public String contextName = "";
+        /**
+         * The release's own Ranger service, as KDPS named its repository when it planned the deploy (never a value of
+         * the request); null: {@code <release>-<namespace>}.
+         */
+        public String rangerService;
+        /** The Ranger services other releases record as their own repository, with the release ({@code ns/release}). */
+        public Map<String, String> otherReleasesRangerServices = Collections.emptyMap();
     }
 
     // ------------------------------------------------------------------------------------------------ outputs
@@ -342,7 +371,7 @@ public final class PlatformGrants {
         if (block.get("actions") instanceof List<?> actions) {
             for (Object a : actions) {
                 if (!(a instanceof Map<?, ?> m)) continue;
-                if (m.get("when") != null) paths.add(str(m.get("when")));
+                if (m.get("when") != null) paths.add(str(m.get("when")).split("=", 2)[0].trim());
                 if (m.get("serviceNameField") != null) paths.add(str(m.get("serviceNameField")));
             }
         }
@@ -375,8 +404,11 @@ public final class PlatformGrants {
     /** Whether a {@code when} holds: absent, or the form value at that dotted path is true. */
     static boolean isOn(Object when, Map<String, Object> formValues) {
         if (when == null || String.valueOf(when).isBlank()) return true;
-        Object v = valueAt(formValues, String.valueOf(when).trim());
-        return v != null && "true".equalsIgnoreCase(String.valueOf(v).trim());
+        String[] gate = String.valueOf(when).split("=", 2);
+        Object v = valueAt(formValues, gate[0].trim());
+        // "path=value": on when the field holds that value; "path": on when it is true.
+        String expected = gate.length == 2 ? gate[1].trim() : "true";
+        return v != null && expected.equalsIgnoreCase(String.valueOf(v).trim());
     }
 
     /** The form value at a dotted path, flat key first. */
@@ -445,8 +477,11 @@ public final class PlatformGrants {
             }
             String field = str(decl.get("field"));
             String label = decl.get("label") == null ? field : str(decl.get("label"));
-            List<String> chosen = entries(valueAt(release.formValues, field));
-            if (chosen.isEmpty() && release.recorded != null) {
+            // The field as sent decides, emptied included (nobody; refused when required): the wizard shows the last
+            // deploy's groups in it. Only a deploy that sends no form at all (a redeploy without the wizard) keeps them.
+            Object sent = valueAt(release.formValues, field);
+            List<String> chosen = entries(sent);
+            if (sent == null && release.recorded != null) {
                 chosen = release.recorded.groups().getOrDefault(name, List.of());
             }
             List<String> valid = new ArrayList<>();
@@ -751,6 +786,22 @@ public final class PlatformGrants {
             }
             String serviceName = "";
             String nameField = str(action.get("serviceNameField"));
+            if ("trino".equals(type)) {
+                // The release's own Trino service, as its Ranger repository is named: never another one.
+                if (!nameField.isBlank()) {
+                    plan.refusals.add(where + ": a Trino policy goes in the release's own Ranger service; it names no"
+                            + " serviceNameField.");
+                    return;
+                }
+                serviceName = release.rangerService == null || release.rangerService.isBlank()
+                        ? release.releaseName + "-" + release.namespace : release.rangerService.trim();
+                String other = release.otherReleasesRangerServices.get(serviceName);
+                if (other != null) {
+                    plan.refusals.add(where + ": the Ranger service " + serviceName + " is the repository of the release "
+                            + other + ", not this one's: KDPS writes no policy there.");
+                    return;
+                }
+            }
             if (!nameField.isBlank()) serviceName = String.join(",", entries(valueAt(release.formValues, nameField)));
             if (serviceName.isBlank()) serviceName = str(release.contextFields.get(contextServiceField(type)));
             if (serviceName.isBlank() || !serviceName.matches("[A-Za-z0-9_.-]{1,255}")) {
@@ -841,6 +892,10 @@ public final class PlatformGrants {
                 if (!(o instanceof Map<?, ?> im)) continue;
                 Map<String, Object> item = (Map<String, Object>) im;
                 List<String> users = new ArrayList<>();
+                if ("trino".equals(type) && !entriesOf(item.get("users")).isEmpty()) {
+                    plan.refusals.add(at + " names users: a Trino policy gives rights to groups of people only.");
+                    return null;
+                }
                 for (String u : entriesOf(item.get("users"))) {
                     if (!"{{account}}".equals(u)) {
                         plan.refusals.add(at + " names the user '" + u + "': a policy may name only {{account}}.");
@@ -864,7 +919,20 @@ public final class PlatformGrants {
                 }
                 if (users.isEmpty() && groups.isEmpty()) continue; // an optional group left blank
                 JsonArray accesses = new JsonArray();
+                Set<String> allowedHere = allowed;
+                if ("trino".equals(type)) {
+                    allowedHere = TRINO_RESOURCES.get(resources.keySet().iterator().next());
+                    if (Boolean.TRUE.equals(item.get("delegateAdmin"))) {
+                        plan.refusals.add(at + ": a Trino policy delegates no administration.");
+                        return null;
+                    }
+                }
                 for (String a : entriesOf(item.get("accesses"))) {
+                    if (!allowedHere.contains(a)) {
+                        plan.refusals.add(at + " grants '" + a + "', which is not one of " + new java.util.TreeSet<>(allowedHere)
+                                + ".");
+                        return null;
+                    }
                     if (!allowed.contains(a)) {
                         plan.refusals.add(at + " grants '" + a + "', which is not one of " + allowed + ".");
                         return null;
@@ -919,6 +987,7 @@ public final class PlatformGrants {
          * {@link #hdfsTemplateProblem}.
          */
         boolean templatesOfRelease(String at, String type, Map<String, Object> declared) {
+            if ("trino".equals(type)) return trinoResourcesAllowed(at, declared);
             String kind = "ozone".equals(type) ? "volume" : "path";
             if (!declared.containsKey(kind)) {
                 plan.refusals.add(at + ": an " + ("ozone".equals(type) ? "Ozone policy must name the release's volume"
@@ -941,6 +1010,17 @@ public final class PlatformGrants {
          * reason when not.
          */
         boolean releaseOwns(String at, String type, String serviceName, JsonObject resources, Map<String, Object> declared) {
+            if ("trino".equals(type)) {
+                // Checked again as rendered: one resource of TRINO_RESOURCES, holding TRINO_ANY only.
+                if (resources.size() != 1 || !TRINO_RESOURCES.containsKey(resources.keySet().iterator().next())
+                        || !NamedRangerPolicy.strings(resources.entrySet().iterator().next().getValue()
+                        .getAsJsonObject().get("values")).equals(List.of(TRINO_ANY))) {
+                    plan.refusals.add(at + ": a Trino policy names one of " + new java.util.TreeSet<>(TRINO_RESOURCES.keySet())
+                            + " alone, with the value " + TRINO_ANY + ".");
+                    return false;
+                }
+                return true;
+            }
             if ("ozone".equals(type)) {
                 if (!resources.has("volume")) {
                     plan.refusals.add(at + ": an Ozone policy must name the release's volume.");
@@ -984,6 +1064,26 @@ public final class PlatformGrants {
             return true;
         }
 
+        /**
+         * Whether a Trino policy's declared resources are allowed: one resource of {@link #TRINO_RESOURCES} alone (never a
+         * catalog with a schema, table or column under it), holding {@link #TRINO_ANY} only, not recursive.
+         */
+        private boolean trinoResourcesAllowed(String at, Map<String, Object> declared) {
+            String expected = "one of " + new java.util.TreeSet<>(TRINO_RESOURCES.keySet()) + " alone, with the value "
+                    + TRINO_ANY;
+            if (declared.size() != 1 || !TRINO_RESOURCES.containsKey(declared.keySet().iterator().next())) {
+                plan.refusals.add(at + ": a Trino policy names " + expected + "; nothing on schemas, tables or columns.");
+                return false;
+            }
+            Object r = declared.values().iterator().next();
+            Object values = r instanceof Map<?, ?> m ? ((Map<?, ?>) m).get("values") : r;
+            boolean recursive = r instanceof Map<?, ?> m && Boolean.TRUE.equals(((Map<?, ?>) m).get("isRecursive"));
+            if (recursive || !entriesOf(values).equals(List.of(TRINO_ANY))) {
+                plan.refusals.add(at + ": a Trino policy names " + expected + ".");
+                return false;
+            }
+            return true;
+        }
     }
 
     /**

@@ -1118,6 +1118,18 @@ public final class OmAtlasProvisioning {
         }
         Map<String, List<String>> out = new LinkedHashMap<>();
         for (String k : List.of("created", "updated", "unchanged", "deleted")) out.put(k, new ArrayList<>());
+        if (org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.GROUPS_MUST_EXIST.contains(
+                serviceType.toLowerCase(java.util.Locale.ROOT))) {
+            // Groups of people: those Ranger knows (Usersync) only. A name typed wrong is refused, never created.
+            for (JsonObject asked : policies) {
+                for (String group : org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.groups(asked)) {
+                    if (!rangerGroupExists(tls, rangerAdminUrl, basic, group)) {
+                        throw new IllegalStateException(org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy
+                                .unknownGroup(group, asked.get("name").getAsString()));
+                    }
+                }
+            }
+        }
         for (JsonObject asked : policies) {
             String name = asked.get("name").getAsString();
             JsonObject wanted = org.apache.ambari.view.k8s.service.grants.NamedRangerPolicy.wanted(serviceName, asked);
@@ -1987,15 +1999,20 @@ public final class OmAtlasProvisioning {
         }
     }
 
-        /** Ranger refuses a policy naming an unknown group: create it as an internal group (idempotent). */
-    static void ensureRangerGroupExists(TlsPolicy tls, String rangerAdminUrl, String basic, String groupName) throws Exception {
+    /** Whether Ranger has a group of exactly that name. */
+    static boolean rangerGroupExists(TlsPolicy tls, String rangerAdminUrl, String basic, String groupName) throws Exception {
         HttpURLConnection get = (HttpURLConnection) new URL(rangerAdminUrl + "/service/xusers/groups?name="
                 + java.net.URLEncoder.encode(groupName, StandardCharsets.UTF_8)).openConnection();
         configureSsl(get, tls);
         get.setRequestMethod("GET");
         get.setRequestProperty("Authorization", basic);
         get.setRequestProperty("Accept", "application/json");
-        if (get.getResponseCode() == 200 && readBody(get, false).contains("\"name\":\"" + groupName + "\"")) return;
+        return get.getResponseCode() == 200 && readBody(get, false).contains("\"name\":\"" + groupName + "\"");
+    }
+
+        /** Ranger refuses a policy naming an unknown group: create it as an internal group (idempotent). */
+    static void ensureRangerGroupExists(TlsPolicy tls, String rangerAdminUrl, String basic, String groupName) throws Exception {
+        if (rangerGroupExists(tls, rangerAdminUrl, basic, groupName)) return;
         JsonObject group = new JsonObject();
         group.addProperty("name", groupName);
         group.addProperty("description", "Provisioned by KDPS for Ranger policies");

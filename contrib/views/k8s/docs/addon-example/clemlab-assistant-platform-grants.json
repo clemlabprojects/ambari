@@ -8,7 +8,7 @@
       "excludeFromValues": true,
       "placeholder": "analysts,data-platform-admins",
       "condition": { "field": "platformMcp.enabled", "value": true },
-      "help": "Comma-separated groups. The assistant can act in Ambari, Ranger and Ozone for every member of these groups. Left blank on an upgrade: the groups of the last deploy stay."
+      "help": "Comma-separated groups. The assistant can act in Ambari, Ranger and Ozone for every member of these groups. Upgrade/Config shows the groups of the last deploy; they cannot be emptied, the assistant needs them."
     },
     {
       "name": "ui_auditor_group",

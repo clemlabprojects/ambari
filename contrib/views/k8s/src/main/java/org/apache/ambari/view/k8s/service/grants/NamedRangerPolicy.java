@@ -85,6 +85,18 @@ public final class NamedRangerPolicy {
    * What is wrong with the policies asked for, or null when nothing is: every policy has a name (unique), at least
    * one resource with values, at least one item naming a user or a group with at least one access, and no roles.
    */
+  /**
+   * The Ranger service types whose policies name groups of people that Ranger must already know (from Usersync): a
+   * group name typed wrong is refused, never created as an internal group. Other types keep creating them.
+   */
+  public static final java.util.Set<String> GROUPS_MUST_EXIST = java.util.Set.of("trino");
+
+  /** Why a policy naming a group Ranger does not know is refused, in plain words. */
+  public static String unknownGroup(String group, String policy) {
+    return "Ranger knows no group '" + group + "' (policy '" + policy + "'): KDPS does not create it. Check the name,"
+        + " or let Ranger Usersync bring the group from the directory, then deploy again.";
+  }
+
   public static String problem(JsonArray asked, String ownerMarker) {
     String prefix = prefixOf(ownerMarker);
     if (prefix == null) {

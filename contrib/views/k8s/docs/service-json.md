@@ -259,14 +259,17 @@ Fields:
 - `groups`: the group inputs, by name. `field` is the form field (comma-separated) the operator fills in; `label` names
   it in messages; `required` refuses the deploy while it is empty and an action uses it; `single` allows one group only;
   `within` names another input the group must belong to. Group names are letters, digits, `.`, `_`, `@`, `-` and
-  spaces; `*` and Ranger's `public` (every user) are refused. Left blank on an upgrade, an input keeps the groups of the
-  release's last deploy. The release can act for every member of these groups: say so in the field's help.
+  spaces; `*` and Ranger's `public` (every user) are refused. Upgrade/Config shows in each field the groups the
+  release's last deploy chose (they are kept out of the chart values), and the field as sent decides: emptied, an input
+  names nobody (refused when `required`); only a deploy without the wizard, which sends no form, keeps the last groups.
+  The release can act for every member of these groups: say so in the field's help.
 - `hosts`: `field` is a form field where the operator may type the addresses the release connects from (addresses,
   networks such as `10.0.0.0/24`, host names, or `*` for any). Blank: the internal addresses of the Kubernetes nodes, as
   KDPS reads them; pod networks are added only when typed (they matter only when pods reach the platform without address
   translation). With neither, the deploy is refused. The addresses are not recorded.
 - `actions`: what is given, each with a unique `key` (lower-case letters, digits, `-`), a `kind`, an optional `label`
-  and an optional `when` (a form field path; the action applies only while it is true). An action that stops applying
+  and an optional `when` (a form field path; the action applies only while it is true; `path=value`: only while the
+  field holds that value, e.g. `accessControl.type=ranger`). An action that stops applying
   on an upgrade (its `when` turned off, a group removed) has what KDPS added for it taken back.
 
 Templates: `{{releaseName}}`, `{{namespace}}`, `{{realm}}`, `{{account}}`, `{{proxyHosts}}`, `{{groups.<name>}}`,
@@ -294,7 +297,7 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
   `tproxy-configuration`. KDPS writes `.users=*`: Ambari accepts a proxied user only when the user and one of its groups
   match, so whoever holds the release's keytab can act in Ambari as any member of the chosen groups, with that member's
   Ambari rights, from the chosen addresses. Ambari reads the change at once: no restart.
-- `rangerPolicies`: policies kept by name in the Ranger service of `serviceType` (`ozone` or `hdfs`): the context's
+- `rangerPolicies`: policies kept by name in the Ranger service of `serviceType` (`ozone`, `hdfs` or `trino`): the context's
   `ozone.rangerServiceName` or `hadoop.hdfsRangerServiceName`, unless `serviceNameField` names a form field the operator
   filled in. KDPS checks the service is of that type. `keepWithData: true` marks policies that let people reach data the
   release leaves behind (see Uninstall). Each policy: `name` (letters, digits, spaces, `.`, `_`, `,`, `(`, `)`, `-`),
@@ -307,7 +310,16 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
     name Ozone refuses, or a volume another release's policies are on. Buckets and keys below it are free;
   - an HDFS `path` is a fixed directory of the definition followed by `/{{account}}`, or by `/{{namespace}}` only at
     or under a directory KDPS keeps for its releases (`/kdps`), never at or under one other users share (`/user`,
-    `/tmp`, `/apps`, `/warehouse`, `/data`...), then fixed directories only: no other token, no wildcard, no `.` or `..`.
+    `/tmp`, `/apps`, `/warehouse`, `/data`...), then fixed directories only: no other token, no wildcard, no `.` or `..`;
+  - a Trino policy goes in the release's own Ranger service: the name KDPS gave its repository when it planned the
+    deploy, never a value of the request (no `serviceNameField`), and never a service another release records as its
+    repository (refused). It names one resource alone, `queryid` (accesses: execute) or
+    `catalog` (show, use), with the single value `?*`, not recursive, and gives it to groups only (no user, no
+    delegated administration): running queries and seeing catalogs, never anything on schemas, tables, columns, users,
+    functions or system information. `?*` because Ranger refuses a second policy over the same resources as one already
+    there (error 3010) and the service's default policies hold `*` for both; `?*` (one character or more) reaches every
+    query id and catalog name all the same, and the default policies stay untouched. Trino's definition uses it for
+    "Groups of people who use this Trino".
 
   KDPS names each policy `kdps:<cluster>/<namespace>/<release>: <name>` (the Kubernetes cluster's id; `:` and `/`
   cannot appear in a namespace) and ends its description with `(KDPS <cluster>/<namespace>/<release>)`; a description

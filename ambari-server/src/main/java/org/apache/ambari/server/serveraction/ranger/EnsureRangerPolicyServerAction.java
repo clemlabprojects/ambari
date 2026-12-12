@@ -459,6 +459,18 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
                 }
             }
 
+            if (serviceType != null && RangerNamedPolicies.GROUPS_MUST_EXIST.contains(
+                    serviceType.toLowerCase(java.util.Locale.ROOT))) {
+                // Groups of people: those Ranger knows (Usersync) only. A name typed wrong is refused, never created.
+                for (JsonElement element : asked) {
+                    for (String group : RangerNamedPolicies.groups(element.getAsJsonObject())) {
+                        if (!groupExists(baseUrl, auth, group)) {
+                            return fail(RangerNamedPolicies.unknownGroup(group,
+                                    element.getAsJsonObject().get("name").getAsString()));
+                        }
+                    }
+                }
+            }
             JsonArray created = new JsonArray();
             JsonArray updated = new JsonArray();
             JsonArray unchanged = new JsonArray();
@@ -835,11 +847,16 @@ public class EnsureRangerPolicyServerAction extends AbstractServerAction {
     // Ranger policy grant
     // ------------------------------------------------------------------
 
+    /** Whether Ranger has a group of exactly that name. */
+    private boolean groupExists(String baseUrl, String auth, String groupName) throws Exception {
+        HttpResponse lookup = http(baseUrl + "/service/xusers/groups?name=" + urlEncode(groupName), "GET", auth, null);
+        return lookup.statusCode == 200 && lookup.body != null
+                && lookup.body.contains("\"name\":\"" + escape(groupName) + "\"");
+    }
+
         /** Ranger refuses a policy that names an unknown group; create it as an internal group like we do for users. */
     private void ensureGroupExists(String baseUrl, String auth, String groupName) throws Exception {
-        HttpResponse lookup = http(baseUrl + "/service/xusers/groups?name=" + urlEncode(groupName), "GET", auth, null);
-        if (lookup.statusCode == 200 && lookup.body != null
-                && lookup.body.contains("\"name\":\"" + escape(groupName) + "\"")) {
+        if (groupExists(baseUrl, auth, groupName)) {
             actionLog.writeStdOut("Ranger group '" + groupName + "' already exists");
             return;
         }
