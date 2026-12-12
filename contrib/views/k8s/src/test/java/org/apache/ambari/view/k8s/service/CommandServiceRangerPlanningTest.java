@@ -97,6 +97,10 @@ class CommandServiceRangerPlanningTest {
         Map<?, ?> configs = (Map<?, ?>) repository.get("_rangerServiceConfigs");
         assertEquals("trino-analytics", configs.get("policy.download.auth.users"), configs::toString);
         assertEquals("trino-analytics", configs.get("tag.download.auth.users"), configs::toString);
+        // A person's groups come from Ranger's user store, which the Kerberized plugin may then download.
+        assertEquals("true", security.get("ranger.plugin.trino.use.rangerGroups"), security::toString);
+        assertEquals("true", security.get("ranger.plugin.trino.use.only.rangerGroups"), security::toString);
+        assertEquals("trino-analytics", configs.get("userstore.download.auth.users"), configs::toString);
         assertNull(client.secrets().inNamespace(NS).withName(PLUGIN_PASSWORD_SECRET).get(),
                 "a Kerberized plugin has no password");
         assertRepositoryBeforeTheInstall(steps);
@@ -116,6 +120,8 @@ class CommandServiceRangerPlanningTest {
         assertEquals("trino_ranger_plugin_user", repository.get("_rangerPluginUserName"));
         Map<?, ?> configs = (Map<?, ?>) repository.get("_rangerServiceConfigs");
         assertFalse(configs.containsKey("policy.download.auth.users"), configs::toString);
+        assertEquals("true", security.get("ranger.plugin.trino.use.only.rangerGroups"), security::toString);
+        assertFalse(configs.containsKey("userstore.download.auth.users"), configs::toString);
         String password = pluginPassword();
         assertTrue(password.length() >= 12, "a generated password");
         assertStoredNowhereInClear(password);

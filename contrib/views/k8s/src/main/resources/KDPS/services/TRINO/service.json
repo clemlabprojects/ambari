@@ -92,6 +92,8 @@
       "helm_values_property": "ranger.securityConfigMapName",
       "plugin_username": "trino_ranger_plugin_user",
       "ranger_policycache_dir": "/opt/trino/data/ranger-trino-plugin/cache",
+      "use_ranger_groups": true,
+      "_use_ranger_groups": "Trino resolves no group itself (no group provider): the Ranger plugin takes a person's groups from Ranger's user store, the one Usersync fills from the directory, and from nowhere else (use.only.rangerGroups). Rules Ranger gives to groups then apply to Trino as they do to Hive. Without the store (Ranger unreachable, download refused) a person has no group.",
       "ranger_policycache_dir_helm_property": "/opt/trino/data/ranger-trino-plugin/cache"
     },
     "ranger-trino-audit": {

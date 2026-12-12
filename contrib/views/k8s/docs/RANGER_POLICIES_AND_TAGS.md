@@ -212,6 +212,32 @@ direct-REST path) to **the Hive repository's tag service** (`<cluster>_tag` on a
 moves an existing repository still sitting on `tag` on its next deploy. `RangerPlugin/tagService` on
 the Ambari API overrides the choice.
 
+### A person's groups in Trino
+
+Trino has no group provider in a KDPS release, so it knows no group of the person who signs in. The release's
+Ranger plugin takes the groups from Ranger itself instead: `ranger.plugin.trino.use.rangerGroups=true` and
+`ranger.plugin.trino.use.only.rangerGroups=true` in `ranger-trino-security.xml`. The plugin downloads Ranger's user
+store (the users and groups Ranger Usersync reads from the directory) beside its policies, and a person's groups are
+those Ranger has for that user name, and only those. Rules given to a group (access, row filter, mask, tag rules)
+then apply in Trino as they do in Hive, with the groups Ranger shows. A Kerberized plugin downloads the store from
+Ranger's secure endpoint: KDPS names the plugin's account in the Ranger service's `userstore.download.auth.users`,
+next to `policy.download.auth.users`. This fails closed: until the plugin has the store (Ranger unreachable, the
+download refused, a Ranger older than 2.5 that has no such store), a person has no group, so a rule given to a group
+matches nobody; a rule naming the user still applies. What follows from it:
+
+- The store is the platform's whole map of users to groups, not only the release's people: the release's account may
+  download it, so whoever holds the release's keytab (anyone allowed to read its Secret) can read that map.
+- A person removed from a group in the directory keeps the group in Trino for up to Usersync's next run plus about 60
+  seconds, the plugin's polling interval for the store (`userStoreRefresherPollingInterval`, 60 s by default; not the
+  policy refresh interval).
+- The plugin keeps the store in its cache directory in the pod (`<policy cache dir>/<app>_<service>_userstore.json`)
+  and uses that copy after a restart while Ranger is unreachable, as it does with policies.
+- User names are matched exactly, case included: the name Trino signs a person in with must be the one Usersync gives
+  that person, as for rules naming users.
+- On a cluster without Kerberos KDPS does not set up the store download, and people get no groups.
+
+No secret is added: the plugin uses the login it already has for its policies.
+
 ## 5. Creating policies from KDPS
 
 Releases page → *Ranger policy…* on a Trino release opens a form:

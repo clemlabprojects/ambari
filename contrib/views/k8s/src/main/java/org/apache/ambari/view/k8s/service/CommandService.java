@@ -3362,6 +3362,17 @@ public class CommandService {
                         this.commandUtils.addOverride(params, policyMgrSslHelmProperty, policyMgrSslFilePath);
                     }
 
+                    // A person's groups come from Ranger's own user store (what Usersync reads from the directory),
+                    // downloaded by the plugin like its policies: the groups Ranger rules name are then the ones the
+                    // person has there, and only those (use.only: no other source adds any). Until the plugin has the
+                    // store (Ranger unreachable, download refused) a person has no group: rules given to groups match
+                    // nobody, never somebody else.
+                    boolean useRangerGroups = Boolean.parseBoolean(String.valueOf(spec.get("use_ranger_groups")));
+                    if (useRangerGroups) {
+                        rangerSecurityConfig.put("ranger.plugin." + rangerServiceType + ".use.rangerGroups", "true");
+                        rangerSecurityConfig.put("ranger.plugin." + rangerServiceType + ".use.only.rangerGroups", "true");
+                    }
+
                     String rangerPluginSuperUsers = resolveStringValue(spec.get("superusers"), null);
                     if (rangerPluginSuperUsers != null && !rangerPluginSuperUsers.isBlank()) {
                         rangerSecurityConfig.put(
@@ -3445,6 +3456,11 @@ public class CommandService {
                             // under Ranger's default auth_to_local, a user-style one to itself.
                             rangerExtraServiceConfigs.put("policy.download.auth.users", rangerPrincipalPrimary);
                             rangerExtraServiceConfigs.put("tag.download.auth.users", rangerPrincipalPrimary);
+                            if (useRangerGroups) {
+                                // A Kerberized plugin downloads the user store from Ranger's secure endpoint, which
+                                // only the users named here may call.
+                                rangerExtraServiceConfigs.put("userstore.download.auth.users", rangerPrincipalPrimary);
+                            }
                         }
                     } else {
                         String rangerPluginUserName = resolveStringValue(spec.get("plugin_username"), null);
