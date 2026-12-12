@@ -87,6 +87,10 @@ public final class FakeAmbariConfigs implements URLStreamProvider {
     public final Deque<String> restartOutcomes = new ArrayDeque<>();
     /** The component of every restart request received, oldest first. */
     public final List<String> restarts = new ArrayList<>();
+    /** The body of each restart request, in order. */
+    public final List<JsonObject> restartBodies = new ArrayList<>();
+    /** The host components of each service, as {@code [component, host, state, stale]}. */
+    public final Map<String, List<String[]>> serviceHostComponents = new LinkedHashMap<>();
     private final Map<Integer, String> requestStatus = new LinkedHashMap<>();
 
     /** Seeds the desired version of {@code type}; returns it so the test can add attributes. */
@@ -144,6 +148,23 @@ public final class FakeAmbariConfigs implements URLStreamProvider {
             hosts.forEach(h -> items.add(JsonParser.parseString("{\"HostRoles\":{\"host_name\":\"" + h + "\"}}")));
             JsonObject root = new JsonObject();
             root.add("host_components", items);
+            return json(root.toString());
+        }
+        if (path.endsWith("/host_components") && query.containsKey("HostRoles/service_name")) {
+            JsonArray items = new JsonArray();
+            boolean staleOnly = "true".equals(query.get("HostRoles/stale_configs"));
+            for (String[] hc : serviceHostComponents.getOrDefault(query.get("HostRoles/service_name"), List.of())) {
+                if (staleOnly && !"true".equals(hc[3])) continue;
+                JsonObject roles = new JsonObject();
+                roles.addProperty("component_name", hc[0]);
+                roles.addProperty("host_name", hc[1]);
+                roles.addProperty("state", hc[2]);
+                JsonObject item = new JsonObject();
+                item.add("HostRoles", roles);
+                items.add(item);
+            }
+            JsonObject root = new JsonObject();
+            root.add("items", items);
             return json(root.toString());
         }
         if (path.endsWith("/host_components")) {
@@ -217,6 +238,7 @@ public final class FakeAmbariConfigs implements URLStreamProvider {
 
     /** A RESTART request: recorded, ended as {@link #restartOutcomes} says; one that completes clears the stale flag. */
     private InputStream restart(JsonObject body) {
+        restartBodies.add(body);
         String component = body.getAsJsonArray("Requests/resource_filters").get(0).getAsJsonObject()
                 .get("component_name").getAsString();
         restarts.add(component);

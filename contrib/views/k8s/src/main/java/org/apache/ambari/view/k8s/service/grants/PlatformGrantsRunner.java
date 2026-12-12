@@ -80,8 +80,17 @@ public final class PlatformGrantsRunner {
         /** The name Ambari shows for a service (e.g. Ranger). */
         String label(String service);
 
-        /** Restarts the components of a service that wait for a restart; null when none does. */
-        Integer restartStale(String service, String context) throws Exception;
+        /** The hosts of each component of a service that Ambari marks as waiting for a restart (stale settings). */
+        Map<String, Set<String>> staleComponents(String service) throws Exception;
+
+        /** The hosts where each component of a service runs (started). */
+        Map<String, Set<String>> startedComponents(String service) throws Exception;
+
+        /** Restarts these components of a service on these hosts, in one Ambari request. */
+        int restart(String service, Map<String, Set<String>> hostsByComponent, String context) throws Exception;
+
+        /** Waits before reading Ambari again: it marks components as waiting for a restart a little after a write. */
+        void pause(long millis) throws InterruptedException;
 
         /** Waits for an Ambari request, reporting its progress; fails when it does not complete. */
         void await(int requestId, String what, Consumer<String> log) throws Exception;
@@ -156,6 +165,10 @@ public final class PlatformGrantsRunner {
         }
     }
 
+    /** How often, and how long apart, Ambari's restart flags are read again after a write before restarting. */
+    static final int STALE_READS = 8;
+    static final long STALE_READ_PAUSE_MS = 2000;
+
     /** What would change: settings by service (each needs a restart), Ambari's own settings (no restart). */
     public record Preview(List<ServiceChanges> services, List<Change> ambari) {
         public Map<String, Object> toMap() {
@@ -200,7 +213,45 @@ public final class PlatformGrantsRunner {
         Map<String, String> now = ambari.tproxy();
         List<Change> tproxy = changes(PlatformGrants.TPROXY_CATEGORY, now == null ? Map.of() : now,
                 ops(PlatformGrants.TPROXY_CATEGORY, now == null ? Map.of() : now, plan.tproxy, recorded));
-        return new Preview(byService(byType, ambari), tproxy);
+        List<ServiceChanges> outdated = new ArrayList<>();
+        for (ServiceChanges s : byService(byType, ambari)) {
+            if (!restartTargets(s, ambari, false).isEmpty()) outdated.add(s);
+        }
+        return new Preview(outdated, tproxy);
+    }
+
+    /**
+     * What a change of a service's settings restarts: its running components that read a changed type
+     * ({@link PlatformGrants#READERS}), and every component Ambari marks as waiting for a restart. Ambari sets that
+     * mark a little after a write, and for some components not at all (Ranger Admin and {@code ranger-admin-site}):
+     * after a write ({@code afterWrite}) the marks are read again for a short while, until they cover the readers.
+     */
+    static Map<String, Set<String>> restartTargets(ServiceChanges s, Ambari ambari, boolean afterWrite)
+            throws Exception {
+        Set<String> readers = new java.util.TreeSet<>();
+        for (Change c : s.changes()) readers.addAll(PlatformGrants.READERS.getOrDefault(c.type(), Set.of()));
+        Map<String, Set<String>> targets = new TreeMap<>();
+        Map<String, Set<String>> started = ambari.startedComponents(s.service());
+        for (String component : readers) {
+            Set<String> hosts = started.getOrDefault(component, Set.of());
+            if (!hosts.isEmpty()) targets.put(component, new java.util.TreeSet<>(hosts));
+        }
+        Map<String, Set<String>> stale = ambari.staleComponents(s.service());
+        for (int read = 1; afterWrite && read < STALE_READS && !covers(stale, targets); read++) {
+            ambari.pause(STALE_READ_PAUSE_MS);
+            stale = ambari.staleComponents(s.service());
+        }
+        stale.forEach((component, hosts) -> targets.computeIfAbsent(component, c -> new java.util.TreeSet<>())
+                .addAll(hosts));
+        targets.values().removeIf(Set::isEmpty);
+        return targets;
+    }
+
+    /** Whether Ambari already marks every target (or, with no target, something) as waiting for a restart. */
+    private static boolean covers(Map<String, Set<String>> stale, Map<String, Set<String>> targets) {
+        if (targets.isEmpty()) return !stale.isEmpty();
+        return targets.entrySet().stream().allMatch(t -> stale.getOrDefault(t.getKey(), Set.of())
+                .containsAll(t.getValue()));
     }
 
     /**
@@ -233,14 +284,19 @@ public final class PlatformGrantsRunner {
                         + " restart until you restart it.");
                 continue;
             }
-            Integer request = ambari.restartStale(s.service(), context);
-            if (request == null) {
-                log.accept(s.label() + ": no component waits for a restart.");
+            Map<String, Set<String>> targets = restartTargets(s, ambari, true);
+            if (targets.isEmpty()) {
+                log.accept(s.label() + ": no running component reads these settings or waits for a restart; they"
+                        + " apply at its next start.");
                 continue;
             }
+            int request = ambari.restart(s.service(), targets, context);
             requests.add(request);
-            log.accept(s.label() + ": restarting the components waiting for a restart, for these settings and any"
-                    + " made earlier (Ambari request " + request + ").");
+            List<String> what = new ArrayList<>();
+            targets.forEach((component, hosts) -> what.add(component + " on " + String.join(", ", hosts)));
+            log.accept(s.label() + ": restarting " + String.join("; ", what) + " (the components that read these"
+                    + " settings, and those Ambari marks as waiting for a restart, also for changes made earlier)"
+                    + " (Ambari request " + request + ").");
             if (await) ambari.await(request, "the restart of " + s.label(), log);
             restarted.add(s.service());
         }

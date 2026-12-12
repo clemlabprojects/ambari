@@ -78,6 +78,19 @@ public final class PlatformGrants {
             "ranger-admin-site", "ranger.proxyuser.",
             "ozone-httpfs-site", "httpfs.proxyuser.");
 
+    /**
+     * The components that read each configuration type KDPS may change, as the ODP stack has them: restarted after a
+     * change whether or not Ambari marks them as waiting for a restart. {@code ranger-ugsync-site} and
+     * {@code ozone-httpfs-site} are declared on those components ({@code configuration-dependencies} of
+     * RANGER_USERSYNC and OZONE_HTTPFS_GATEWAY); {@code ranger-admin-site} only on the RANGER service, and only Ranger
+     * Admin writes it out ({@code ranger-admin-site.xml}), so it is Ranger Admin's. Ambari's REST API does not serve
+     * these declarations, hence this list; a type KDPS may change must have its readers here.
+     */
+    public static final Map<String, Set<String>> READERS = Map.of(
+            "ranger-admin-site", Set.of("RANGER_ADMIN"),
+            "ranger-ugsync-site", Set.of("RANGER_USERSYNC"),
+            "ozone-httpfs-site", Set.of("OZONE_HTTPFS_GATEWAY"));
+
     /** Shared HDFS directories: nothing at or under them is named after the namespace for a release. */
     static final Set<String> SHARED_HDFS_DIRECTORIES = Set.of("/user", "/tmp", "/apps", "/warehouse", "/data",
             "/app-logs", "/ranger", "/hdp", "/odp", "/mr-history", "/system");

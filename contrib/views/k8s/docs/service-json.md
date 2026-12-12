@@ -339,7 +339,7 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
 How it runs:
 - Before the deploy is submitted, the wizard asks the server what would change (`POST commands/helm/platform-grants/preview`:
   the settings by cluster service with their value before and after, Ambari's own settings, the policies, the notices
-  and the refusal, if any). When a cluster service would be left with outdated settings, it shows one dialog,
+  and the refusal, if any). When a cluster service would have components restarted (below), it shows one dialog,
   "Automatically restart outdated services": each service by the name Ambari shows, all ticked, with select all and
   the changes of each. Nothing changes: no dialog. Policies and Ambari's own settings need no restart and are not in it.
 - Two steps run before the chart: "Ranger: policies of the release" (each policy created when missing, updated when
@@ -349,10 +349,16 @@ How it runs:
   and only while that version is still the current one: changed meanwhile, it is read again once, then the step stops
   with nothing written there. Ambari has no compare-and-set, so a change in the instant between that check and the
   write is still merged, not lost. Removing one of Ambari's trusted-proxy properties replaces that category from a read
-  made right before. Then each changed service that was left ticked gets all its components waiting for a restart
-  restarted (as Ambari's "Restart all required" does, so also for changes made earlier by others), as an Ambari
-  request the step follows to its end in its log. An unticked service is written, not restarted: Ambari shows it as
-  needing a restart. A deploy that changes nothing writes nothing and restarts nothing.
+  made right before. Then each changed service that was left ticked has restarted, in one Ambari request the step
+  follows to its end in its log: its running components that read a changed type, whether or not Ambari marks them
+  as waiting for a restart (`ranger-admin-site`: Ranger Admin; `ranger-ugsync-site`: Ranger Usersync;
+  `ozone-httpfs-site`: Ozone's HttpFS gateway, as the ODP stack declares them; Ambari's REST API does not serve
+  these declarations, so KDPS keeps them for each type it may change), and every component Ambari marks as waiting
+  for a restart (as its "Restart all required" does, so also for changes made earlier by others). Ambari sets those
+  marks a little after a write, and never for some components (Ranger Admin after `ranger-admin-site`): KDPS reads
+  them again for up to about 15 seconds, until they cover the components that read the changed types. A service with
+  no such component running is not restarted (its settings apply at its next start) and is not in the dialog. An
+  unticked service is written, not restarted. A deploy that changes nothing writes nothing and restarts nothing.
 - What is recorded with the release is only what KDPS added or changed: a property it wrote (with a short hash of the
   value it wrote), an entry it added, a trusted-proxy property it wrote, the policies it keeps, the groups chosen. A
   property or an entry that already had the wanted value is not recorded, and so is never taken back. Each change is

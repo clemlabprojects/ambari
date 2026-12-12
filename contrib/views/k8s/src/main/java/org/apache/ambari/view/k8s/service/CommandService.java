@@ -19959,8 +19959,24 @@ public class CommandService {
             }
 
             @Override
-            public Integer restartStale(String service, String context) throws Exception {
-                return ambari.submitStaleRestart(cluster, service, context);
+            public Map<String, Set<String>> staleComponents(String service) throws Exception {
+                return ambari.staleHostComponents(cluster, service);
+            }
+
+            @Override
+            public Map<String, Set<String>> startedComponents(String service) throws Exception {
+                return ambari.startedHostComponents(cluster, service);
+            }
+
+            @Override
+            public int restart(String service, Map<String, Set<String>> hostsByComponent, String context)
+                    throws Exception {
+                return ambari.submitComponentRestart(cluster, service, hostsByComponent, context);
+            }
+
+            @Override
+            public void pause(long millis) throws InterruptedException {
+                Thread.sleep(millis);
             }
 
             @Override

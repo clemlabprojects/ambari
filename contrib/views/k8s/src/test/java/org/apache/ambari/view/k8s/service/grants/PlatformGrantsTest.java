@@ -411,4 +411,18 @@ public class PlatformGrantsTest {
         policies.forEach(a::add);
         return a;
     }
+
+    @Test
+    public void everyTypeKdpsMayChangeHasTheComponentsThatReadIt() {
+        java.util.Set<String> types = new java.util.TreeSet<>(PlatformGrants.PROXY_USER_PREFIXES.keySet());
+        PlatformGrants.SHARED_SWITCHES.keySet().forEach(k -> types.add(k.substring(0, k.indexOf('/'))));
+        PlatformGrants.LIST_PROPERTIES.keySet().forEach(k -> types.add(k.substring(0, k.indexOf('/'))));
+
+        for (String type : types) {
+            org.junit.Assert.assertFalse(type, PlatformGrants.READERS.getOrDefault(type, java.util.Set.of()).isEmpty());
+        }
+        assertEquals(java.util.Set.of("RANGER_ADMIN"), PlatformGrants.READERS.get("ranger-admin-site"));
+        assertEquals(java.util.Set.of("RANGER_USERSYNC"), PlatformGrants.READERS.get("ranger-ugsync-site"));
+        assertEquals(java.util.Set.of("OZONE_HTTPFS_GATEWAY"), PlatformGrants.READERS.get("ozone-httpfs-site"));
+    }
 }

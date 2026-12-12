@@ -2247,30 +2247,39 @@ public class AmbariActionClient {
 
     // ---------- Platform grants (see service/grants) ----------
 
-    /**
-     * Restarts the components of {@code serviceName} that have stale configuration, on the hosts where they are
-     * stale, in one Ambari request: what Ambari's own "Restart all required" does for a service.
-     *
-     * @return the Ambari request id, or null when no component of the service waits for a restart
-     */
-    public Integer submitStaleRestart(String cluster, String serviceName, String context) throws Exception {
+    /** The hosts of each component of {@code serviceName} that Ambari marks as having stale configuration. */
+    public Map<String, java.util.Set<String>> staleHostComponents(String cluster, String serviceName) throws Exception {
+        return hostComponents(cluster, serviceName, "&HostRoles/stale_configs=true", null);
+    }
+
+    /** The hosts where each component of {@code serviceName} is started. */
+    public Map<String, java.util.Set<String>> startedHostComponents(String cluster, String serviceName)
+            throws Exception {
+        return hostComponents(cluster, serviceName, "", "STARTED");
+    }
+
+    private Map<String, java.util.Set<String>> hostComponents(String cluster, String serviceName, String filter,
+                                                              String state) throws Exception {
         String url = ambariApiBase + "/clusters/" + encode(cluster) + "/host_components?HostRoles/service_name="
-                + encode(serviceName) + "&HostRoles/stale_configs=true"
-                + "&fields=HostRoles/component_name,HostRoles/host_name";
+                + encode(serviceName) + filter + "&fields=HostRoles/component_name,HostRoles/host_name,HostRoles/state";
         Map<String, java.util.Set<String>> hostsByComponent = new java.util.TreeMap<>();
         try (InputStream is = stream.readFrom(url, "GET", (String) null, withStdHeaders(null))) {
             JsonObject root = itemsAnswer(new String(is.readAllBytes(), StandardCharsets.UTF_8), url);
             for (JsonElement item : root.getAsJsonArray("items")) {
                 JsonObject roles = item.getAsJsonObject().getAsJsonObject("HostRoles");
                 if (roles == null || !roles.has("component_name") || !roles.has("host_name")) continue;
+                if (state != null && (!roles.has("state") || !state.equals(roles.get("state").getAsString()))) continue;
                 hostsByComponent.computeIfAbsent(roles.get("component_name").getAsString(),
                         c -> new java.util.TreeSet<>()).add(roles.get("host_name").getAsString());
             }
         }
-        if (hostsByComponent.isEmpty()) {
-            LOG.info("submitStaleRestart({}/{}): no component with stale configuration", cluster, serviceName);
-            return null;
-        }
+        return hostsByComponent;
+    }
+
+    /** Restarts these components of {@code serviceName} on these hosts, in one Ambari request; its id. */
+    public int submitComponentRestart(String cluster, String serviceName,
+                                      Map<String, java.util.Set<String>> hostsByComponent, String context)
+            throws Exception {
         JsonObject requestInfo = new JsonObject();
         requestInfo.addProperty("command", "RESTART");
         requestInfo.addProperty("context", context == null || context.isBlank()
@@ -2292,7 +2301,8 @@ public class AmbariActionClient {
         root.add("RequestInfo", requestInfo);
         root.add("Requests/resource_filters", filters);
         String post = ambariApiBase + "/clusters/" + encode(cluster) + "/requests";
-        LOG.info("submitStaleRestart: POST {} service='{}' components={}", post, serviceName, hostsByComponent.keySet());
+        LOG.info("submitComponentRestart: POST {} service='{}' components={}", post, serviceName,
+                hostsByComponent.keySet());
         try (InputStream is = stream.readFrom(post, "POST", root.toString(),
                 withStdHeaders(Map.of("Content-Type", "application/json")))) {
             String json = new String(is.readAllBytes(), StandardCharsets.UTF_8);

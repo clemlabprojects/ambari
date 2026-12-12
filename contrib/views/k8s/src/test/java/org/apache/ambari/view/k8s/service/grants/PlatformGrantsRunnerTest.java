@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 
@@ -49,16 +50,35 @@ public class PlatformGrantsRunnerTest {
 
     static final String MARKER = "(KDPS default/analytics/assistant)";
 
-    /** An in-memory cluster: config types with versions, which service owns them, stale services, trusted proxy. */
+    /**
+     * An in-memory cluster: config types with versions, which service owns them, the running components, the
+     * components Ambari marks as waiting for a restart (as a real Ambari does: Ozone's HttpFS gateway and Ranger
+     * Usersync when their type is written, never Ranger Admin for ranger-admin-site), trusted proxy.
+     */
     static final class FakeAmbari implements PlatformGrantsRunner.Ambari {
         final Map<String, Map<String, String>> configs = new LinkedHashMap<>();
         final Map<String, Integer> versions = new LinkedHashMap<>();
         final Map<String, String> owner = Map.of("ranger-admin-site", "RANGER", "ranger-ugsync-site", "RANGER",
                 "ozone-httpfs-site", "OZONE");
         Map<String, String> tproxy;
-        final Set<String> stale = new TreeSet<>();
+        /** The components marked as waiting for a restart, by service: hosts by component. */
+        final Map<String, Map<String, Set<String>>> stale = new TreeMap<>();
+        /** Which components Ambari marks when a type is written. */
+        final Map<String, List<String>> marks = new LinkedHashMap<>(Map.of(
+                "ranger-ugsync-site", List.of("RANGER_USERSYNC"),
+                "ozone-httpfs-site", List.of("OZONE_HTTPFS_GATEWAY")));
+        /** How many reads of the marks pass before a write's marks show (Ambari computes them a little later). */
+        int marksLateBy;
+        private final List<Object[]> pending = new ArrayList<>();
+        private int markReads;
+        int pauses;
+        final Map<String, Map<String, Set<String>>> started = new TreeMap<>(Map.of(
+                "RANGER", new TreeMap<>(Map.of("RANGER_ADMIN", Set.of("admin1"), "RANGER_USERSYNC", Set.of("admin1"))),
+                "OZONE", new TreeMap<>(Map.of("OZONE_HTTPFS_GATEWAY", Set.of("gw1"), "OZONE_MANAGER", Set.of("om1")))));
         final List<String> writes = new ArrayList<>();
         final List<String> restarts = new ArrayList<>();
+        /** SERVICE/COMPONENT@hosts of each restart. */
+        final List<String> restartedComponents = new ArrayList<>();
         int tproxyWrites;
         int nextRequest = 100;
         /** Run right after the given read (1 = first) of a type: someone else changes it under KDPS's feet. */
@@ -106,7 +126,9 @@ public class PlatformGrantsRunnerTest {
             changes.forEach((k, v) -> { if (v.isEmpty()) c.remove(k); else c.put(k, v); });
             versions.merge(type, 1, Integer::sum);
             writes.add(type);
-            stale.add(owner.get(type));
+            for (String component : marks.getOrDefault(type, List.of())) {
+                pending.add(new Object[]{markReads + marksLateBy, owner.get(type), component});
+            }
             return true;
         }
 
@@ -131,11 +153,35 @@ public class PlatformGrantsRunnerTest {
 
         @Override public String label(String service) { return "RANGER".equals(service) ? "Ranger" : "Ozone"; }
 
-        @Override public Integer restartStale(String service, String context) {
-            if (!stale.remove(service)) return null;
+        @Override public Map<String, Set<String>> staleComponents(String service) {
+            markReads++;
+            pending.removeIf(p -> {
+                if ((int) p[0] >= markReads) return false;
+                String s = (String) p[1];
+                String c = (String) p[2];
+                stale.computeIfAbsent(s, x -> new TreeMap<>()).computeIfAbsent(c, x -> new TreeSet<>())
+                        .addAll(started.getOrDefault(s, Map.of()).getOrDefault(c, Set.of("stopped1")));
+                return true;
+            });
+            return new TreeMap<>(stale.getOrDefault(service, Map.of()));
+        }
+
+        @Override public Map<String, Set<String>> startedComponents(String service) {
+            return started.getOrDefault(service, Map.of());
+        }
+
+        @Override public int restart(String service, Map<String, Set<String>> hostsByComponent, String context) {
             restarts.add(service);
+            hostsByComponent.forEach((c, hosts) -> {
+                restartedComponents.add(service + "/" + c + "@" + String.join(",", hosts));
+                Map<String, Set<String>> marked = stale.get(service);
+                if (marked != null) marked.remove(c);
+            });
+            if (stale.containsKey(service) && stale.get(service).isEmpty()) stale.remove(service);
             return nextRequest++;
         }
+
+        @Override public void pause(long millis) { pauses++; }
 
         @Override public void await(int requestId, String what, Consumer<String> log) { }
     }
@@ -281,6 +327,71 @@ public class PlatformGrantsRunnerTest {
         assertEquals(List.of(), ambari.restarts);
         assertEquals(1, ambari.tproxyWrites);
         assertEquals(policyWrites, ranger.writes);
+    }
+
+    @Test
+    public void theComponentsThatReadAChangedTypeAreRestartedAndOnlyThose() throws Exception {
+        deploy(form(), new PlatformGrantsRecord(), Set.of());
+
+        assertEquals("Ranger Admin and Usersync read the changed types; Ozone's HttpFS gateway, as Ambari marks it",
+                List.of("OZONE/OZONE_HTTPFS_GATEWAY@gw1", "RANGER/RANGER_ADMIN@admin1", "RANGER/RANGER_USERSYNC@admin1"),
+                ambari.restartedComponents.stream().sorted().toList());
+    }
+
+    @Test
+    public void rangerAdminIsRestartedThoughAmbariNeverMarksItAsWaiting() throws Exception {
+        ambari.marks.clear(); // as on the cluster: no component flagged after the write
+        PlatformGrantsRecord record = new PlatformGrantsRecord();
+        PlatformGrantsRunner.Preview preview = PlatformGrantsRunner.preview(plan(form(), record), record, ambari);
+        assertTrue("the dialog offers Ranger", preview.services().stream().anyMatch(s -> s.service().equals("RANGER")));
+
+        deploy(form(), record, Set.of());
+
+        assertTrue(ambari.restartedComponents.toString(), ambari.restartedComponents.contains("RANGER/RANGER_ADMIN@admin1"));
+        assertTrue("the marks were read again a bounded number of times",
+                ambari.pauses > 0 && ambari.pauses <= 2 * (PlatformGrantsRunner.STALE_READS - 1));
+
+        ambari.restarts.clear();
+        ambari.restartedComponents.clear();
+        deploy(form(), record, Set.of());
+        assertEquals("a second run changes nothing and restarts nothing", List.of(), ambari.restartedComponents);
+    }
+
+    @Test
+    public void rangerUntickedIsWrittenAndNotRestarted() throws Exception {
+        ambari.marks.clear();
+
+        deploy(form(), new PlatformGrantsRecord(), Set.of("RANGER"));
+
+        assertTrue(ambari.writes.contains("ranger-admin-site"));
+        assertTrue(ambari.restartedComponents.stream().noneMatch(c -> c.startsWith("RANGER/")));
+        assertEquals(List.of("OZONE"), ambari.restarts);
+    }
+
+    @Test
+    public void aMarkAmbariSetsLateIsWaitedForAndItsComponentsRestartedToo() throws Exception {
+        ambari.marks.put("ozone-httpfs-site", List.of("OZONE_HTTPFS_GATEWAY", "OZONE_MANAGER"));
+        ambari.marksLateBy = 3;
+
+        deploy(form(), new PlatformGrantsRecord(), Set.of());
+
+        assertTrue(ambari.restartedComponents.toString(), ambari.restartedComponents.contains("OZONE/OZONE_MANAGER@om1"));
+        assertTrue(ambari.restartedComponents.contains("OZONE/OZONE_HTTPFS_GATEWAY@gw1"));
+        assertTrue("it waited for the marks", ambari.pauses >= 3);
+    }
+
+    @Test
+    public void aServiceWithNothingRunningToRestartIsNeitherOfferedNorRestarted() throws Exception {
+        ambari.marks.clear();
+        ambari.started.get("OZONE").remove("OZONE_HTTPFS_GATEWAY");
+
+        PlatformGrantsRunner.Preview preview = PlatformGrantsRunner.preview(plan(form(), null), null, ambari);
+        deploy(form(), new PlatformGrantsRecord(), Set.of());
+
+        assertEquals(List.of("RANGER"), preview.services().stream().map(PlatformGrantsRunner.ServiceChanges::service).toList());
+        assertTrue(ambari.writes.contains("ozone-httpfs-site"));
+        assertEquals(List.of("RANGER"), ambari.restarts);
+        assertTrue(log.stream().anyMatch(l -> l.startsWith("Ozone: no running component reads these settings")));
     }
 
     @Test
@@ -436,7 +547,8 @@ public class PlatformGrantsRunnerTest {
 
         assertTrue(ambari.writes.contains("ozone-httpfs-site"));
         assertEquals(List.of("RANGER"), ambari.restarts);
-        assertTrue("Ambari still shows it as needing a restart", ambari.stale.contains("OZONE"));
+        ambari.staleComponents("OZONE");
+        assertTrue("Ambari still shows it as needing a restart", ambari.stale.containsKey("OZONE"));
         assertTrue(log.stream().anyMatch(l -> l.startsWith("Ozone: settings written, not restarted")));
     }
 
