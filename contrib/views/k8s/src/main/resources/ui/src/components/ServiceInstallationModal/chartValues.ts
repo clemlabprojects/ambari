@@ -70,9 +70,13 @@ export function applyFormDefaults(fields: FormFieldDef[] | undefined, target: an
  * A value an earlier version of the service definition wrote and this one no longer does (service.json
  * `retiredValues`, keyed by dotted path): either the reason it was retired, and the value is removed, or, for a list
  * of lines, `{ reason, linesStartingWith }`, and only the lines starting with one of those prefixes are removed (a
- * property line a binding used to append, e.g. "internal-communication.shared-secret=").
+ * property line a binding used to append, e.g. "internal-communication.shared-secret="). With `whenValueContains`
+ * (`{ "<dotted path>": "<text>" }`) the lines are removed only once the value at that path contains that text: a
+ * setting that moved elsewhere leaves the old line only when the new place holds it, so values written by an earlier
+ * version (redeployed without the wizard) keep it. Several line specs for one list come as an array.
  */
-export type RetiredValue = string | { reason?: string; linesStartingWith?: string[] };
+export type RetiredLines = { reason?: string; linesStartingWith?: string[]; whenValueContains?: Record<string, string> };
+export type RetiredValue = string | RetiredLines | RetiredLines[];
 
 /**
  * Removes (in place) the retired values from `values`; keys starting with "_" are comments. An upgrade starts from the
@@ -83,14 +87,18 @@ export type RetiredValue = string | { reason?: string; linesStartingWith?: strin
 export function removeRetiredValues(values: any, retiredValues: Record<string, RetiredValue> | undefined | null): void {
   for (const [path, retired] of Object.entries(retiredValues || {})) {
     if (path.startsWith('_')) continue;
-    const prefixes = typeof retired === 'object' && retired ? retired.linesStartingWith : undefined;
-    if (!Array.isArray(prefixes)) {
-      deleteAtStr(values, path);
-      continue;
-    }
-    const lines = getAtStr(values, path);
-    if (Array.isArray(lines)) {
-      setAtStr(values, path, lines.filter(l => !(typeof l === 'string' && prefixes.some(p => l.trim().startsWith(p)))));
+    for (const spec of Array.isArray(retired) ? retired : [retired]) {
+      const prefixes = typeof spec === 'object' && spec ? spec.linesStartingWith : undefined;
+      if (!Array.isArray(prefixes)) {
+        deleteAtStr(values, path);
+        continue;
+      }
+      const when = typeof spec === 'object' && spec ? spec.whenValueContains : undefined;
+      if (when && !Object.entries(when).every(([p, text]) => String(getAtStr(values, p) ?? '').includes(text))) continue;
+      const lines = getAtStr(values, path);
+      if (Array.isArray(lines)) {
+        setAtStr(values, path, lines.filter(l => !(typeof l === 'string' && prefixes.some(p => l.trim().startsWith(p)))));
+      }
     }
   }
 }

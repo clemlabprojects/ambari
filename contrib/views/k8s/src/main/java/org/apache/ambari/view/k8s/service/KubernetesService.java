@@ -8233,7 +8233,60 @@ public class KubernetesService {
                         (ns, name) -> client.rbac().roles().inNamespace(ns).withName(name).delete()),
                 new KdpsObjectKind(KdpsReleaseObjects.SERVICE_ACCOUNT,
                         (ns, sel) -> client.serviceAccounts().inNamespace(ns).withLabels(sel).list().getItems(),
-                        (ns, name) -> client.serviceAccounts().inNamespace(ns).withName(name).delete()));
+                        (ns, name) -> client.serviceAccounts().inNamespace(ns).withName(name).delete()),
+                new KdpsObjectKind(KdpsReleaseObjects.NETWORK_POLICY,
+                        (ns, sel) -> client.network().v1().networkPolicies().inNamespace(ns).withLabels(sel).list()
+                                .getItems(),
+                        (ns, name) -> client.network().v1().networkPolicies().inNamespace(ns).withName(name).delete()));
+    }
+
+    /**
+     * Makes the release's coordinator HTTP guard what {@code policy} says (see {@link CoordinatorHttpGuard}): written
+     * when given, else the one KDPS wrote for the release removed (never a policy it did not write).
+     *
+     * @return what was done, for the operation's log
+     */
+    public String applyCoordinatorHttpGuard(String namespace, String releaseName,
+                                            io.fabric8.kubernetes.api.model.networking.v1.NetworkPolicy policy) {
+        var policies = client.network().v1().networkPolicies().inNamespace(namespace);
+        String name = CoordinatorHttpGuard.name(releaseName);
+        var existing = policies.withName(name).get();
+        boolean owned = existing != null && ownedGuard(existing.getMetadata(), namespace, releaseName);
+        if (policy != null) {
+            if (existing != null && !owned) {
+                throw new IllegalStateException("A NetworkPolicy " + name + " already exists in " + namespace
+                        + " and KDPS did not write it (no KDPS label and release annotation): KDPS does not replace it."
+                        + " Rename or delete it, or turn the ingress off, then deploy again.");
+            }
+            policies.resource(policy).createOrReplace();
+            return "NetworkPolicy " + name + ": the coordinator's HTTP port only from the release's pods";
+        }
+        if (owned) {
+            policies.withName(name).delete();
+            return "NetworkPolicy " + name + " removed: no ingress, or no HTTPS port of its own on the coordinator";
+        }
+        return null;
+    }
+
+    /** Whether KDPS wrote the guard for this release: its labels and its namespace annotation. */
+    private static boolean ownedGuard(io.fabric8.kubernetes.api.model.ObjectMeta meta, String namespace,
+                                      String releaseName) {
+        return KdpsReleaseObjects.ofRelease(meta, namespace, releaseName) && meta.getAnnotations() != null
+                && namespace.equals(meta.getAnnotations().get(KdpsReleaseObjects.ANNOTATION_NAMESPACE));
+    }
+
+    /**
+     * Whether the release's guard, when KDPS wrote one, selects at least one pod: null when there is no such policy,
+     * else the number of pods its selector matches.
+     */
+    public Integer podsSelectedByCoordinatorHttpGuard(String namespace, String releaseName) {
+        var existing = client.network().v1().networkPolicies().inNamespace(namespace)
+                .withName(CoordinatorHttpGuard.name(releaseName)).get();
+        if (existing == null || !ownedGuard(existing.getMetadata(), namespace, releaseName)) return null;
+        Map<String, String> selector = existing.getSpec() == null || existing.getSpec().getPodSelector() == null
+                ? Map.of() : existing.getSpec().getPodSelector().getMatchLabels();
+        if (selector == null || selector.isEmpty()) return 0;
+        return client.pods().inNamespace(namespace).withLabels(selector).list().getItems().size();
     }
 
     /** The HTTP status of an API failure, or 0 when it is not one. */

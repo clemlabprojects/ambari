@@ -30,7 +30,10 @@ This document describes how to author a KDPS `service.json` so the Ambari K8S vi
   dotted path, with the reason. An upgrade or a redeploy starts from the release's values, so the wizard and the server
   remove these from every deploy (a chart upgrade from the Releases page and a catalog saved on the Trino Catalogs page
   included); for a list of configuration lines, `{ "reason": ..., "linesStartingWith": ["key="] }`
-  removes only those lines. Keys starting with `_` are comments. Use it when a binding stops copying a secret somewhere
+  removes only those lines; with `"whenValueContains": { "<dotted path>": "<text>" }` only once the value at that path
+  contains that text (a setting that moved elsewhere: values an earlier version wrote, redeployed without the wizard,
+  keep the old line until the new place holds it). Several such entries for one list come as an array. Keys starting
+  with `_` are comments. Use it when a binding stops copying a secret somewhere
   visible (a plain environment variable, a line of a configuration file kept in a ConfigMap). A value that only moves
   takes a `valueAliases` entry as well (old path to new path): the server applies the aliases first, so a redeploy
   without the wizard keeps it (the Superset SECRET_KEY moved from `extraEnv` to `extraSecretEnv` that way).

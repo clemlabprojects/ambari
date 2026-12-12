@@ -291,3 +291,45 @@ Per-install (TLS section of the wizard form):
 - **Bulk renew**: a cluster-level "renew all leaves expiring in N days" action; today renew is per-release.
 - **Cron-driven self-sign renewal**: for `signedByAmbariCA` / `signedByCompanyCA` modes — cert-manager already handles its own; the view's pipeline is renew-on-action today.
 
+## Trino behind the Ingress: forwarded headers
+
+An ingress (or the OpenShift Route the chart makes from it) adds `X-Forwarded-For`, `-Proto` and `-Host` to every
+request, also when it forwards to Trino's own HTTPS port (`backend-protocol: HTTPS`). Trino refuses any request carrying
+them with `406 Server configuration does not allow processing of the X-Forwarded-For header` unless
+`http-server.process-forwarded=true`. KDPS therefore sets it in the coordinator's settings
+(`server.coordinatorExtraConfig`) whenever the Ingress is on, whether Trino terminates TLS itself or not, and writes it
+`false` when the Ingress is off. Workers never get it.
+
+What it implies: with it on, Trino takes the client address, scheme and host from those headers, from whoever sends
+them. A pod that can reach the coordinator directly (its Service, and its plain HTTP port when the chart keeps one open
+beside HTTPS for the workers) can then:
+
+- claim `X-Forwarded-Proto: https` on the plain HTTP port, and Trino accepts a password or token sent there in clear
+  (its "no authentication over HTTP" guard counts the request as secure). The credentials must still be valid: it opens
+  nothing by itself, but lets a careless in-cluster client send them unencrypted;
+- claim any `X-Forwarded-For`, which Trino and Ranger's audit then record as the client address.
+
+Through the Ingress these headers are the controller's own: ingress-nginx replaces them by default
+(`use-forwarded-headers: false`), and KDPS adds `haproxy.router.openshift.io/set-forwarded-headers: replace` so the
+OpenShift router replaces them too instead of appending to what the client sent.
+
+With the Ingress on and HTTPS on the coordinator, KDPS also writes the NetworkPolicy
+`<release>-kdps-coordinator-http` (the Trino chart has no NetworkPolicy values of its own, so KDPS creates it beside
+the chart, labelled as the other objects it makes for a release, and the uninstall removes it). It selects the
+coordinator only (`app.kubernetes.io/instance=<release>`, `app.kubernetes.io/component=coordinator`):
+
+- every port, the plain HTTP one included, from the release's own pods (coordinator and workers);
+- every other port from anywhere, as before: the HTTPS port (the ingress controller or Route, Superset and
+  OpenMetadata's ingestion, the assistant, Ranger's resource lookups), the ports the values expose
+  (`coordinator.additionalExposedPorts`, the metrics exporter) and the JMX ports.
+
+Workers are not selected and stay as they are. With TLS at the edge (HTTPS off on the coordinator) the Ingress reaches
+the HTTP port itself, so it cannot be restricted and no policy is written: the warning above then applies to that
+port. No policy is written either when the HTTPS port is the HTTP port (the step's log says so): the port to restrict
+would be the one left open. If KDPS cannot write the policy, the deploy stops instead of leaving the port open; a
+NetworkPolicy of that name KDPS did not write (without its label and release annotation) is never replaced: the deploy
+stops and says so. After the chart is installed, KDPS checks that the policy selects at least one pod of the release
+and warns in the step's log when it selects none (the coordinator's labels differ): the port is then not restricted. A client that reaches the
+coordinator on its HTTP port from another namespace (a Superset or OpenMetadata connection typed with port 8080 while
+Trino has HTTPS) is cut by the policy: point it at the HTTPS port. On a cluster whose network plugin does not enforce
+NetworkPolicies the policy is written but has no effect.

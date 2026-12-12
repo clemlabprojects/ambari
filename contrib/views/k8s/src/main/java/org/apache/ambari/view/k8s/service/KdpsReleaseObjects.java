@@ -76,6 +76,7 @@ public final class KdpsReleaseObjects {
     public static final String ROLE_BINDING = "RoleBinding";
     public static final String ROLE = "Role";
     public static final String SERVICE_ACCOUNT = "ServiceAccount";
+    public static final String NETWORK_POLICY = "NetworkPolicy";
     public static final String CLUSTER_ROLE_BINDING = "ClusterRoleBinding";
 
     private KdpsReleaseObjects() {

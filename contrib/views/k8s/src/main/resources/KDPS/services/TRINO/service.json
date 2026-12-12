@@ -739,9 +739,18 @@
       }
     },
     {
-      "comment": "true only when Trino does NOT terminate TLS itself. Gates the forwarded-header trust below: with TLS on the coordinator, trusting X-Forwarded-Proto would let anything inside the cluster reach the plain HTTP port and claim the request arrived over TLS — the very check that guards authenticated traffic.",
+      "comment": "true only when Trino does NOT terminate TLS itself: HTTPS written off explicitly, and 'Let KDPS manage catalogs' (a password login, HTTPS only) turned off.",
       "name": "tlsHttpsDisabled",
       "from": { "type": "equals", "var": "tlsHttpsEnabled", "value": "true", "negate": true, "caseInsensitive": true }
+    },
+    {
+      "comment": "true when an ingress (or, on OpenShift, the Route the chart makes from it) stands in front of the coordinator: the only case where requests reach Trino with X-Forwarded-* headers, so the only case where Trino processes them (see web-ui-enable).",
+      "name": "ingressFronted",
+      "from": { "type": "equals", "var": "ingressEnabled", "value": "true", "caseInsensitive": true }
+    },
+    {
+      "name": "ingressNotFronted",
+      "from": { "type": "equals", "var": "ingressEnabled", "value": "true", "negate": true, "caseInsensitive": true }
     },
     {
       "name": "tlsHttpsKeystoreType",
@@ -894,6 +903,13 @@
             "type": "template",
             "template": "${routeIpWhitelist}"
           }
+        },
+        {
+          "comment": "Trino processes the forwarded headers behind the ingress: the OpenShift router then replaces those a client sends instead of appending to them (its default), so the client address Trino and Ranger's audit see is the router's view. Other ingress controllers ignore the annotation; ingress-nginx sets these headers itself by default.",
+          "path": "ingress.annotations.haproxy\\.router\\.openshift\\.io/set-forwarded-headers",
+          "skipIfVarEmpty": "ingressFronted",
+          "op": "set",
+          "value": "replace"
         }
       ]
     },
@@ -1593,17 +1609,6 @@
       ]
     },
     {
-      "comment": "Edge-terminated TLS only: Trino then has to believe the router about the original scheme. Skipped once Trino terminates TLS itself — see tlsHttpsDisabled.",
-      "name": "trust-proxy-headers",
-      "skipIfVarEmpty": "tlsHttpsDisabled",
-      "targets": [
-        {
-          "path": "additionalConfigProperties[]",
-          "value": "http-server.process-forwarded=true"
-        }
-      ]
-    },
-    {
       "comment": "'Let KDPS manage catalogs' is a password login, which Trino only accepts over HTTPS: the chart refuses it without internal HTTPS and the dry run fails. The checkbox is on by default and only hidden once internal HTTPS is off, and a hidden field still sends its value, so it is turned off here.",
       "name": "kdps-service-user-needs-https",
       "skipIfVarEmpty": "tlsHttpsDisabled",
@@ -1629,13 +1634,24 @@
     },
     {
       "name": "web-ui-enable",
+      "_description": "The coordinator's own settings. http-server.process-forwarded: an ingress (or OpenShift Route) adds X-Forwarded-* headers to every request, which Trino refuses with HTTP 406 unless it processes them, whether it terminates TLS itself or not. Processing them makes Trino believe X-Forwarded-Proto/Host/For from whoever sends them, also a pod reaching the coordinator directly, so it is on only with an ingress, and written false otherwise (an upgrade turning the ingress off takes it back). Coordinator only: workers are never behind the ingress.",
       "targets": [
         {
           "path": "server.coordinatorExtraConfig",
+          "skipIfVarEmpty": "ingressFronted",
           "op": "set",
           "from": {
             "type": "template",
-            "template": "web-ui.enabled=${webUiEnabled}"
+            "template": "web-ui.enabled=${webUiEnabled}\nhttp-server.process-forwarded=true"
+          }
+        },
+        {
+          "path": "server.coordinatorExtraConfig",
+          "skipIfVarEmpty": "ingressNotFronted",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "web-ui.enabled=${webUiEnabled}\nhttp-server.process-forwarded=false"
           }
         }
       ]
@@ -3190,10 +3206,17 @@
   "retiredValues": {
     "_comment": "Values an earlier version of this definition wrote, removed from the values of every deploy (wizard upgrades and redeploys without the wizard alike).",
     "internalSharedSecret": "The chart generates the internal shared secret and keeps it in the <fullname>-internal-communication Secret; the operator-typed value is no longer used.",
-    "additionalConfigProperties": {
-      "reason": "The internal shared secret written out in the server configuration (a ConfigMap); the chart reads it from its Secret.",
-      "linesStartingWith": ["internal-communication.shared-secret="]
-    },
+    "additionalConfigProperties": [
+      {
+        "reason": "The internal shared secret written out in the server configuration (a ConfigMap); the chart reads it from its Secret.",
+        "linesStartingWith": ["internal-communication.shared-secret="]
+      },
+      {
+        "reason": "http-server.process-forwarded moved to server.coordinatorExtraConfig (coordinator only, on with an ingress, written false without). The line earlier versions appended here goes once the coordinator's settings hold it, so a release whose values an earlier version wrote keeps it until the wizard deploys it again.",
+        "linesStartingWith": ["http-server.process-forwarded="],
+        "whenValueContains": { "server.coordinatorExtraConfig": "http-server.process-forwarded=" }
+      }
+    ],
     "coordinator.additionalConfigProperties": {
       "reason": "The HTTPS keystore password written out in the coordinator configuration (a ConfigMap); the chart's init container appends it from the keystore password Secret.",
       "linesStartingWith": ["http-server.https.keystore.key="]
@@ -3241,6 +3264,8 @@
     { "op": "ranger.hiveGrant", "when": "hiveCatalog.enabled",
       "_description": "Trino reads Hive tables as its own service identity (hive.hdfs.trino.principal); the Hive metastore's Ranger plugin therefore authorises that identity, not the end user. Trino cannot read Hive as the end user, so that identity is granted SELECT on the context's Hive repository. Superset's Hive connection impersonates the end user, so its service identity gets no Hive grant; OpenMetadata's ingestion identity is granted by its own base-ingestion step." }
   ],
+  "coordinatorHttpGuard": true,
+  "_coordinatorHttpGuard": "With the ingress on and HTTPS on the coordinator, Trino processes forwarded headers (web-ui-enable): KDPS then writes the NetworkPolicy <release>-kdps-coordinator-http, which lets only the release's pods reach the coordinator's plain HTTP port and leaves its other ports (HTTPS, metrics, JMX) open to all, as before. Removed when either is off, and at uninstall.",
   "platformGrants": {
     "_description": "Trino's Hive catalog opens the table files itself, with the release's Kerberos account trino-<namespace> (hive.hdfs.trino.principal, no impersonation), as the hive user does. While the Hive catalog is on, KDPS gives that account read and write on the Hive warehouses the platform context names (managed and external), through Ranger policies in the HDFS or Ozone service that holds each. KDPS shares those policies per location between the releases (named kdps:storage/..., marked (KDPS storage)): a release adds its own account to them, and turning the catalog off or uninstalling takes back that account only; the last one out deletes the policy. Nothing is given on a file system Ranger does not protect on the context. The Iceberg catalog of Apache Polaris reaches its tables with the catalog's own credentials (POLARIS_PROVISION_CATALOG), not this account.",
     "account": "coordinator",

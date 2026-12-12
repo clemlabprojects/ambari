@@ -346,6 +346,12 @@ public class StackServiceDef {
     public Map<String, Object> platformGrants;
 
     /**
+     * Whether KDPS keeps the coordinator's plain HTTP port to the release's own pods while the ingress is on and the
+     * coordinator terminates TLS (a NetworkPolicy, see {@code CoordinatorHttpGuard}).
+     */
+    public Boolean coordinatorHttpGuard;
+
+    /**
      * Post-deploy steps the operator can run again from the release's row on the Releases page,
      * e.g. {@code {"key":"om-ranger-tagsync","label":"Re-register Ranger TagSync source",
      * "endpoint":"actions/om-ranger-tagsync"}}. An entry may ask the operator to confirm first with

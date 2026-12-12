@@ -8189,7 +8189,9 @@ public class CommandService {
     /**
      * Removes (in place) the {@code retiredValues} of a service definition from chart values: the value at each dotted
      * path, or, for an entry {@code {"linesStartingWith": [...]}}, the lines of that list starting with one of the
-     * prefixes. Keys starting with "_" are comments. Mirrors removeRetiredValues of the wizard (chartValues.ts).
+     * prefixes; with {@code "whenValueContains": {"<dotted path>": "<text>"}} only once the value at each path
+     * contains its text (a setting that moved: the old line goes only when its new place holds it). Keys starting with
+     * "_" are comments. Mirrors removeRetiredValues of the wizard (chartValues.ts).
      */
     @SuppressWarnings("unchecked")
     static void removeRetiredValues(Map<String, Object> values, Map<String, Object> retiredValues) {
@@ -8197,29 +8199,42 @@ public class CommandService {
         for (Map.Entry<String, Object> retired : retiredValues.entrySet()) {
             String path = retired.getKey();
             if (path == null || path.isBlank() || path.startsWith("_")) continue;
-            String[] keys = path.split("\\.");
-            Map<String, Object> parent = values;
-            for (int i = 0; i < keys.length - 1 && parent != null; i++) {
-                parent = parent.get(keys[i]) instanceof Map ? (Map<String, Object>) parent.get(keys[i]) : null;
-            }
-            if (parent == null || !parent.containsKey(keys[keys.length - 1])) continue;
-            Object prefixes = retired.getValue() instanceof Map<?, ?> spec ? spec.get("linesStartingWith") : null;
-            if (!(prefixes instanceof Collection<?> starts)) {
-                parent.remove(keys[keys.length - 1]);
-                LOG.info("Removed retired value {}", path);
-                continue;
-            }
-            if (!(parent.get(keys[keys.length - 1]) instanceof Collection<?> lines)) continue;
-            List<Object> kept = new ArrayList<>();
-            for (Object line : lines) {
-                boolean drop = line instanceof String text
-                        && starts.stream().anyMatch(start -> start != null && text.trim().startsWith(String.valueOf(start)));
-                if (!drop) kept.add(line);
-            }
-            if (kept.size() != lines.size()) {
-                parent.put(keys[keys.length - 1], kept);
-                LOG.info("Removed {} retired line(s) from {}", lines.size() - kept.size(), path);
-            }
+            // Several line specs for one list come as an array.
+            List<Object> specs = retired.getValue() instanceof List<?> list ? new ArrayList<>(list)
+                    : java.util.Collections.singletonList(retired.getValue());
+            for (Object spec : specs) removeRetiredValue(values, path, spec);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void removeRetiredValue(Map<String, Object> values, String path, Object spec) {
+        String[] keys = path.split("\\.");
+        Map<String, Object> parent = values;
+        for (int i = 0; i < keys.length - 1 && parent != null; i++) {
+            parent = parent.get(keys[i]) instanceof Map ? (Map<String, Object>) parent.get(keys[i]) : null;
+        }
+        if (parent == null || !parent.containsKey(keys[keys.length - 1])) return;
+        Object prefixes = spec instanceof Map<?, ?> m ? m.get("linesStartingWith") : null;
+        if (!(prefixes instanceof Collection<?> starts)) {
+            parent.remove(keys[keys.length - 1]);
+            LOG.info("Removed retired value {}", path);
+            return;
+        }
+        if (!(parent.get(keys[keys.length - 1]) instanceof Collection<?> lines)) return;
+        Object when = spec instanceof Map<?, ?> m ? m.get("whenValueContains") : null;
+        if (when instanceof Map<?, ?> conditions && !conditions.entrySet().stream().allMatch(c -> {
+            Object at = ConfigResolutionService.getByDottedPath(values, String.valueOf(c.getKey()));
+            return at != null && String.valueOf(at).contains(String.valueOf(c.getValue()));
+        })) return;
+        List<Object> kept = new ArrayList<>();
+        for (Object line : lines) {
+            boolean drop = line instanceof String text
+                    && starts.stream().anyMatch(start -> start != null && text.trim().startsWith(String.valueOf(start)));
+            if (!drop) kept.add(line);
+        }
+        if (kept.size() != lines.size()) {
+            parent.put(keys[keys.length - 1], kept);
+            LOG.info("Removed {} retired line(s) from {}", lines.size() - kept.size(), path);
         }
     }
 
@@ -10637,6 +10652,62 @@ public class CommandService {
     }
 
     /**
+     * Writes or removes the release's coordinator HTTP guard (see {@link CoordinatorHttpGuard}) when its definition
+     * opts in, from the values Helm gets. Before the chart: the coordinator processes forwarded headers only once its
+     * plain HTTP port is kept to the release's pods. A failure stops the step, rather than leave that port open to all.
+     */
+    void applyCoordinatorHttpGuard(Map<String, Object> childParams, String namespace, String releaseName,
+                                   Map<String, Object> values, Map<String, String> overrides, String stepId) {
+        String serviceKey = stringValue(childParams.get("serviceKey"));
+        if (serviceKey.isBlank()) return;
+        StackServiceDef def;
+        try {
+            def = new StackDefinitionService(ctx).getServiceDefinition(serviceKey);
+        } catch (Exception e) {
+            LOG.warn("No definition for {} while guarding {}/{}: {}", serviceKey, namespace, releaseName, e.toString());
+            return;
+        }
+        if (def == null || !Boolean.TRUE.equals(def.coordinatorHttpGuard)) return;
+        var policy = CoordinatorHttpGuard.policy(namespace, releaseName, values, overrides);
+        String why = CoordinatorHttpGuard.noPolicyReason(values, overrides);
+        if (why != null) appendCommandLog(stepId, "⚠ " + why);
+        String done;
+        try {
+            done = kubernetesService.applyCoordinatorHttpGuard(namespace, releaseName, policy);
+        } catch (IllegalStateException refused) {
+            throw refused; // a same-named policy KDPS did not write: said plainly, nothing replaced
+        } catch (RuntimeException e) {
+            if (policy == null) {
+                LOG.warn("Could not remove the NetworkPolicy {} of {}/{}: {}", CoordinatorHttpGuard.name(releaseName),
+                        namespace, releaseName, e.toString());
+                return;
+            }
+            throw new IllegalStateException("KDPS could not write the NetworkPolicy " + CoordinatorHttpGuard.name(releaseName)
+                    + " (" + e.getMessage() + "): without it, any pod could reach the coordinator's plain HTTP port,"
+                    + " where Trino believes forwarded headers behind the ingress. Let KDPS's account manage"
+                    + " NetworkPolicies in the namespace " + namespace + ", or turn the ingress off, and deploy again.", e);
+        }
+        if (done != null) appendCommandLog(stepId, done);
+    }
+
+    /**
+     * After the chart: warns in the step's log when the release's coordinator HTTP guard selects no pod (labels the
+     * chart did not set), as the coordinator's HTTP port is then not restricted. Never fails the step.
+     */
+    void checkCoordinatorHttpGuard(String namespace, String releaseName, String stepId) {
+        try {
+            Integer selected = kubernetesService.podsSelectedByCoordinatorHttpGuard(namespace, releaseName);
+            if (selected != null && selected == 0) {
+                appendCommandLog(stepId, "⚠ The NetworkPolicy " + CoordinatorHttpGuard.name(releaseName)
+                        + " selects no pod of the release (" + CoordinatorHttpGuard.coordinatorLabels(releaseName)
+                        + "): the coordinator's plain HTTP port is NOT restricted. Check the coordinator pod's labels.");
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("Could not check the NetworkPolicy of {}/{}: {}", namespace, releaseName, e.toString());
+        }
+    }
+
+    /**
      * Uninstall a release via direct Helm (no GitOps path).
      *
      * @throws HelmOperationRegistry.ReleaseBusyException when another Helm operation on the release is running
@@ -12181,6 +12252,7 @@ public class CommandService {
                     }
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
 
+                    applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
                     appendCommandLog(id, "Installing release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeatDeploy = startHeartbeat(id, () -> {
                         CommandStatusEntity st = findCommandStatusById(child.getCommandStatusId());
@@ -12215,6 +12287,7 @@ public class CommandService {
                                         namespace, valuesMap, overrideProperties, this.kubernetesService.getConfigurationService().getKubeconfigContents(), repoId, version, false,
                                         stepLog(id, child.getId())));
                         this.kubernetesService.ensureReleaseLabelsOnIngresses(namespace, releaseName);
+                        checkCoordinatorHttpGuard(namespace, releaseName, id);
                     } finally {
                         if (heartbeatDeploy != null) heartbeatDeploy.cancel(false);
                         // Final belt-and-suspenders tag for the success path (and stop the poller).
@@ -12294,6 +12367,7 @@ public class CommandService {
                     Map<String, String> overrideProperties = plannedReleaseOverrides(childParams);
                     this.kubernetesService.createNamespace(namespace);
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
+                    applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
 
                     Object baseUriParam = childParams.get("_baseUri");
                     DeploymentContext gitOpsContext = new DeploymentContext(repoId, version, null, null, null,
@@ -12427,6 +12501,7 @@ public class CommandService {
                                 valuesMap, overrideProperties);
                     }
 
+                    applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
                     appendCommandLog(id, "Upgrading release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeatUpgrade = startHeartbeat(id, () -> {
                         CommandStatusEntity st = findCommandStatusById(child.getCommandStatusId());
@@ -12441,6 +12516,7 @@ public class CommandService {
                                         this.kubernetesService.getConfigurationService().getKubeconfigContents(),
                                         repoId, version, false, stepLog(id, child.getId())));
                         this.kubernetesService.ensureReleaseLabelsOnIngresses(namespace, releaseName);
+                        checkCoordinatorHttpGuard(namespace, releaseName, id);
                     } finally {
                         if (heartbeatUpgrade != null) heartbeatUpgrade.cancel(false);
                     }

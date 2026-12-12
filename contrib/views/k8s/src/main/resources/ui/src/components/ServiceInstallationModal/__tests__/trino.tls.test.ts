@@ -6,17 +6,18 @@ import { seedFieldsFromRelease } from '../seedFromRelease';
 import { buildTlsPayload } from '../tlsPayload';
 
 /**
- * Trino terminates TLS itself by default. Two things have to move together, so they are asserted
- * against the real service.json: the coordinator gets an HTTPS listener with the keystore KDPS
- * generates, AND the forwarded-header trust is dropped — because `http-server.process-forwarded`
- * tells Trino to believe X-Forwarded-Proto, which is what lets authenticated traffic through. With
- * TLS on the coordinator, leaving it set would let anything inside the cluster hit the plain HTTP
- * port, claim the request arrived over TLS and clear the gate.
+ * Trino terminates TLS itself by default: the coordinator gets an HTTPS listener with the keystore KDPS generates.
+ * Whether Trino processes X-Forwarded-* headers (`http-server.process-forwarded`) follows the ingress, not TLS: an
+ * ingress adds them to every request, also when it forwards to Trino's HTTPS port, and Trino refuses such requests
+ * with HTTP 406 unless it processes them. Processing them makes Trino believe X-Forwarded-Proto/Host/For from whoever
+ * sends them, a pod reaching the coordinator directly included, so it is on only with an ingress.
  */
 const def = JSON.parse(fs.readFileSync(
   path.join(__dirname, '../../../../../KDPS/services/TRINO/service.json'), 'utf8'));
-const VARS = (def.variables || []).filter((v: any) => /^(tlsHttps|releaseNameVar)/.test(v.name));
-const BINDINGS = (def.bindings || []).filter((b: any) => ['https-config', 'trust-proxy-headers'].includes(b.name));
+const VARS = (def.variables || []).filter((v: any) =>
+  /^(tlsHttps|releaseNameVar|ingressEnabled|ingressFronted|ingressNotFronted|webUiEnabled)/.test(v.name));
+const BINDINGS = (def.bindings || []).filter((b: any) =>
+  ['https-config', 'web-ui-enable', 'openshift-route-allowlist'].includes(b.name));
 
 /** The wizard seeds installValues.tls from def.tls[].defaults + secretNameTemplate (ServiceWizardPage). */
 function seededTls(release: string, over: Record<string, any> = {}) {
@@ -25,8 +26,8 @@ function seededTls(release: string, over: Record<string, any> = {}) {
   return { ...t.defaults, secretName, passwordSecretName: `${secretName}-pass`, ...over };
 }
 
-function render(tlsForm: any, release = 'trino') {
-  const form = { releaseName: release, tls: { https: tlsForm } };
+function render(tlsForm: any, release = 'trino', ingress = false) {
+  const form = { releaseName: release, tls: { https: tlsForm }, ingress: { enabled: ingress }, webUi: { enabled: true } };
   const varCtx = buildVarContext(VARS as any, form, {}, {});
   const merged: any = {};
   applyBindingTargets(merged, BINDINGS as any, {}, form, release, varCtx);
@@ -61,8 +62,9 @@ describe('TRINO service.json — TLS on the coordinator', () => {
     expect(v.server.config.https.keystore.secretName).toBe('trino-https');
     expect(v.server.config.https.keystore.passwordSecretName).toBe('trino-https-pass');
     expect(v.server.config.https.keystore.key).toBe('keystore.p12');
-    // the whole point:
+    // no ingress in front: forwarded headers are not processed
     expect(JSON.stringify(v.additionalConfigProperties || [])).not.toContain('process-forwarded');
+    expect(v.server.coordinatorExtraConfig).toBe('web-ui.enabled=true\nhttp-server.process-forwarded=false');
     // no empty keystore.key= line when KDPS generated the password
     expect(JSON.stringify(v.coordinator?.additionalConfigProperties || [])).not.toContain('keystore.key=');
   });
@@ -76,12 +78,25 @@ describe('TRINO service.json — TLS on the coordinator', () => {
     expect(v.server.config.https.keystore.passwordKey).toBe('truststore.password');
   });
 
-  it('TLS off falls back to edge termination, and only then trusts the router', () => {
+  it('TLS off: HTTPS said off explicitly, not left to the chart default', () => {
     const v = render(seededTls('trino', { enabled: false }));
-    expect(v.additionalConfigProperties).toContain('http-server.process-forwarded=true');
-    // Said explicitly, not left to the chart default: an upgrade starts from values that may hold true.
+    // Said explicitly: an upgrade starts from values that may hold true.
     expect(v.server.config.https.enabled).toBe(false);
     expect(v.server.config.https.keystore).toBeUndefined();
+  });
+
+  it.each([
+    ['TLS on Trino, ingress in front (the 406 case)', true, true, 'true'],
+    ['edge TLS, ingress in front', false, true, 'true'],
+    ['TLS on Trino, no ingress', true, false, 'false'],
+    ['edge TLS, no ingress', false, false, 'false'],
+  ])('%s: forwarded headers processed = %s', (_label, tls, ingress, processed) => {
+    const v = render(seededTls('trino', { enabled: tls }), 'trino', ingress);
+    expect(v.server.coordinatorExtraConfig).toBe(`web-ui.enabled=true\nhttp-server.process-forwarded=${processed}`);
+    expect(JSON.stringify(v).match(/process-forwarded/g)).toHaveLength(1);
+    expect(JSON.stringify(v.additionalConfigProperties || [])).not.toContain('process-forwarded');
+    const replace = v.ingress?.annotations?.['haproxy.router.openshift.io/set-forwarded-headers'];
+    expect(replace).toBe(ingress ? 'replace' : undefined);
   });
 
   it('does not repoint the CA truststore at this release\'s own keystore', () => {
@@ -192,7 +207,25 @@ describe('TRINO service.json — "Let KDPS manage catalogs" needs internal HTTPS
     const v = chartValues(form);
     expect(v.server.config.https.enabled).toBe(false);
     expect(v.kdps.serviceUser.enabled).toBe(false);
-    expect(v.additionalConfigProperties).toContain('http-server.process-forwarded=true');
+  });
+
+  it('Upgrade/Config: the line an earlier version appended goes, the coordinator setting follows the ingress', () => {
+    // An earlier version appended the trust to additionalConfigProperties when TLS was off; the release's values hold it.
+    const deployed = {
+      server: { config: { https: { enabled: false } } },
+      ingress: { enabled: true },
+      additionalConfigProperties: ['http-server.process-forwarded=true', 'query.max-memory=4GB'],
+    };
+    const on = chartValues(upgradeForm(deployed));
+    expect(on.additionalConfigProperties).toEqual(['query.max-memory=4GB']);
+    expect(on.server.coordinatorExtraConfig).toContain('http-server.process-forwarded=true');
+    expect(JSON.stringify(on).match(/process-forwarded/g)).toHaveLength(1);
+
+    const form = upgradeForm(deployed);
+    form.ingress.enabled = false;
+    const off = chartValues(form);
+    expect(off.additionalConfigProperties).toEqual(['query.max-memory=4GB']);
+    expect(off.server.coordinatorExtraConfig).toContain('http-server.process-forwarded=false');
   });
 
   it('Upgrade/Config opens with the internal HTTPS setting the release runs with', () => {

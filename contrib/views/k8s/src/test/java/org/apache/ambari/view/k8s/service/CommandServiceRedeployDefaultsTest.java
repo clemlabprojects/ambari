@@ -1117,6 +1117,31 @@ class CommandServiceRedeployDefaultsTest {
         assertFalse(values.containsKey("absent"));
     }
 
+    @Test
+    void aMovedSettingLeavesItsOldLineOnlyOnceItsNewPlaceHoldsIt() throws Exception {
+        Map<String, Object> retired = new com.google.gson.Gson().fromJson(new String(getClass().getClassLoader()
+                .getResourceAsStream("KDPS/services/TRINO/service.json").readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8), com.google.gson.JsonObject.class)
+                .getAsJsonObject("retiredValues").entrySet().stream().collect(java.util.stream.Collectors.toMap(
+                        Map.Entry::getKey, e -> new com.google.gson.Gson().fromJson(e.getValue(), Object.class)));
+
+        // Values an earlier version wrote: the trust line, and no coordinator setting yet (redeploy without the wizard).
+        Map<String, Object> earlier = new LinkedHashMap<>();
+        earlier.put("additionalConfigProperties", new java.util.ArrayList<>(List.of(
+                "internal-communication.shared-secret=x", "http-server.process-forwarded=true", "query.max-memory=4GB")));
+        CommandService.removeRetiredValues(earlier, retired);
+        assertEquals(List.of("http-server.process-forwarded=true", "query.max-memory=4GB"),
+                earlier.get("additionalConfigProperties"), "kept: the release still needs it behind its ingress");
+
+        // Values the wizard wrote since: the coordinator holds the setting, the old line goes.
+        Map<String, Object> now = new LinkedHashMap<>();
+        now.put("additionalConfigProperties", new java.util.ArrayList<>(List.of(
+                "http-server.process-forwarded=true", "query.max-memory=4GB")));
+        CommandService.putDotted(now, "server.coordinatorExtraConfig", "web-ui.enabled=true\nhttp-server.process-forwarded=false");
+        CommandService.removeRetiredValues(now, retired);
+        assertEquals(List.of("query.max-memory=4GB"), now.get("additionalConfigProperties"));
+    }
+
     /** The Ambari API a deploy loops back to. */
     private static URI ambariApi() {
         return URI.create("http://ambari.example.com:8080/api/v1");
