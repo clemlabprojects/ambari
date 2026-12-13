@@ -2852,7 +2852,8 @@
           "excludeFromValues": true,
           "placeholder": "analysts,data-engineers",
           "condition": { "field": "accessControl.type", "value": "ranger" },
-          "help": "Comma-separated groups. Their members may run queries and see the catalogs; what they read stays up to the Ranger policies on the data. Blank: only Trino's own accounts may run queries. Upgrade/Config shows the groups of the last deploy; emptying the field takes the right back from them.",
+          "help": "Comma-separated groups. Their members may run queries and see the catalogs; what they read stays up to the Ranger policies on the data. Upgrade/Config shows the groups of the last deploy; emptying the field takes the right back from them.",
+          "consequence": "Blank: only Trino's own accounts may run queries.",
           "helpMore": "KDPS writes two policies in the release's Ranger service, named kdps:<cluster>/<namespace>/<release>: people run queries and people see catalogs, and takes them back at uninstall. The groups must be ones Ranger knows (Usersync): a name it does not know is refused, never created."
         },
         {
@@ -2877,7 +2878,7 @@
           "type": "boolean",
           "defaultValue": false,
           "autoEnableWhenContext": "hive",
-          "help": "Adds a 'hive' catalog on the context's Hive Metastore. People read Hive's data through Trino, and who may do what is decided by the policies of this Trino's Ranger service: Hive's own policies for people do not apply through Trino.", "helpMore": "On by default when the selected context exposes Hive. Trino reaches the metastore as its own account, which KDPS lets read every Hive table (SELECT in Hive's Ranger service). Tables whose files lie outside the Hive warehouses need an HDFS or Ozone policy for that account."
+          "help": "Adds a 'hive' catalog on the context's Hive Metastore.", "consequence": "People read Hive's data through Trino, and who may do what is decided by the policies of this Trino's Ranger service: Hive's own policies for people do not apply through Trino.", "helpMore": "On by default when the selected context exposes Hive. Trino reaches the metastore as its own account, which KDPS lets read every Hive table (SELECT in Hive's Ranger service). Tables whose files lie outside the Hive warehouses need an HDFS or Ozone policy for that account."
         },
         {
           "name": "hiveCatalog.allowWrites",

@@ -25,19 +25,20 @@ jest.mock('../../../api/client', () => ({
   getClusterCapabilities: jest.fn(() => Promise.resolve({ platform: 'kubernetes' })),
 }));
 
-/** A field shows one line of help under it; its details (`helpMore`) wait behind an ⓘ next to its label. */
+/** A field's help and its details (`helpMore`) both wait behind an ⓘ next to its label. */
 const render1 = (field: any) => render(<Form><DynamicFormField field={field} /></Form>);
 
 describe('DynamicFormField help details', () => {
-  it('a text field shows its line and keeps the details behind the ⓘ', async () => {
+  it('a text field keeps its line and its details behind the ⓘ', async () => {
     const user = userEvent.setup();
     render1({ name: 'ingress.host', label: 'Hostname (DNS)', type: 'string',
       help: 'Public DNS name of the service.', helpMore: 'On OpenShift it must sit under the ingress domain.' });
 
-    expect(screen.getByText('Public DNS name of the service.')).toBeInTheDocument();
-    expect(screen.queryByText('On OpenShift it must sit under the ingress domain.')).not.toBeInTheDocument();
-    await user.hover(screen.getByRole('img', { name: /question-circle|info-circle/ }));
-    expect(await screen.findByText('On OpenShift it must sit under the ingress domain.')).toBeInTheDocument();
+    expect(screen.queryByText(/Public DNS name of the service\./)).not.toBeInTheDocument();
+    expect(screen.queryByText(/On OpenShift it must sit under the ingress domain\./)).not.toBeInTheDocument();
+    await user.hover(screen.getByRole('img', { name: 'More about Hostname (DNS)' }));
+    expect(await screen.findByText(/Public DNS name of the service\.\s+On OpenShift it must sit under the ingress domain\./))
+      .toBeInTheDocument();
   });
 
   it('a checkbox gets the ⓘ in its text, and hovering it does not tick the box', async () => {
@@ -47,13 +48,14 @@ describe('DynamicFormField help details', () => {
 
     const icon = screen.getByRole('img', { name: 'More about Enable internal HTTPS' });
     await user.hover(icon);
-    expect(await screen.findByText('Turned off, traffic crosses the pod network in clear text.')).toBeInTheDocument();
+    expect(await screen.findByText(/Trino serves HTTPS itself\.\s+Turned off, traffic crosses the pod network in clear text\./))
+      .toBeInTheDocument();
     await user.click(icon);
     expect(screen.getByRole('checkbox')).not.toBeChecked();
   });
 
-  it('a field without details has no ⓘ', () => {
-    render1({ name: 'ingress.path', label: 'HTTP path', type: 'string', help: "Base path, usually '/'." });
+  it('a field without help has no ⓘ', () => {
+    render1({ name: 'ingress.path', label: 'HTTP path', type: 'string' });
 
     expect(screen.queryByRole('img', { name: /info-circle|More about/ })).not.toBeInTheDocument();
   });

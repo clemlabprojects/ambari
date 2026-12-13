@@ -17,7 +17,8 @@
  */
 
 import React from 'react';
-import { Tabs, Empty, Typography } from 'antd';
+import { Tabs, Empty, Tooltip } from 'antd';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import PropertyRenderer from './PropertyRenderer'; // (Reuse the one I gave you earlier)
 
 interface ConfigurationStepProps {
@@ -54,10 +55,17 @@ const ConfigurationStep: React.FC<ConfigurationStepProps> = ({ configs, override
 
   const items = configs.map(cfg => ({
     key: cfg.name,
-    label: cfg.name,
+    // The configuration's description waits behind an ⓘ next to its tab's name, like a property's.
+    label: cfg.description ? (
+      <span>
+        {cfg.name}{' '}
+        <Tooltip title={cfg.description} trigger={['hover', 'focus']}>
+          <InfoCircleOutlined role="img" tabIndex={0} aria-label={`More about ${cfg.name}`} style={{ color: '#999' }} />
+        </Tooltip>
+      </span>
+    ) : cfg.name,
     children: (
         <div style={{ maxHeight: '60vh', overflowY: 'auto', paddingRight: 8 }}>
-            <Typography.Paragraph type="secondary">{cfg.description}</Typography.Paragraph>
             {cfg.properties.map((prop: any) => (
                 <PropertyRenderer
                     key={prop.name}

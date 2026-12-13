@@ -56,8 +56,8 @@ export function configurationRightReason(field: any, who: { canConfigure: boolea
 }
 
 /**
- * The form with the options a user may not change greyed (`configurationRightWhen`), each saying why instead of its
- * help. The server refuses the same change from that user; the value already recorded is kept as it is.
+ * The form with the options a user may not change greyed (`configurationRightWhen`), each saying why under it.
+ * The server refuses the same change from that user; the value already recorded is kept as it is.
  */
 export function withConfigurationRightLocks(fields: any[] | undefined,
   who: { canConfigure: boolean; rangerAdminStored: boolean }): any[] | undefined {
@@ -72,7 +72,7 @@ export function withConfigurationRightLocks(fields: any[] | undefined,
         if (inner !== f.fields) next = { ...next, fields: inner };
       }
       const reason = configurationRightReason(f, who);
-      if (reason) next = { ...next, disabled: true, help: reason };
+      if (reason) next = { ...next, disabled: true, notice: reason };
       if (next !== f) changed = true;
       return next;
     });
@@ -137,7 +137,7 @@ export function applicabilityReason(field: any, ctx: ContextFacts | null | undef
   return undefined;
 }
 
-/** The form with each option that cannot act on this platform context greyed, saying why instead of its help. */
+/** The form with each option that cannot act on this platform context greyed, saying why under it. */
 export function withApplicabilityLocks(fields: any[] | undefined, ctx: ContextFacts | null | undefined, form: any):
   any[] | undefined {
   if (!Array.isArray(fields)) return fields;
@@ -151,7 +151,7 @@ export function withApplicabilityLocks(fields: any[] | undefined, ctx: ContextFa
         if (inner !== f.fields) next = { ...next, fields: inner };
       }
       const reason = applicabilityReason(f, ctx, form);
-      if (reason) next = { ...next, disabled: true, help: reason };
+      if (reason) next = { ...next, disabled: true, notice: reason };
       if (next !== f) changed = true;
       return next;
     });

@@ -123,7 +123,9 @@ describe('Groups of people who use this Trino', () => {
     expect(f.excludeFromValues).toBe(true);
     expect(f.defaultValue === undefined || f.defaultValue === '').toBe(true);
     expect(f.help).toContain('Comma-separated groups');
-    expect(f.help).toContain('Blank: only Trino');
+    // In view under the field (consequence), not behind the ⓘ (help).
+    expect(f.consequence).toBe("Blank: only Trino's own accounts may run queries.");
+    expect(f.help).not.toContain('Blank: only Trino');
     const values = buildChartValues({
       form: svc.form, bindings: [], variables: [], retiredValues: svc.retiredValues,
       formValues: { releaseName: 'trino', ui_trino_people_groups: 'analysts' },
@@ -153,8 +155,10 @@ describe('Groups of people who use this Trino', () => {
 describe('Hive catalog', () => {
   it('says that through Trino, its own Ranger service decides who reads Hive', () => {
     const f = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.enabled');
-    expect(f.help).toContain("who may do what is decided by the policies of this Trino's Ranger service");
-    expect(f.help).toContain("Hive's own policies for people do not apply through Trino");
+    // In view under the field (consequence), not behind the ⓘ (help).
+    expect(f.consequence).toContain("who may do what is decided by the policies of this Trino's Ranger service");
+    expect(f.consequence).toContain("Hive's own policies for people do not apply through Trino");
+    expect(f.help).not.toContain("Hive's own policies");
   });
 
   it('offers writing to Hive as an option, off by default', () => {

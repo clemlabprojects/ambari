@@ -99,8 +99,9 @@ const PropertyRenderer: React.FC<PropertyRendererProps> = ({ configName, propert
           <Tag color={satisfied ? 'green' : 'red'}>{satisfied ? 'Required ✓' : 'Required'}</Tag>
         )}
         {property.description && (
-          <Tooltip title={property.description}>
-            <InfoCircleOutlined style={{ color: '#999' }} />
+          <Tooltip title={property.description} trigger={['hover', 'focus']}>
+            <InfoCircleOutlined role="img" tabIndex={0} aria-label={`More about ${property.displayName || property.name}`}
+              style={{ color: '#999' }} />
           </Tooltip>
         )}
       </Space>

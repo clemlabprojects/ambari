@@ -66,7 +66,7 @@ export function lockedOnReason(field: any, profileName: string | undefined,
     + ' not start.';
 }
 
-/** The form with each such field greyed, saying why instead of its help. */
+/** The form with each such field greyed, saying why under it. */
 export function withLockedOnLocks(fields: any[] | undefined, profileName: string | undefined,
   profile: ProfileForGroups | null | undefined): any[] | undefined {
   if (!Array.isArray(fields) || !groupDirectoryOf(profile)) return fields;
@@ -80,7 +80,7 @@ export function withLockedOnLocks(fields: any[] | undefined, profileName: string
         if (inner !== f.fields) next = { ...next, fields: inner };
       }
       const reason = lockedOnReason(f, profileName, profile);
-      if (reason) next = { ...next, disabled: true, help: reason };
+      if (reason) next = { ...next, disabled: true, notice: reason };
       if (next !== f) changed = true;
       return next;
     });

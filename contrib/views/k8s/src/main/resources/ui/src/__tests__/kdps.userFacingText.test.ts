@@ -12,7 +12,7 @@ const uiSrc = path.join(__dirname, '..');
 
 /** JSON keys whose string value is shown to the operator (underscore-prefixed keys are author notes, never rendered). */
 const USER_FACING_KEYS = new Set([
-  'label', 'displayName', 'description', 'help', 'placeholder', 'title', 'tooltip', 'extra', 'message', 'text',
+  'label', 'displayName', 'description', 'help', 'consequence', 'placeholder', 'title', 'tooltip', 'extra', 'message', 'text',
 ]);
 
 const FRENCH_ACCENT = /[éèêëàâçùûôîïœÉÈÊÀÇ]/;

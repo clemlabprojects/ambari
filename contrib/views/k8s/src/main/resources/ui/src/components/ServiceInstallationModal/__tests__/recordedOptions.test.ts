@@ -26,7 +26,7 @@ describe('the configuration right', () => {
     const locked = withConfigurationRightLocks(trino.form, { canConfigure: false, rangerAdminStored: true })!;
     const f = locked.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.allowWrites');
     expect(f.disabled).toBe(true);
-    expect(f.help).toContain('Only a KDPS administrator');
+    expect(f.notice).toContain('Only a KDPS administrator');
     expect(writes().disabled).toBeUndefined(); // the definition itself is not changed
   });
 
@@ -65,7 +65,7 @@ describe("the Polaris option where KDPS cannot turn the realm header requirement
     const locked = withApplicabilityLocks(trino.form, { kind: 'MANAGED', resolvedFields: {} }, form)!;
     const f = locked.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'icebergCatalog.polarisRealmHeaderOff');
     expect(f.disabled).toBe(true);
-    expect(f.help).toContain('has no Polaris');
+    expect(f.notice).toContain('has no Polaris');
     expect(field().disabled).toBeUndefined();
     expect(inapplicableOptions(trino.form, { kind: 'MANAGED', resolvedFields: {} }, form))
       .toEqual(['icebergCatalog.polarisRealmHeaderOff']);

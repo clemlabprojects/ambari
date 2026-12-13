@@ -2,10 +2,20 @@
 export interface FormFieldBase {
   name: string;
   label: string;
-  /** One line under the field: what it is and what to enter. */
+  /** What the field is and what to enter, behind an ⓘ next to the label (see moreHelp.tsx). */
   help?: string;
-  /** The details, behind an ⓘ next to the label (see moreHelp.tsx). */
+  /** The details, after `help` behind the same ⓘ. */
   helpMore?: string;
+  /**
+   * One short sentence stating a consequence the person must see when filling the field in (service.json). Always
+   * shown under the field, never behind the ⓘ, and never in place of a validation error.
+   */
+  consequence?: string;
+  /**
+   * Why the field is greyed or preset right now (a lock reason, the security profile's choice): set by the wizard,
+   * not by service.json, and shown under the field, unlike `help`.
+   */
+  notice?: string;
   /**
    * Makes the field mandatory when the selected Platform Context is not the Ambari-managed one
    * and the context resolves `field` (a "<capability>.<field>" key) to `equals` — e.g. the

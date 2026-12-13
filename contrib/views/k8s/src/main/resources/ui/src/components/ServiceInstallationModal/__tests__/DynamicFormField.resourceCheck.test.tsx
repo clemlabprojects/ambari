@@ -26,7 +26,7 @@ jest.mock('../../../api/client', () => ({
 }));
 
 /**
- * A field with a `resourceCheck` shows the check's error inline, keeps its help visible, and is re-checked when the
+ * A field with a `resourceCheck` shows the check's error inline, keeps its help behind the ⓘ, and is re-checked when the
  * limit it depends on changes.
  */
 const limitField: any = { name: 'coordinator.resources.limits.memory', label: 'Memory limit', type: 'string' };
@@ -55,7 +55,8 @@ describe('DynamicFormField resourceCheck', () => {
 
     await user.type(heap, '8G');
     expect(await screen.findByText(/A 8G heap leaves too little of the 8Gi memory limit/)).toBeInTheDocument();
-    expect(screen.getByText('Keep it at 70-80% of the memory limit.')).toBeInTheDocument();
+    expect(screen.queryByText('Keep it at 70-80% of the memory limit.')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'More about Java heap size (optional)' })).toBeInTheDocument();
 
     const limit = screen.getByLabelText('Memory limit');
     await user.clear(limit);

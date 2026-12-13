@@ -18,7 +18,7 @@
 
 import React from 'react';
 import { Card, Form, Input, Select, Typography, Alert } from 'antd';
-import { MoreHelpIcon } from './moreHelp';
+import { MoreHelpIcon, moreHelpTooltip } from './moreHelp';
 import type { ExternalAuthTargetFormField, ExternalServiceTarget } from '../../types/ServiceTypes';
 import { useExternalAuthTarget } from './ExternalAuthTargetsContext';
 
@@ -75,16 +75,12 @@ const ExternalAuthTargetField: React.FC<{ field: ExternalAuthTargetFormField }> 
             title={<>{field.label || `External ${targetEntry.label} authentication`}<MoreHelpIcon field={field as any} /></>}
             style={{ marginBottom: 16, background: 'var(--inset)' }}
         >
-            {field.help && (
-                <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-                    {field.help}
-                </Typography.Paragraph>
-            )}
             <Form.Item
                 name={modeFieldPath}
                 label="Authentication method"
                 rules={[{ required: true, message: 'Pick an authentication method for the external service.' }]}
-                help={`Select how KDPS should authenticate to the external ${targetEntry.label}.`}
+                tooltip={moreHelpTooltip({ label: 'Authentication method',
+                    help: `Select how KDPS should authenticate to the external ${targetEntry.label}.` })}
             >
                 <Select
                     placeholder="Select an auth method..."
@@ -98,7 +94,7 @@ const ExternalAuthTargetField: React.FC<{ field: ExternalAuthTargetFormField }> 
                     name={secretFieldPath}
                     label={`Credentials Secret (${watchedMode})`}
                     rules={[{ required: true, message: 'Reference an existing K8s Secret carrying these credentials.' }]}
-                    help={renderSecretHelp(chosenMode)}
+                    extra={renderSecretHelp(chosenMode)}
                 >
                     <Input placeholder="my-external-creds" />
                 </Form.Item>

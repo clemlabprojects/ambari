@@ -173,9 +173,8 @@ export const applyAuthCascadeToFields = (fields: FormField[], cascade: AuthCasca
         ...f,
         disabled: cascade.locked || (f as any).disabled,
         defaultValue: cascade.value,
-        help: cascade.label
-          ? `${cascade.label}${(f as any).help ? ` — ${(f as any).help}` : ''}`
-          : (f as any).help,
+        // The profile's choice stays under the field, then any lock reason already there; its help stays behind the ⓘ.
+        notice: [cascade.label, (f as any).notice].filter(Boolean).join(' — ') || undefined,
       } as FormField;
     }
     return f;

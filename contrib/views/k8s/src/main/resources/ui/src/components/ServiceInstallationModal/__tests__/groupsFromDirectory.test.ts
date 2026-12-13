@@ -48,8 +48,8 @@ describe('internal HTTPS when groups come from a directory', () => {
   it('greys the box with the reason when the chosen profile gives a directory, never otherwise', () => {
     const locked = find(withLockedOnLocks(def.form, 'ipa', withPart)!, 'tls.https.enabled');
     expect(locked.disabled).toBe(true);
-    expect(locked.help).toContain('needed when groups come from a directory');
-    expect(locked.help).toContain("'ipa'");
+    expect(locked.notice).toContain('needed when groups come from a directory');
+    expect(locked.notice).toContain("'ipa'");
     expect(lockedOnReason(find(def.form, 'tls.https.enabled'), 'corp', signIn())).toContain('its sign-in directory');
     expect(withLockedOnLocks(def.form, 'plain', { mode: 'oidc' })).toBe(def.form);
     expect(withLockedOnLocks(def.form, undefined, undefined)).toBe(def.form);

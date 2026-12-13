@@ -29,13 +29,16 @@ import { monitoringFieldsFromDiscovery, parseDiscoveryChoice } from './discovery
 import OpenShiftMonitoringNotice from './OpenShiftMonitoringNotice';
 import { resourceCheckError } from './resourceChecks';
 import { conditionMet, requiredUnlessAnyError } from './requiredUnless';
-import { MoreHelpIcon, moreHelpTooltip } from './moreHelp';
+import { MoreHelpIcon, fieldNotes, moreHelpTooltip } from './moreHelp';
 import { patternRules } from '../../utils/nameRules';
 import type { Rule } from 'antd/lib/form';
 import { ApiOutlined } from '@ant-design/icons';
 import { pickServicePort } from '../../utils/servicePort';
 
 const { Option } = Select;
+
+/** What stays in view under a field: its consequence line, then why it is greyed or preset. */
+const notesOf = (field: FormField) => fieldNotes(field.consequence, field.notice);
 
 /** Form path of a field name; an escaped dot ("node\\.data-dir") stays inside its segment. */
 const toNameParts = (name: string): string[] =>
@@ -69,7 +72,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
   // only make sense there.
   const upgrading = React.useContext(UpgradeModeContext);
   // When this field is a `requiresContext.when` trigger (e.g. atlasFederation.enabled), wrap it
-  // in a subtle accent + cue so the operator sees it depends on the selected Platform Context.
+  // in a subtle accent so the operator sees it depends on the selected Platform Context.
   const linked = useIsContextLinked(field.name);
   // For a `context-resolved` field: the value KDPS derives for this field's `contextField`
   // (e.g. "hive.hs2HostPort") on the selected Platform Context, plus a local toggle that
@@ -79,9 +82,6 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
   const wrapLinked = (node: React.ReactNode): React.ReactNode => linked ? (
     <div style={{ borderLeft: '3px solid var(--linked)', background: 'rgba(var(--linked-rgb), 0.10)', borderRadius: 4, padding: '8px 12px', marginBottom: 16 }}>
       {node}
-      <Typography.Text style={{ color: 'var(--linked)', fontSize: 12 }}>
-        <ApiOutlined /> Depends on the selected <strong>Platform context</strong> (right panel) — endpoints &amp; credentials are resolved from there.
-      </Typography.Text>
     </div>
   ) : node;
   const capabilityAvailable = (cap?: string): boolean => fieldCapabilityAvailable(cap, caps);
@@ -127,13 +127,6 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
                 <span>
                   {field.label}
                   <MoreHelpIcon field={field as any} />
-                  {(field as any).help && (
-                    <Typography.Text type="secondary" style={{ marginLeft: 8, fontWeight: 'normal' }}>
-                      — {(field as any).help.length > 80
-                          ? (field as any).help.slice(0, 78) + '…'
-                          : (field as any).help}
-                    </Typography.Text>
-                  )}
                 </span>
               ),
               children,
@@ -222,7 +215,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
         if (ctxResolved.kind === 'EXTERNAL' && Array.isArray(ext) && ext.length) {
           return wrapLinked(
             <div style={{ borderLeft: '3px solid #d46b08', background: 'rgba(212,107,8,0.04)', borderRadius: 4, padding: '8px 12px', marginBottom: 16 }}>
-              <Typography.Text strong>{field.label}</Typography.Text>{' '}
+              <Typography.Text strong>{field.label}</Typography.Text><MoreHelpIcon field={field as any} />{' '}
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 — external context: KDPS computes this from the properties below
               </Typography.Text>
@@ -233,10 +226,10 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
           );
         }
         return wrapLinked(
-          <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} help={f.help}
-            extra={ctxResolved.kind === 'EXTERNAL'
+          <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules}
+            extra={fieldNotes(ctxResolved.kind === 'EXTERNAL'
               ? 'External context — provide this value; KDPS computes the connection from it.'
-              : undefined}>
+              : undefined, f.consequence, f.notice)}>
             <Input placeholder={f.placeholder} disabled={disabledProp} />
           </Form.Item>
         );
@@ -245,7 +238,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       // Override switch. Left off, the override stays blank and the engine uses the context
       // value (host:port / scheme / auth are all delivered by KDPS, not typed by the operator).
       return wrapLinked(
-        <Form.Item label={field.label} tooltip={moreHelpTooltip(field as any)} help={f.help} style={{ marginBottom: 16 }}>
+        <Form.Item label={field.label} tooltip={moreHelpTooltip(field as any)} extra={notesOf(f)} style={{ marginBottom: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <Tag color="blue" style={{ fontSize: 13, padding: '2px 10px', margin: 0 }}>
               <ApiOutlined /> {ctxResolved.value}
@@ -285,7 +278,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
     }
     case 'select':
       return (
-        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} help={field.help}>
+        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} extra={notesOf(field)}>
           <Select disabled={disabledProp}>
             {(field as any).options
               // Options can declare `capability: "certManager" | "externalSecrets"` so the
@@ -303,7 +296,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       );
     case 'number':
       return (
-        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} help={field.help}>
+        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} extra={notesOf(field)}>
           <InputNumber style={{ width: '100%' }} disabled={disabledProp}
             min={(field as any).min} max={(field as any).max} />
         </Form.Item>
@@ -314,7 +307,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       return wrapLinked(
         <Form.Item name={nameParts} valuePropName="checked" style={{ marginBottom: 8 }}
           validateStatus={(field as any).error ? 'error' : (field as any).warning ? 'warning' : undefined}
-          help={(field as any).error ?? (field as any).warning ?? field.help}>
+          help={(field as any).error ?? (field as any).warning} extra={notesOf(field)}>
           <Checkbox disabled={disabledProp}>{field.label}<MoreHelpIcon field={field as any} /></Checkbox>
         </Form.Item>
       );
@@ -322,7 +315,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       // Reusable Trino catalogs (ids). The backend snapshots the selected catalogs' properties into
       // the release values at deploy time, so the value never carries the properties themselves.
       return (
-        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} help={field.help}>
+        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} extra={notesOf(field)}>
           <TrinoCatalogSelect disabled={disabledProp} />
         </Form.Item>
       );
@@ -334,7 +327,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       // than a single scalar (e.g. extra Trino catalogs as plain .properties sections), so the
       // content is deliberately NOT interpreted here.
       return (
-        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} help={field.help}>
+        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={rules} extra={notesOf(field)}>
           <Input.TextArea
             disabled={disabledProp}
             rows={(field as any).rows || 10}
@@ -347,8 +340,8 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
     case 'string':
     default: {
       // `resourceCheck`: compare the value with the limit in another field (e.g. a Java heap against the pod memory
-      // limit), re-checked whenever that limit changes. Its help goes under the input: antd's `help` would hide
-      // the check's error message. The same for a `pattern`, whose `validationHint` is that message.
+      // limit), re-checked whenever that limit changes. Its error, like a `pattern`'s `validationHint`, shows under
+      // the input; the field's help stays behind the ⓘ.
       const check = field.resourceCheck;
       const limitParts = check?.limitField ? toNameParts(check.limitField) : undefined;
       const checkRules: Rule[] = check && limitParts ? [{
@@ -369,11 +362,9 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
         });
       }
       const dependencies = [...(limitParts ? [limitParts] : []), ...unlessParts];
-      const helpProps = dependencies.length
-        ? { extra: field.help, dependencies }
-        : field.pattern ? { extra: field.help } : { help: field.help };
       return (
-        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={[...rules, ...checkRules]} {...helpProps}>
+        <Form.Item name={nameParts} label={field.label} tooltip={moreHelpTooltip(field as any)} rules={[...rules, ...checkRules]}
+          extra={notesOf(field)} dependencies={dependencies.length ? dependencies : undefined}>
           <Input
             disabled={disabledProp}
             placeholder={field.placeholder}

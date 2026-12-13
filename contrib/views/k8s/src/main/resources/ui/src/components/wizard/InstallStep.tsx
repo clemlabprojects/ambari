@@ -299,8 +299,7 @@ const InstallStep: React.FC<InstallStepProps> = ({
   const authCascade = resolveAuthCascade(definition, chosenProfileMode);
   const cascadedChartFields = applyAuthCascadeToFields(chartFields, authCascade);
   // Fields whose behaviour depends on the selected Platform Context — i.e. a field named
-  // as the `when` trigger of a requiresContext rule (e.g. atlasFederation.enabled). We give
-  // these a light accent + a cue so the operator sees the toggle⇄context dependency.
+  // as the `when` trigger of a requiresContext rule (e.g. atlasFederation.enabled).
   const contextLinkedFields = new Set<string>(
     ((definition as any)?.requiresContext || [])
       .map((r: any) => r?.when)
@@ -332,7 +331,7 @@ const InstallStep: React.FC<InstallStepProps> = ({
           <>
             {!embedded && <Typography.Title level={4}>Chart Configuration</Typography.Title>}
             {/* Verbose TLS / auth-cascade explanatory alerts removed — the TLS mode + auth
-                field are still pre-selected/locked server-side; the inline field help covers it
+                field are still pre-selected/locked server-side; the note under the field covers it
                 without a wall of warning text at the top of every step-3 view. The actionable
                 mismatch warning below is kept. */}
             {cascadeMismatch && !embedded && (
