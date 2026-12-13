@@ -1095,6 +1095,11 @@ def _create_ranger_ozone_policy(access_id, volume_name, bucket_name):
     Logger.warning("Skipping Ranger Ozone policy; Ranger URL/service/credentials are incomplete.")
     return
 
+  # Every S3 request first reads the volume the buckets live in: without it Ozone refuses the identity before it
+  # looks at the bucket ("doesn't have READ permission to access volume"), whatever the bucket's policy says.
+  _ensure_ranger_ozone_volume_read(policy_url, service_name, admin_user, admin_password, volume_name,
+                                   _ranger_user_name(access_id))
+
   policy_name = "polaris-ozone-{0}-{1}-{2}".format(volume_name, bucket_name, access_id).replace("/", "_")
   lookup_url = "{0}/service/public/v2/api/policy?serviceName={1}&policyName={2}".format(
     policy_url,
@@ -1287,6 +1292,63 @@ def _ozone_bucket_uri(volume_name, bucket_name):
   if om_service_id:
     return "o3://{0}/{1}/{2}".format(om_service_id, volume_name, bucket_name)
   return "/{0}/{1}".format(volume_name, bucket_name)
+
+
+def _ensure_ranger_ozone_volume_read(policy_url, service_name, admin_user, admin_password, volume_name, user_name):
+  """Lets user_name read and list the volume itself (not its buckets) in Ranger's Ozone service. Ranger allows one
+  policy per resource, and the Ozone service already has one on the S3 volume for its service users: the user is
+  added to that policy, in an item of its own; a policy is created only when the volume has none."""
+  _ensure_ranger_user(policy_url, admin_user, admin_password, user_name)
+  list_url = "{0}/service/public/v2/api/service/{1}/policy".format(policy_url, urllib.parse.quote(service_name, safe=""))
+  status, policies = _ranger_http("GET", list_url, admin_user, admin_password)
+  if status != 200 or not isinstance(policies, list):
+    raise Fail("Failed to read the policies of Ranger service '{0}'. HTTP status={1}: {2}".format(
+      service_name, status, policies))
+
+  wanted = ["read", "list"]
+  for policy in policies:
+    resources = policy.get("resources") or {}
+    volume = resources.get("volume") or {}
+    if (policy.get("policyType", 0) != 0 or not policy.get("isEnabled", True) or list(resources.keys()) != ["volume"]
+        or volume.get("isExcludes") or volume_name not in (volume.get("values") or [])):
+      continue
+    granted = set()
+    for item in policy.get("policyItems") or []:
+      if user_name in (item.get("users") or []):
+        granted.update(a.get("type") for a in item.get("accesses") or [] if a.get("isAllowed", True))
+    if "all" in granted or set(wanted).issubset(granted):
+      Logger.info("Ranger Ozone policy '{0}' already lets '{1}' read volume '{2}'.".format(
+        policy.get("name"), user_name, volume_name))
+      return
+    policy.setdefault("policyItems", []).append({
+      "users": [user_name], "groups": [],
+      "accesses": [{"type": t, "isAllowed": True} for t in wanted],
+      "delegateAdmin": False
+    })
+    update_url = "{0}/service/public/v2/api/policy/{1}".format(policy_url, policy.get("id"))
+    put_status, put_payload = _ranger_http("PUT", update_url, admin_user, admin_password, json_body=policy)
+    if put_status not in (200, 201, 204):
+      raise Fail("Failed to add '{0}' to Ranger Ozone policy '{1}'. HTTP status={2}: {3}".format(
+        user_name, policy.get("name"), put_status, put_payload))
+    Logger.info("Added '{0}' (read, list) to Ranger Ozone policy '{1}' on volume '{2}'.".format(
+      user_name, policy.get("name"), volume_name))
+    return
+
+  body = {
+    "service": service_name,
+    "name": "KDPS: read S3 volume {0}".format(volume_name),
+    "description": "KDPS: the S3 identities of releases read the volume their buckets live in.",
+    "isEnabled": True, "isAuditEnabled": True, "policyType": 0,
+    "resources": {"volume": {"values": [volume_name], "isExcludes": False, "isRecursive": False}},
+    "policyItems": [{"users": [user_name], "groups": [],
+                     "accesses": [{"type": t, "isAllowed": True} for t in wanted], "delegateAdmin": False}]
+  }
+  status, payload = _ranger_http("POST", "{0}/service/public/v2/api/policy".format(policy_url), admin_user,
+                                 admin_password, json_body=body)
+  if status not in (200, 201, 204):
+    raise Fail("Failed to create the Ranger Ozone policy on volume '{0}' for '{1}'. HTTP status={2}: {3}".format(
+      volume_name, user_name, status, payload))
+  Logger.info("Created a Ranger Ozone policy letting '{0}' read volume '{1}'.".format(user_name, volume_name))
 
 
 def _ensure_ranger_user(policy_url, admin_user, admin_password, user_name):
