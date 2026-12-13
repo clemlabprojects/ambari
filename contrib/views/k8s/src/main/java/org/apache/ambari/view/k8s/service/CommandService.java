@@ -71,6 +71,7 @@ import org.slf4j.LoggerFactory;
 import javax.ws.rs.core.MultivaluedMap;
 import java.lang.reflect.Type;
 import java.net.URI;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -87,6 +88,7 @@ import java.util.List;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Base64;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -226,6 +228,11 @@ public class CommandService {
      * can name accounts the same on every run.
      */
     java.util.function.Supplier<String> tagSyncInstance;
+    /**
+     * Assembles the CAs of a release's own truststore, which its Ranger plugin's truststore also holds (see
+     * {@link #writeRangerPluginTruststore}); package-private so tests, which have no Ambari CA, can replace it.
+     */
+    java.util.function.Supplier<TrustBundleService> trustBundles = this::newTrustBundleService;
     /**
      * Tells whether a keytab still logs its principal in to the KDC, before a stored keytab is reused or copied;
      * package-private so tests, which have no KDC, can replace it.
@@ -3210,6 +3217,127 @@ public class CommandService {
         return annotations;
     }
 
+    private TrustBundleService newTrustBundleService() {
+        return new TrustBundleService(ctx, kubernetesService);
+    }
+
+    /**
+     * Writes the truststore of a release's Ranger plugin (the {@code ranger-admin-truststore} entry of service.json):
+     * the Ambari server truststore as it is, with every CA of the release's own truststore and the external Ranger's
+     * CAs added, in the Ambari truststore's type and under its password, which the plugin's credential provider holds
+     * (see {@link TrustBundleService#pluginTruststore} for why the release's CAs are in it). A redeploy that names no
+     * truststore takes the ones recorded for the release. The Secret is written only when the certificates it holds
+     * change; a running release whose plugin truststore changed is flagged for a restart, which a deploy makes once
+     * Helm has applied it, and which follows a reapply at the release's next Resync / restart.
+     *
+     * @param deploy whether this is a deploy, rather than a reapply of the Ranger configuration alone
+     * @return what the operator is told in the operation log
+     */
+    private List<String> writeRangerPluginTruststore(HelmDeployRequest request, String secretName, String fileKey,
+                                                     Map<String, String> objectLabels,
+                                                     List<java.security.cert.X509Certificate> externalRangerCas,
+                                                     AmbariAliasResolver aliasResolver, boolean deploy)
+            throws Exception {
+        String namespace = request.getNamespace();
+        String release = request.getReleaseName();
+        String path = ctx.getAmbariProperty("ssl.trustStore.path");
+        String type = Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.type"))
+                .filter(s -> !s.isBlank()).orElse("JKS");
+        char[] password = aliasResolver.resolve(ctx,
+                Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.password")).orElse(""));
+        io.fabric8.kubernetes.api.model.Secret current = kubernetesService.getSecret(namespace, secretName);
+
+        List<String> notes = new ArrayList<>();
+        List<java.security.cert.X509Certificate> add = new ArrayList<>();
+        List<String> refs = request.getTruststoreRefs();
+        if (refs == null) {
+            try {
+                refs = releases().truststoreRefs(namespace, release);
+            } catch (Exception e) {
+                LOG.warn("Could not read the recorded truststores of {}/{}: {}", namespace, release, e.toString());
+            }
+        }
+        try {
+            add.addAll(trustBundles.get().releaseCas(namespace, refs));
+        } catch (RuntimeException e) {
+            LOG.warn("Ranger truststore of {}/{}: the CAs of the release truststore could not be assembled: {}",
+                    namespace, release, e.toString());
+            if (current != null) {
+                notes.add("The Ranger plugin truststore " + namespace + "/" + secretName + " was left as it was: the"
+                        + " CAs of the release's truststore could not be read (" + e.getMessage() + ").");
+                return notes;
+            }
+        }
+        add.addAll(externalRangerCas);
+
+        java.security.KeyStore base = java.security.KeyStore.getInstance(type);
+        if (path != null && !path.isBlank()) {
+            try (InputStream in = java.nio.file.Files.newInputStream(java.nio.file.Paths.get(path))) {
+                base.load(in, password);
+            }
+        } else {
+            base.load(null, password);
+        }
+        byte[] store = TrustBundleService.pluginTruststore(base, add, password);
+        java.security.KeyStore built = java.security.KeyStore.getInstance(type);
+        built.load(new java.io.ByteArrayInputStream(store), password);
+        Set<String> wanted = TrustBundleService.fingerprints(built);
+        String caPem = externalRangerCas.isEmpty() ? null
+                : org.apache.ambari.view.k8s.utils.TlsChainCapture.toPem(externalRangerCas);
+
+        if (current != null && sameRangerPluginTruststore(current, fileKey, type, password, wanted, caPem)) {
+            LOG.info("Ranger truststore {}/{} unchanged ({} certificate(s))", namespace, secretName, wanted.size());
+            return notes;
+        }
+        Map<String, byte[]> data = new LinkedHashMap<>();
+        data.put(fileKey, store);
+        if (caPem != null) {
+            data.put("ca.crt", caPem.getBytes(StandardCharsets.UTF_8));
+        }
+        Map<String, String> labels = new LinkedHashMap<>();
+        labels.put("managed-by", "ambari-k8s-view");
+        labels.put("component", "ambari-truststore");
+        labels.putAll(objectLabels);
+        Map<String, String> extra = new LinkedHashMap<>();
+        extra.put("clemlab.com/keystore-type", type);
+        List<java.security.cert.X509Certificate> certs = WebHookConfigurationService.extractX509FromTrustStore(built);
+        extra.put("clemlab.com/not-after", WebHookConfigurationService.earliestExpiry(certs).toString());
+        kubernetesService.createOrUpdateOpaqueSecret(namespace, secretName, data, labels,
+                rangerObjectAnnotations(labels, namespace, extra));
+        LOG.info("Wrote Ranger truststore {}/{} ({} certificate(s))", namespace, secretName, wanted.size());
+        if (current != null) {
+            markRestartRequired(namespace, release);
+            notes.add("The Ranger plugin truststore of " + namespace + "/" + release + " changed: "
+                    + (deploy ? "its pods are restarted once the deploy is applied, so they use it."
+                    : "restart the release (Resync / restart) so its pods use it."));
+        }
+        return notes;
+    }
+
+    /**
+     * Whether a Ranger plugin truststore Secret already holds exactly these certificates (and this external Ranger CA
+     * PEM, {@code null} for none), readable with this type and password.
+     */
+    static boolean sameRangerPluginTruststore(io.fabric8.kubernetes.api.model.Secret secret, String fileKey,
+                                              String type, char[] password, Set<String> wanted, String caPem) {
+        Map<String, String> data = secret.getData();
+        if (data == null || data.get(fileKey) == null) {
+            return false;
+        }
+        try {
+            String storedCa = data.get("ca.crt") == null ? null
+                    : new String(Base64.getDecoder().decode(data.get("ca.crt")), StandardCharsets.UTF_8);
+            if (!Objects.equals(storedCa, caPem)) {
+                return false;
+            }
+            java.security.KeyStore held = java.security.KeyStore.getInstance(type);
+            held.load(new java.io.ByteArrayInputStream(Base64.getDecoder().decode(data.get(fileKey))), password);
+            return TrustBundleService.fingerprints(held).equals(wanted);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /**
      * The Ranger plugin objects the deployed values of a release still mount although they are not its own: those an
      * earlier version shared by every release of the namespace. They stay mounted until the release is upgraded,
@@ -3685,25 +3813,42 @@ public class CommandService {
                     }
 
                     String truststorePath = ctx.getAmbariProperty("ssl.trustStore.path");
-                    if (truststorePath != null && !truststorePath.isBlank()) {
+                    boolean ambariTruststore = truststorePath != null && !truststorePath.isBlank();
+                    List<java.security.cert.X509Certificate> externalRangerCas = new ArrayList<>();
+                    if (externalRangerUrl != null && externalRangerUrl.startsWith("https://")) {
+                        // The Ambari truststore only knows the hosting cluster's CA. An external Ranger
+                        // needs its own: the PEM the operator put on the context (ranger.caCert), or, failing
+                        // that, the chain the server presents — pinned at first contact and logged, so it
+                        // is a conscious trust decision rather than a silent one.
                         try {
-                            String truststoreType = Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.type"))
-                                    .filter(s -> !s.isBlank()).orElse("JKS");
+                            String pem = rangerCtx.getResolvedFields() != null ? rangerCtx.getResolvedFields().get("ranger.caCert") : null;
+                            if (pem != null && !pem.isBlank()) {
+                                externalRangerCas.addAll(org.apache.ambari.view.k8s.utils.TlsChainCapture.parsePem(pem));
+                                LOG.info("Ranger truststore for '{}': adding {} certificate(s) from the context's ranger.caCert", rangerRepositoryName, externalRangerCas.size());
+                            } else {
+                                externalRangerCas.addAll(org.apache.ambari.view.k8s.utils.TlsChainCapture.fetchChain(externalRangerUrl));
+                                LOG.warn("Ranger truststore for '{}': no ranger.caCert on the context; trusting the {} certificate(s) presented by {}. Pin the CA on the context to make this explicit.",
+                                        rangerRepositoryName, externalRangerCas.size(), externalRangerUrl);
+                            }
+                        } catch (Exception ex) {
+                            externalRangerCas.clear();
+                            LOG.warn("Ranger truststore for '{}': could not add the external Ranger CA: {}", rangerRepositoryName, ex.toString());
+                        }
+                    }
+                    if ((ambariTruststore || !externalRangerCas.isEmpty())
+                            && helmValuesFileValue != null && !helmValuesFileValue.isBlank()) {
+                        try {
+                            rangerAuditWarnings.addAll(writeRangerPluginTruststore(request, name, helmValuesFileValue,
+                                    objectLabels, externalRangerCas, aliasResolver, pluginConfigWrites != null));
+                        } catch (Exception ex) {
+                            LOG.warn("Failed to provision Ranger admin truststore: {}", ex.toString());
+                        }
+                    }
+                    if (ambariTruststore) {
+                        try {
                             String truststorePassProp = Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.password"))
                                     .orElse("");
                             char[] truststorePass = aliasResolver.resolve(ctx, truststorePassProp);
-                            if (helmValuesFileValue != null && !helmValuesFileValue.isBlank()) {
-                                kubernetesService.ensureOrRotateTruststoreSecretFromLocalFile(
-                                        request.getNamespace(),
-                                        name,
-                                        truststorePath,
-                                        truststoreType,
-                                        truststorePass,
-                                        helmValuesFileValue,
-                                        365,
-                                        objectLabels
-                                );
-                            }
                             if (helmValuesPasswordSecretValue != null && !helmValuesPasswordSecretValue.isBlank()
                                     && helmValuesPasswordValue != null && !helmValuesPasswordValue.isBlank()) {
                                 kubernetesService.createOrUpdateOpaqueSecret(
@@ -3717,38 +3862,7 @@ public class CommandService {
                                 );
                             }
                         } catch (Exception ex) {
-                            LOG.warn("Failed to provision Ranger admin truststore: {}", ex.toString());
-                        }
-                    }
-                    if (externalRangerUrl != null && externalRangerUrl.startsWith("https://")) {
-                        // The Ambari truststore only knows the hosting cluster's CA. An external Ranger
-                        // needs its own: the PEM the operator put on the context (ranger.caCert), or, failing
-                        // that, the chain the server presents — pinned at first contact and logged, so it
-                        // is a conscious trust decision rather than a silent one.
-                        try {
-                            String pem = rangerCtx.getResolvedFields() != null ? rangerCtx.getResolvedFields().get("ranger.caCert") : null;
-                            java.util.List<java.security.cert.X509Certificate> extra = new java.util.ArrayList<>();
-                            if (pem != null && !pem.isBlank()) {
-                                extra.addAll(org.apache.ambari.view.k8s.utils.TlsChainCapture.parsePem(pem));
-                                LOG.info("Ranger truststore for '{}': adding {} certificate(s) from the context's ranger.caCert", rangerRepositoryName, extra.size());
-                            } else {
-                                extra.addAll(org.apache.ambari.view.k8s.utils.TlsChainCapture.fetchChain(externalRangerUrl));
-                                LOG.warn("Ranger truststore for '{}': no ranger.caCert on the context; trusting the {} certificate(s) presented by {}. Pin the CA on the context to make this explicit.",
-                                        rangerRepositoryName, extra.size(), externalRangerUrl);
-                            }
-                            if (!extra.isEmpty() && helmValuesFileValue != null && !helmValuesFileValue.isBlank()) {
-                                String tsPath = ctx.getAmbariProperty("ssl.trustStore.path");
-                                String tsType = Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.type")).filter(x -> !x.isBlank()).orElse("JKS");
-                                char[] tsPass = aliasResolver.resolve(ctx, Optional.ofNullable(ctx.getAmbariProperty("ssl.trustStore.password")).orElse(""));
-                                byte[] merged = org.apache.ambari.view.k8s.utils.TlsChainCapture.mergeIntoTruststore(tsPath, tsType, tsPass, extra);
-                                Map<String, byte[]> data = new LinkedHashMap<>();
-                                data.put(helmValuesFileValue, merged);
-                                data.put("ca.crt", org.apache.ambari.view.k8s.utils.TlsChainCapture.toPem(extra).getBytes(StandardCharsets.UTF_8));
-                                kubernetesService.createOrUpdateOpaqueSecret(request.getNamespace(), name, data,
-                                        objectLabels, rangerObjectAnnotations(objectLabels, request.getNamespace(), null));
-                            }
-                        } catch (Exception ex) {
-                            LOG.warn("Ranger truststore for '{}': could not add the external Ranger CA: {}", rangerRepositoryName, ex.toString());
+                            LOG.warn("Failed to provision Ranger admin truststore password: {}", ex.toString());
                         }
                     }
                     doCreation = false;

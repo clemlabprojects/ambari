@@ -300,6 +300,55 @@ public class TrustBundleService {
         }
     }
 
+    /**
+     * The CAs of the release's own truststore ({@code <release>-truststore}), as {@link #provisionReleaseTruststore}
+     * assembles them, for the truststore of the release's Ranger plugin: see {@link #pluginTruststore}.
+     *
+     * @throws IllegalStateException when a selected truststore cannot be read
+     */
+    public List<X509Certificate> releaseCas(String namespace, List<String> truststoreRefs) {
+        return assemble(truststoreRefs, namespace, null).certs();
+    }
+
+    /**
+     * The truststore of a release's Ranger plugin: {@code base} (the Ambari server truststore, loaded) with every
+     * certificate of {@code add} it does not hold yet, under an alias made from its fingerprint, stored in
+     * {@code base}'s type under {@code password}. Nothing of {@code base} is removed.
+     *
+     * <p>The CAs of the release's own truststore belong in it: once Ranger's Solr audit writer connects, it makes an
+     * SSL context built from the plugin's truststore the JVM's default one (Ranger 2.9.0
+     * {@code SolrAuditDestination.connect}), so anything else in the process that relies on the default, such as
+     * Trino's LDAP group provider, then trusts only this file, not {@code -Djavax.net.ssl.trustStore}.</p>
+     */
+    static byte[] pluginTruststore(KeyStore base, List<X509Certificate> add, char[] password) throws Exception {
+        Set<String> held = fingerprints(base);
+        for (X509Certificate c : add) {
+            String fp = fingerprintHex(c);
+            if (held.add(fp)) {
+                base.setCertificateEntry("kdps-ca-" + fp.substring(0, 16), c);
+            }
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        base.store(out, password);
+        return out.toByteArray();
+    }
+
+    /** The SHA-256 fingerprints (hex) of every certificate a keystore holds. */
+    static Set<String> fingerprints(KeyStore ks) throws Exception {
+        Set<String> out = new java.util.TreeSet<>();
+        for (java.util.Enumeration<String> e = ks.aliases(); e.hasMoreElements(); ) {
+            java.security.cert.Certificate c = ks.getCertificate(e.nextElement());
+            if (c != null) {
+                out.add(fingerprintHex(c));
+            }
+        }
+        return out;
+    }
+
+    private static String fingerprintHex(java.security.cert.Certificate c) throws Exception {
+        return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(c.getEncoded()));
+    }
+
     /** Convenience for callers that only need the PEM bundle (e.g. a per-service ca.crt). */
     public String assembleCaPem(List<String> truststoreRefs) {
         return assemble(truststoreRefs).caPem();

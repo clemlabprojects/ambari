@@ -48,7 +48,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -94,10 +93,21 @@ class CommandServiceRangerObjectNamesTest {
         k8s = mock(KubernetesService.class);
         service = new CommandService(ctx, mock(HelmService.class), k8s);
         service.startupSweep.get(30, TimeUnit.SECONDS);
-        // The Ambari truststore the plugin objects are made from; the mocked cluster never reads the file.
+        // The Ambari truststore the plugin objects are made from.
+        java.security.KeyStore ambariTruststore = java.security.KeyStore.getInstance("JKS");
+        ambariTruststore.load(null, null);
+        ambariTruststore.setCertificateEntry("ambari-server", WebHookConfigurationService.parsePemCertificates(
+                org.apache.ambari.view.k8s.utils.TestCertificates.caPem("CN=Ambari Server CA")).get(0));
+        try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(tmp.resolve("truststore.jks"))) {
+            ambariTruststore.store(out, "changeit".toCharArray());
+        }
         doReturn(tmp.resolve("truststore.jks").toString()).when(ctx).getAmbariProperty("ssl.trustStore.path");
         doReturn("JKS").when(ctx).getAmbariProperty("ssl.trustStore.type");
         doReturn("changeit").when(ctx).getAmbariProperty("ssl.trustStore.password");
+        // The release truststore's CAs, which the plugin's truststore also holds.
+        TrustBundleService releaseCas = mock(TrustBundleService.class);
+        doReturn(List.of()).when(releaseCas).releaseCas(anyString(), any());
+        service.trustBundles = () -> releaseCas;
 
         ranger = new FakeRangerAdmin();
         service.tagSyncAccounts = new TagSyncRangerAccountTest.MemoryRecords();
@@ -198,8 +208,11 @@ class CommandServiceRangerObjectNamesTest {
             Map<String, String> releaseLabels = Map.of("managed-by", "ambari-k8s-view",
                     "app.kubernetes.io/instance", release, "app.kubernetes.io/managed-by", "ambari-k8s-view",
                     "ambari.clemlab.com/release", release);
-            verify(k8s).ensureOrRotateTruststoreSecretFromLocalFile(eq(NS), eq(release + "-ranger-admin-truststore"),
-                    anyString(), eq("JKS"), any(char[].class), eq("truststore.jks"), anyInt(), eq(releaseLabels));
+            ArgumentCaptor<Map<String, String>> truststoreLabels = labelsCaptor();
+            verify(k8s).createOrUpdateOpaqueSecret(eq(NS), eq(release + "-ranger-admin-truststore"), anyMap(),
+                    truststoreLabels.capture(), anyMap());
+            assertTrue(truststoreLabels.getValue().entrySet().containsAll(releaseLabels.entrySet()),
+                    String.valueOf(truststoreLabels.getValue()));
             verify(k8s).createOrUpdateOpaqueSecret(eq(NS), eq(release + "-ranger-admin-ts-pass"), eq("password"),
                     any(byte[].class), eq(releaseLabels),
                     eq(Map.of("ambari.clemlab.com/release-namespace", NS)), eq(Boolean.TRUE));
@@ -224,8 +237,8 @@ class CommandServiceRangerObjectNamesTest {
         for (String shared : List.of("ranger-trino-security", "ranger-trino-audit", "ranger-policymgr-ssl")) {
             verify(k8s, never()).createOrUpdateConfigMap(eq(NS), eq(shared), anyMap(), anyMap(), anyMap());
         }
-        verify(k8s, never()).ensureOrRotateTruststoreSecretFromLocalFile(eq(NS), eq("ranger-admin-truststore"),
-                anyString(), anyString(), any(char[].class), anyString(), anyInt(), any());
+        verify(k8s, never()).createOrUpdateOpaqueSecret(eq(NS), eq("ranger-admin-truststore"), anyMap(), any(),
+                any());
         verify(k8s, never()).createOrUpdateOpaqueSecret(eq(NS), eq("ranger-trino-plugin-credential-provider"),
                 anyString(), any(byte[].class), any(), any(), any());
         verify(k8s, never()).createOrUpdateOpaqueSecret(eq(NS), eq("ranger-admin-ts-pass"),
