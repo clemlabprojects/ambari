@@ -52,10 +52,14 @@ import RangerPolicyModal from '../components/common/RangerPolicyModal';
 import TrinoAutoscalingModal from '../components/common/TrinoAutoscalingModal';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import { askOutdatedServiceRestarts } from '../components/common/outdatedServices';
+import { showRefusal } from '../components/common/refusalDialog';
 import { atlasFixRestartOffered } from './atlasFederationAuth';
 import './Page.css';
 import { startVisibleInterval } from '../utils/visibleInterval';
 
+
+/** What a release left without any source of people's groups shows (the server records it at its deploy). */
+const NO_GROUP_SOURCE = 'This release has no source of groups: rules given to a group match nobody';
 const { Title, Text } = Typography;
 const { Search } = Input;
 
@@ -164,6 +168,9 @@ const HelmReleasesPage: React.FC = () => {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | undefined>(undefined);
   const [rollingBackRevision, setRollingBackRevision] = useState<number | undefined>(undefined);
+  // Why the last rollback picked in the history dialog did not happen: shown in the dialog, where the revision was
+  // picked, until another one is picked or the dialog is closed.
+  const [rollbackRefusal, setRollbackRefusal] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     /**
@@ -374,7 +381,8 @@ const HelmReleasesPage: React.FC = () => {
           message.success('Security refresh submitted');
         }
       } catch (e: any) {
-        message.error(e?.message || 'Failed to refresh security profile');
+        // A refusal names what to change and where: it stays on screen until the operator closes it.
+        showRefusal(`Security refresh of ${release.name} not started`, e, 'Failed to refresh security profile');
       } finally {
         hide();
       }
@@ -415,7 +423,8 @@ const HelmReleasesPage: React.FC = () => {
         message.success('Resync submitted');
       }
     } catch (e: any) {
-      message.error(e?.message || 'Failed to resync release');
+      // A refusal names what to change and where: it stays on screen until the operator closes it.
+      showRefusal(`Resync of ${release.name} not started`, e, 'Failed to resync release');
     } finally {
       hide();
     }
@@ -668,6 +677,7 @@ const HelmReleasesPage: React.FC = () => {
     setHistoryModalRelease(release);
     setHistoryEntries([]);
     setHistoryError(undefined);
+    setRollbackRefusal(undefined);
     setHistoryLoading(true);
     try {
       const entries = await getReleaseHistory(release.namespace, release.name, release.kubernetesCluster);
@@ -687,15 +697,22 @@ const HelmReleasesPage: React.FC = () => {
    */
   const performRollbackToRevision = useCallback(async (release: HelmRelease, revision: number) => {
     setRollingBackRevision(revision);
+    setRollbackRefusal(undefined);
     try {
+      // A rollback the platform refuses (a revision reading a directory for groups the profile no longer gives) is
+      // refused before the protected-cluster confirmation is asked, and said in this dialog, not in a passing toast.
       const done = await confirmingProtectedCluster((confirm) =>
         rollbackReleaseToRevision(release.namespace, release.name, revision, release.kubernetesCluster, confirm));
       if (done === CANCELLED) return;
       message.success(`Rolled back ${release.name} to revision ${revision}`);
       setHistoryModalRelease(null);
+      // What the rollback changed in the release's source of groups (a directory taken away, no source left).
+      if (done && typeof done === 'object' && (done as any).notice) {
+        Modal.warning({ title: `${release.name}: revision ${revision}`, content: String((done as any).notice) });
+      }
       void refreshReleaseStatus(release, { notifyOnError: false });
     } catch (e: any) {
-      message.error(e?.message || 'Failed to roll back release');
+      setRollbackRefusal(`Revision ${revision} was not rolled back to: ${e?.message || 'the rollback failed'}`);
     } finally {
       setRollingBackRevision(undefined);
     }
@@ -1330,6 +1347,7 @@ const HelmReleasesPage: React.FC = () => {
             if (combined.staleGeneration) extraTags.push(<Tag key="reconciling" color="blue">Reconciling</Tag>);
             if (combined.restartRequired && combined.serviceKey) extraTags.push(<Tag key="restart" color="orange">Restart required</Tag>);
             if (combined.securityProfileStale) extraTags.push(<Tag key="security" color="orange">Security refresh</Tag>);
+            if (combined.noGroupSource) extraTags.push(<Tooltip key="no-groups" title={NO_GROUP_SOURCE}><Tag color="red">No source of groups</Tag></Tooltip>);
             // How the release reaches the cluster, and for a GitOps profile where it stands in Git.
             const by = deployedBy(combined);
             extraTags.push(<Tooltip key="deployed-by" title={by.mark.label === 'Git · Flux' && fluxTip ? fluxTip : by.mark.tip}><Tag color={by.mark.color}>{by.mark.label}</Tag></Tooltip>);
@@ -1579,6 +1597,13 @@ const HelmReleasesPage: React.FC = () => {
                       ) : null}
                     </Descriptions>
 
+                    {rel.noGroupSource ? (
+                      <Alert type="warning" showIcon style={{ marginTop: 12 }} message={NO_GROUP_SOURCE}
+                        description={rel.securityProfile
+                          ? `Fill the directory for groups of its security profile '${rel.securityProfile}' (Global Security page), or give it groups through the chart's own values, then deploy it again.`
+                          : "It has no security profile: give it one with a directory for groups (Upgrade / Config, 'Upgrade – General' step), or groups through the chart's own values, then deploy it again."} />
+                    ) : null}
+
                     {/* Endpoints — the reachable URLs (Route on OpenShift, Ingress/LB on k8s) */}
                     <div>
                       <Text strong>Endpoints</Text>
@@ -1656,13 +1681,17 @@ const HelmReleasesPage: React.FC = () => {
             <Modal
               title={`Revision history — ${historyModalRelease?.namespace || ''}/${historyModalRelease?.name || ''}`}
               open={!!historyModalRelease}
-              onCancel={() => setHistoryModalRelease(null)}
-              footer={<Button onClick={() => setHistoryModalRelease(null)}>Close</Button>}
+              onCancel={() => { setHistoryModalRelease(null); setRollbackRefusal(undefined); }}
+              footer={<Button onClick={() => { setHistoryModalRelease(null); setRollbackRefusal(undefined); }}>Close</Button>}
               width={820}
             >
               {historyModalRelease && rollbackHeldInGit(historyModalRelease) ? (
                 <Alert type="info" showIcon style={{ marginBottom: 12 }}
                   message="Read-only: this release is deployed with Flux GitOps" description={ROLLBACK_IN_GIT} />
+              ) : null}
+              {rollbackRefusal ? (
+                <Alert type="error" showIcon closable style={{ marginBottom: 12 }} message={rollbackRefusal}
+                  onClose={() => setRollbackRefusal(undefined)} />
               ) : null}
               {historyError ? (
                 <Text type="danger">{historyError}</Text>

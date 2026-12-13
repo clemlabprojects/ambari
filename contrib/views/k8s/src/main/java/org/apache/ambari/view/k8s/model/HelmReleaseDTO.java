@@ -44,6 +44,8 @@ public class HelmReleaseDTO {
     public boolean restartRequired;
     public String securityProfile;
     public boolean securityProfileStale;
+    /** The last deploy left the release without any source of people's groups: rules given to a group match nobody. */
+    public boolean noGroupSource;
     public String message;
     public String lastAppliedRevision;
     public String lastAttemptedRevision;

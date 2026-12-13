@@ -72,6 +72,14 @@
 
     { "name": "tls.truststoreSecret", "displayName": "Truststore Secret", "type": "string", "modes": ["tls", "ldap", "ad", "oidc", "none"], "helmPath": "global.security.tls.truststore.truststoreSecret" },
     { "name": "tls.truststoreKey", "displayName": "Truststore Key", "type": "string", "modes": ["tls", "ldap", "ad", "oidc", "none"], "helmPath": "global.security.tls.truststore.truststoreKey" },
-    { "name": "tls.truststorePasswordKey", "displayName": "Truststore Password Key", "type": "string", "modes": ["tls", "ldap", "ad", "oidc", "none"], "helmPath": "global.security.tls.truststore.truststorePasswordKey" }
+    { "name": "tls.truststorePasswordKey", "displayName": "Truststore Password Key", "type": "string", "modes": ["tls", "ldap", "ad", "oidc", "none"], "helmPath": "global.security.tls.truststore.truststorePasswordKey" },
+
+    { "name": "groupDirectory.sameAsSignIn", "displayName": "Same directory as sign-in", "description": "Trino reads people's groups from this profile's LDAP sign-in directory (it needs a bind account, a user base DN and a filter holding {0}). Off: the fields below, or no directory.", "type": "boolean", "modes": ["ldap"] },
+    { "name": "groupDirectory.url", "displayName": "Directory URL", "description": "ldaps://host:636, or ldap://host:389 (Trino then sends the bind password unencrypted: it does not use StartTLS).", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.bindDn", "displayName": "Bind DN", "description": "Account that reads people's groups, e.g. uid=reader,cn=users,cn=accounts,dc=example,dc=com", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.bindPassword", "displayName": "Bind Password", "type": "password", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.userBaseDn", "displayName": "User Base DN", "description": "Where the people are, e.g. cn=users,cn=accounts,dc=example,dc=com", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.userSearchFilter", "displayName": "User Search Filter", "description": "Must contain {0}, the user name, e.g. (uid={0})", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.groupNameAttribute", "displayName": "Group Name Attribute", "description": "Attribute that names a group. cn when empty.", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] }
   ]
 }

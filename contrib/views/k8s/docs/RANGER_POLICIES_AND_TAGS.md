@@ -214,29 +214,87 @@ the Ambari API overrides the choice.
 
 ### A person's groups in Trino
 
-Trino has no group provider in a KDPS release, so it knows no group of the person who signs in. The release's
-Ranger plugin takes the groups from Ranger itself instead: `ranger.plugin.trino.use.rangerGroups=true` and
-`ranger.plugin.trino.use.only.rangerGroups=true` in `ranger-trino-security.xml`. The plugin downloads Ranger's user
-store (the users and groups Ranger Usersync reads from the directory) beside its policies, and a person's groups are
-those Ranger has for that user name, and only those. Rules given to a group (access, row filter, mask, tag rules)
-then apply in Trino as they do in Hive, with the groups Ranger shows. A Kerberized plugin downloads the store from
-Ranger's secure endpoint: KDPS names the plugin's account in the Ranger service's `userstore.download.auth.users`,
-next to `policy.download.auth.users`. This fails closed: until the plugin has the store (Ranger unreachable, the
-download refused, a Ranger older than 2.5 that has no such store), a person has no group, so a rule given to a group
-matches nobody; a rule naming the user still applies. What follows from it:
+Trino knows a person's groups from the directory; Ranger only compares them with the groups its policies name. Trino
+never takes them from Ranger's user store (no `ranger.plugin.trino.use.rangerGroups`, no
+`userstore.download.auth.users`). A KDPS Trino gets its groups from, in this order:
 
-- The store is the platform's whole map of users to groups, not only the release's people: the release's account may
-  download it, so whoever holds the release's keytab (anyone allowed to read its Secret) can read that map.
-- A person removed from a group in the directory keeps the group in Trino for up to Usersync's next run plus about 60
-  seconds, the plugin's polling interval for the store (`userStoreRefresherPollingInterval`, 60 s by default; not the
-  policy refresh interval).
-- The plugin keeps the store in its cache directory in the pod (`<policy cache dir>/<app>_<service>_userstore.json`)
-  and uses that copy after a restart while Ranger is unreachable, as it does with policies.
-- User names are matched exactly, case included: the name Trino signs a person in with must be the one Usersync gives
-  that person, as for rules naming users.
-- On a cluster without Kerberos KDPS does not set up the store download, and people get no groups.
+- **The security profile's directory for groups**, when filled. The profile's optional "Directory for groups" part
+  (Global Security page) is used whatever its sign-in mode, OIDC included: directory URL, bind DN, bind password, user
+  base DN, user search filter (it must contain `{0}`, the user name, e.g. `(uid={0})`) and group name attribute (`cn`
+  when empty). A profile derived from a platform context (such as `ctx-oidc-default`) takes it too: the context's
+  reconcile rewrites its sign-in settings and keeps that part, password included. The API never returns the password,
+  only `groupDirectory.bindPasswordSet`.
+- **The LDAP sign-in directory**, only when the part has the tick "Same directory as sign-in" (off by default) and the
+  profile signs in with LDAP through a bind account, a base DN and a user search filter holding `{0}`. Without the tick
+  the sign-in directory is never lent. Active Directory sign-in lends nothing.
+- **Static groups the release gives through the chart's own values** (`auth.groups`, `auth.groupsAuthSecret`, its own
+  `group-provider.properties`), which KDPS leaves alone.
+- **None:** Trino knows no group of a person; rules given to groups match nobody, rules naming the user still apply.
+  For a release whose access control is Ranger, the Releases page then says "This release has no source of groups:
+  rules given to a group match nobody", and so does the operation's log each time KDPS writes the release's Ranger
+  plugin configuration: at the end of a deploy's plan, once nothing can refuse the deploy any more (a refused deploy
+  leaves that configuration as it was), at "Reapply Ranger repository" (judged from the values the release runs with),
+  and again at the install step. This is what a release deployed before this change gets at its next deploy or
+  Ranger reapply when none of the above applies (it took its groups from Ranger's user store until then).
 
-No secret is added: the plugin uses the login it already has for its policies.
+A release an earlier version deployed with Ranger's user store as its source of groups loses it at whatever touches it
+first: a deploy with the form rewrites its plugin configuration without it; a redeploy without the form (Resync /
+restart, Refresh security profile, worker autoscaling, a GitOps catalog save) takes the two settings out of that
+configuration in its plan, with the other plugin configuration writes (a configuration that cannot be read or written
+stops the redeploy, as for those writes); a rollback takes them out after Helm returns. Each time the release's pods
+restart (once the deploy is applied; at once after a rollback), so that the source of groups the log and the Releases
+page give is the one Ranger uses. When a rollback cannot take them out or restart the pods, its notice says that
+Ranger still uses the store, and the release is not tagged.
+
+The Global Security page checks the part at Save, the field turning red with its reason: a half-filled part (it gives
+nobody groups), a line break in a field, Trino's secrets syntax `${name:key}` in a field (Trino replaces it when it
+reads the file and it cannot be escaped; other `${` and `{{` are kept as written), a user search filter without `{0}`
+(Trino could give a person someone else's groups: its provider takes the first entry the filter matches), an address
+that is neither `ldap://` nor `ldaps://`; with the tick, a sign-in directory that cannot give groups. Clearing every
+field but the password empties the part and deletes its stored password. An `ldap://` address is accepted, with a
+warning: Trino 484 then needs `ldap.allow-insecure=true`, which KDPS writes, and sends the bind password unencrypted (its
+LDAP client does not use StartTLS).
+
+How KDPS gives Trino the directory, with nothing changed in the chart:
+
+- The whole `group-provider.properties`, bind password included, is written in the Secret
+  `<release>-kdps-group-provider` of the release namespace, with KDPS's release labels: removed with the release. When
+  the profile no longer gives a directory, KDPS takes its mount out of the release and deletes the Secret only once the
+  release no longer mounts it: after Helm returns, or once Flux is ready (never before a GitOps pull request is
+  merged). A Helm rollback (Releases page) to a revision that mounts it while the Secret is gone writes it again first,
+  from the profile as it is then; when the profile no longer gives a directory, the rollback is refused (that
+  coordinator would never start). After a rollback to a revision that does not mount it, the Secret is deleted. A
+  Secret of that name KDPS did not write is never replaced: the deploy is refused, naming it. The profile is
+  read when the install (or GitOps commit) step runs, so the password is never kept with the operation, never in a
+  ConfigMap, an environment variable, the chart values or Git.
+- It is mounted on the coordinator only, as `<server.config.path>/group-provider.properties` (`/etc/trino` by
+  default), by an entry `kdps-group-provider` added to `coordinator.secretMounts` after the operator's own entries.
+- The coordinator pod carries `ambari.clemlab.com/group-provider-revision` (in `coordinator.annotations`, merged with
+  the operator's): a random value kept while the file is the same, changed when it changes (a new password included),
+  so the coordinator restarts then and only then. The chart's own checksums do not cover this Secret.
+- The file uses the Trino 484 names: `group-provider.name=ldap`, `ldap.url`, `ldap.admin-user`,
+  `ldap.admin-password`, `ldap.user-base-dn`, `ldap.user-search-filter`, `ldap.use-group-filter=false` (the person's
+  member-of attribute is read), `ldap.user-member-of-attribute=memberOf`, `ldap.group-name-attribute` (a group is named
+  by the first RDN of its DN when that RDN is of this attribute, else by the whole DN), `ldap.allow-insecure=true` for an
+  `ldap://` address. When the chart mounts a truststore (`global.security.tls.enabled`, `.truststore.enabled` and
+  `.truststoreSecret` set), it adds `ldap.ssl.truststore.path=${ENV:TRUSTSTORE_PATH}` and, unless the truststore is PEM,
+  `ldap.ssl.truststore.password=${ENV:TRUSTSTORE_PASSWORD}` (names from `global.security.tls.env` when set); without
+  one, Java's default authorities check the directory's certificate. No cache setting is written.
+- Refused before anything changes on the platform (at plan time; the install step checks again): a release that gives
+  its own group provider (`auth.groups`, `auth.groupsAuthSecret`, `group-provider.properties` among
+  `coordinator.additionalConfigFiles`, or a mount at the same path in `coordinator.secretMounts`,
+  `coordinator.configMounts`, `secretMounts` or `configMounts`) while the profile gives a directory, since two provider
+  files would keep Trino from starting; a Secret of that name KDPS did not write; a truststore variable name Trino
+  cannot read.
+
+User names are matched exactly, case included: the name Trino signs a person in with must be the one the directory
+gives that person.
+
+To confirm on the cluster (not provable from a render): that the names the provider derives from FreeIPA's `memberOf`
+DNs are the group names Ranger's policies use (FreeIPA's `memberOf` also lists roles, privileges and sudo rules, which
+become "groups" too); that the truststore trusts the directory's certificate; that the coordinator starts with the file
+mounted inside its configuration directory with internal HTTPS on and off; and what the provider does when the
+directory cannot be reached (Trino 484's provider logs the error and gives no group).
 
 ## 5. Creating policies from KDPS
 
@@ -292,7 +350,7 @@ policy over exactly the same resources as the service's default `all - queryid` 
 but Trino's own accounts may run queries. Upgrade/Config shows the groups of the last deploy; emptying the field
 removes the two policies, so nobody but Trino's own accounts may run queries again. The groups must be ones Ranger
 knows (Usersync): a name Ranger does not know is refused with a message naming it, never created. The groups are
-those Ranger knows, through Usersync, which is also where Trino takes a person's groups from (above).
+those Ranger knows, through Usersync; Trino must find the same names in its own source of groups (above).
 
 ### Hive through Trino
 

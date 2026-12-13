@@ -1,0 +1,8 @@
+{
+  "label": "ZZ Test GitOps with a directory for groups (test only, NOT in catalog.json)",
+  "chart": "example/zz-test-gitops",
+  "version": "0.0.1",
+  "form": [],
+  "coordinatorHttpGuard": true,
+  "ldapGroupProvider": { "name": "ldap", "memberOfAttribute": "memberOf" }
+}

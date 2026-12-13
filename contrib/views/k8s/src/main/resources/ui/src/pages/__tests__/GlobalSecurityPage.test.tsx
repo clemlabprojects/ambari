@@ -107,4 +107,101 @@ describe('GlobalSecurityPage', () => {
     expect(sent.ldap.url).toBe('ldaps://ldap.corp');
     expect(sent.ldap.bindPassword ?? '').toBe('');
   });
+  it('lets the directory for groups of a derived profile be filled, and keeps the profile derived', async () => {
+    (getSecuritySchema as jest.Mock).mockResolvedValue({
+      properties: [
+        { name: 'mode', type: 'select', default: 'none' },
+        { name: 'oidc.issuerUrl', type: 'string', displayName: 'Issuer URL', modes: ['oidc'] },
+        { name: 'groupDirectory.url', type: 'string', displayName: 'Directory URL', modes: ['none', 'ldap', 'ad', 'oidc'] },
+        { name: 'groupDirectory.bindPassword', type: 'password', displayName: 'Bind Password', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      ],
+    });
+    (getSecurityConfig as jest.Mock).mockResolvedValue({
+      defaultProfile: 'ctx-oidc-default',
+      profiles: {
+        'ctx-oidc-default': {
+          mode: 'oidc', derivedFromContext: 'default', displayName: 'Ambari-managed cluster (OIDC)',
+          oidc: { issuerUrl: 'https://sso.example.com/realms/odp' },
+          groupDirectory: { url: 'ldaps://ipa.example.com:636', bindPassword: '********', bindPasswordSet: true },
+        },
+      },
+    });
+
+    render(<GlobalSecurityPage />);
+
+    expect(await screen.findByText("This profile follows the platform context's sign-in settings.")).toBeInTheDocument();
+    expect(screen.getByText('Directory for groups (optional)')).toBeInTheDocument();
+    const url = await screen.findByDisplayValue('ldaps://ipa.example.com:636');
+    expect(screen.getByPlaceholderText('Set - leave blank to keep')).toHaveValue('');
+    await user.clear(url);
+    await user.type(url, 'ldaps://ipa2.example.com:636');
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+
+    await waitFor(() => expect(saveSecurityConfig).toHaveBeenCalledTimes(1));
+    const sent = (saveSecurityConfig as jest.Mock).mock.calls[0][0].profiles['ctx-oidc-default'];
+    expect(sent.groupDirectory.url).toBe('ldaps://ipa2.example.com:636');
+    expect(sent.groupDirectory.bindPassword ?? '').toBe('');
+    expect(sent.derivedFromContext).toBe('default');
+    expect(sent.displayName).toBe('Ambari-managed cluster (OIDC)');
+  });
+
+  const groupSchema = () => ({
+    properties: [
+      { name: 'mode', type: 'select', default: 'none' },
+      { name: 'oidc.issuerUrl', type: 'string', displayName: 'Issuer URL', modes: ['oidc'] },
+      { name: 'groupDirectory.url', type: 'string', displayName: 'Directory URL', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      { name: 'groupDirectory.bindDn', type: 'string', displayName: 'Bind DN', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      { name: 'groupDirectory.bindPassword', type: 'password', displayName: 'Bind Password', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      { name: 'groupDirectory.userBaseDn', type: 'string', displayName: 'User Base DN', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      { name: 'groupDirectory.userSearchFilter', type: 'string', displayName: 'User Search Filter', modes: ['none', 'ldap', 'ad', 'oidc'] },
+      { name: 'groupDirectory.groupNameAttribute', type: 'string', displayName: 'Group Name Attribute', modes: ['none', 'ldap', 'ad', 'oidc'] },
+    ],
+  });
+  const filledProfile = () => ({
+    defaultProfile: 'ipa',
+    profiles: {
+      ipa: {
+        mode: 'oidc', oidc: { issuerUrl: 'https://sso.example.com/realms/odp' },
+        groupDirectory: {
+          url: 'ldaps://ipa.example.com:636', bindDn: 'uid=reader,cn=users,dc=example,dc=com', bindPassword: '********',
+          bindPasswordSet: true, userBaseDn: 'cn=users,dc=example,dc=com', userSearchFilter: '(uid={0})',
+        },
+      },
+    },
+  });
+
+  it('turns a filter without {0} red at Save and saves nothing', async () => {
+    (getSecuritySchema as jest.Mock).mockResolvedValue(groupSchema());
+    (getSecurityConfig as jest.Mock).mockResolvedValue(filledProfile());
+
+    render(<GlobalSecurityPage />);
+    const filter = await screen.findByDisplayValue('(uid={0})');
+    await user.clear(filter);
+    await user.type(filter, '(objectClass=person)');
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+
+    expect(await screen.findByText(/Must contain \{0\}, the user name/)).toBeInTheDocument();
+    expect(saveSecurityConfig).not.toHaveBeenCalled();
+  });
+
+  it('sends the cleared part as the page has it, every field blank, for the server to empty it', async () => {
+    (getSecuritySchema as jest.Mock).mockResolvedValue(groupSchema());
+    (getSecurityConfig as jest.Mock).mockResolvedValue(filledProfile());
+
+    render(<GlobalSecurityPage />);
+    for (const shown of ['ldaps://ipa.example.com:636', 'uid=reader,cn=users,dc=example,dc=com',
+      'cn=users,dc=example,dc=com', '(uid={0})']) {
+      await user.clear(await screen.findByDisplayValue(shown));
+    }
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+
+    await waitFor(() => expect(saveSecurityConfig).toHaveBeenCalledTimes(1));
+    const sent = (saveSecurityConfig as jest.Mock).mock.calls[0][0].profiles.ipa;
+    expect(sent.groupDirectory.url ?? '').toBe('');
+    expect(sent.groupDirectory.userSearchFilter ?? '').toBe('');
+    expect(sent.groupDirectory.bindPassword ?? '').toBe('');
+  });
 });

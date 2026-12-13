@@ -674,6 +674,50 @@ class CommandServiceGitOpsDeployTest {
     }
 
     @Test
+    void aFirstGitOpsReleaseWhoseCommitStepFailsBeforeTheCommitLeavesNoSecretOfTheDirectoryForGroups() throws Exception {
+        // Review 16, R11-9: the step writes the Secret of the directory for groups (bind password included), then fails
+        // before its commit (here a NetworkPolicy of that name KDPS did not write): nothing is in Git and no release is
+        // listed, so the Secret must not stay.
+        SecurityProfileEntity groups = new SecurityProfileEntity();
+        groups.setId("corp-groups");
+        groups.setViewInstance(ctx.getInstanceName());
+        groups.setProfileJson("{\"mode\":\"ldap\",\"ldap\":{\"url\":\"ldap://dir.example.org\","
+                + "\"bindDn\":\"cn=kdps,dc=example,dc=org\",\"bindPassword\":\"" + BIND_PASSWORD + "\"},"
+                + "\"groupDirectory\":{\"url\":\"ldaps://dir.example.org:636\",\"bindDn\":\"cn=groups,dc=example,dc=org\","
+                + "\"bindPassword\":\"Groups-Pass-7\",\"userBaseDn\":\"ou=people,dc=example,dc=org\","
+                + "\"userSearchFilter\":\"(uid={0})\"}}");
+        dataStore.store(groups);
+        Map<String, io.fabric8.kubernetes.api.model.Secret> written = new ConcurrentHashMap<>();
+        doAnswer(inv -> {
+            written.put(inv.getArgument(1), new io.fabric8.kubernetes.api.model.SecretBuilder()
+                    .withNewMetadata().withName(inv.getArgument(1)).withNamespace(inv.getArgument(0))
+                    .withLabels(inv.getArgument(3)).withAnnotations(inv.getArgument(4)).endMetadata().build());
+            return null;
+        }).when(k8s).createOrUpdateOpaqueSecret(anyString(), anyString(), anyMap(), anyMap(), anyMap());
+        when(k8s.getSecret(eq(NS), anyString())).thenAnswer(inv -> written.get(inv.getArgument(1, String.class)));
+        doAnswer(inv -> {
+            written.remove(inv.getArgument(1, String.class));
+            return null;
+        }).when(k8s).deleteSecret(eq(NS), anyString());
+        when(k8s.applyCoordinatorHttpGuard(eq(NS), eq(rel), any())).thenThrow(new IllegalStateException(
+                "A NetworkPolicy " + rel + "-kdps-coordinator-http exists that KDPS did not write"));
+        HelmDeployRequest request = request("FLUX_GITOPS", "main");
+        request.setServiceKey("ZZTESTGITOPSGROUPS");
+        request.setSecurityProfile("corp-groups");
+        DeployPlanningFixture.withInternalHttps(request.getValues());
+        request.getValues().put("ingress", new LinkedHashMap<>(Map.of("enabled", true, "host", "zz.example.org")));
+        String id = plan(request, true);
+
+        run(id);
+
+        assertEquals(CommandState.FAILED.name(), stateOf(id, CommandType.GITOPS_COMMIT));
+        verify(k8s).createOrUpdateOpaqueSecret(eq(NS), eq(rel + "-kdps-group-provider"), anyMap(), anyMap(), anyMap());
+        verify(k8s).deleteSecret(NS, rel + "-kdps-group-provider");
+        assertNull(published("main", releaseDir() + "/helmrelease.yaml"), "nothing committed");
+        assertNull(dataStore.find(K8sReleaseEntity.class, K8sReleaseEntity.idOf(NS, rel)), "no release listed");
+    }
+
+    @Test
     void nothingIsCommittedWhenAPreparationStepFails() throws Exception {
         doThrow(new IllegalStateException("exceeded quota: storage")).when(k8s).createMounts(anyString(), anyString(), anyMap());
         HelmDeployRequest request = request("FLUX_GITOPS", "main");

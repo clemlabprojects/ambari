@@ -160,6 +160,17 @@ final class DeployPlanningFixture implements AutoCloseable {
         return request;
     }
 
+    /**
+     * Internal HTTPS on, as the Trino wizard's bindings write it ('Enable internal HTTPS' with its keystore Secrets):
+     * needed by a release that takes groups from a directory.
+     */
+    static Map<String, Object> withInternalHttps(Map<String, Object> values) {
+        values.put("server", new LinkedHashMap<>(Map.of("config", new LinkedHashMap<>(Map.of("https",
+                new LinkedHashMap<>(Map.of("enabled", true, "keystore", new LinkedHashMap<>(Map.of(
+                        "secretName", "trino-https", "passwordSecretName", "trino-https-pass")))))))));
+        return values;
+    }
+
     /** A SUPERSET deploy as the wizard submits it. */
     HelmDeployRequest superset() throws IOException {
         return request("SUPERSET", "superset", serviceDefinition("SUPERSET"), "superset.example.org");

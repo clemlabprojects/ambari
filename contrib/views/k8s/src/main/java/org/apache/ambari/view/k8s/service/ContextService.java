@@ -538,7 +538,7 @@ public class ContextService {
      * compatible backend (for REMOTE, Ambari &gt;= 2.8.2.0 with OIDC enabled); otherwise any previously-derived
      * profile for this context is pruned, unless releases deploy with it. When some of the context's OIDC settings
      * could not be read, nothing is written nor pruned. Only that one row is ever written, and only when it changes:
-     * every other profile is the operator's.
+     * every other profile is the operator's, and so is the directory for groups of the derived one, which is kept.
      * Best-effort — never fails the context save.
      */
     public void reconcileDerivedOidcProfile(String contextId, AmbariActionClient ambari, String cluster) {
@@ -589,6 +589,11 @@ public class ContextService {
             }
             SecurityProfileService.StoredProfile own = sps.readStored(key);
             SecurityConfigDTO derived = buildOidcProfileFromContext(rc);
+            // The directory for groups is the operator's, not the context's: it is kept, its bind password with it (a
+            // part sent without the password keeps the stored one).
+            if (own != null && own.profile() != null) {
+                derived.groupDirectory = own.profile().groupDirectory;
+            }
             // The default flag is the operator's choice: it is only set while no profile carries it.
             boolean markDefault = (own != null && own.isDefault()) || !sps.anyMarkedDefault();
             if (own == null || own.isDefault() != markDefault || !sps.sameContent(own, derived)) {

@@ -7238,6 +7238,15 @@ public class KubernetesService {
     }
 
     /**
+     * A ConfigMap, or {@code null} when the namespace has none of that name. Unlike {@link #configMapData}, a ConfigMap
+     * that cannot be read is an error, never taken for one that does not exist.
+     */
+    public ConfigMap readConfigMap(String namespace, String name) {
+        checkConfiguration();
+        return client.configMaps().inNamespace(namespace).withName(name).get();
+    }
+
+    /**
      * Create or update a ConfigMap with string data entries.
      * If immutable and content changed, we delete & recreate (mirrors Secret logic).
      */
@@ -8863,6 +8872,26 @@ public class KubernetesService {
         } catch (Exception e) {
             LOG.error("Failed to decode Helm values for {}/{}", namespace, releaseName, e);
             throw new RuntimeException("Could not retrieve configuration: " + e.getMessage());
+        }
+    }
+
+    /**
+     * The values a revision of a Helm release was deployed with (Helm's own release Secret of that version), or
+     * {@code null} when Helm no longer holds that revision.
+     */
+    public Map<String, Object> getHelmReleaseRevisionValues(String namespace, String releaseName, int revision) {
+        checkConfiguration();
+        try {
+            String operation = "read the Helm values of revision " + revision + " of " + namespace + "/" + releaseName;
+            List<Secret> secrets = executeWithAuthRetry(operation, () -> client.secrets().inNamespace(namespace)
+                    .withLabel("owner", "helm")
+                    .withLabel("name", releaseName)
+                    .withLabel("version", String.valueOf(revision))
+                    .list().getItems());
+            return secrets.isEmpty() ? null : decodeHelmValues(secrets.get(0));
+        } catch (Exception e) {
+            throw new RuntimeException("Could not read revision " + revision + " of " + namespace + "/" + releaseName
+                    + ": " + e.getMessage(), e);
         }
     }
 

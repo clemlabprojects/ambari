@@ -352,6 +352,14 @@ public class StackServiceDef {
     public Boolean coordinatorHttpGuard;
 
     /**
+     * The component reads a person's groups itself, from the security profile's directory (see
+     * {@code GroupDirectoryProvider}): the provider name and member-of attribute, and, when the chart differs from the
+     * reference one, where it takes its configuration directory, the coordinator's Secret mounts and pod annotations,
+     * and the group file values KDPS must not override.
+     */
+    public Map<String, Object> ldapGroupProvider;
+
+    /**
      * Post-deploy steps the operator can run again from the release's row on the Releases page,
      * e.g. {@code {"key":"om-ranger-tagsync","label":"Re-register Ranger TagSync source",
      * "endpoint":"actions/om-ranger-tagsync"}}. An entry may ask the operator to confirm first with

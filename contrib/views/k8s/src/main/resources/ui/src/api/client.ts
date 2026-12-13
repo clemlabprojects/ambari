@@ -280,7 +280,27 @@ export interface SecurityConfig {
     truststorePasswordKey?: string;
     truststoreKey?: string;
   };
+  /**
+   * Optional, whatever the mode: the directory services such as Trino read people's groups from. Kept on a profile
+   * derived from a platform context.
+   */
+  groupDirectory?: {
+    /** Groups from the sign-in directory (LDAP sign-in only) instead of the fields below. */
+    sameAsSignIn?: boolean;
+    url?: string;
+    bindDn?: string;
+    bindPassword?: string;
+    userBaseDn?: string;
+    userSearchFilter?: string;
+    groupNameAttribute?: string;
+    /** On a read: whether a bind password is stored (the password itself comes masked). */
+    bindPasswordSet?: boolean;
+  };
   extraProperties?: Record<string, any>;
+  /** Set on a profile KDPS derives from a platform context (the context's id). */
+  derivedFromContext?: string;
+  /** The title the deploy wizard shows for the profile. */
+  displayName?: string;
 }
 
 // Workloads browsing helpers (namespaces, pods, services, logs)
@@ -1383,7 +1403,8 @@ export const upgradeReleaseChart = async (namespace: string, releaseName: string
 export const rollbackReleaseToRevision = async (namespace: string, releaseName: string, revision: number, cluster?: string,
                                                 confirmCluster?: string) => {
   const requestPath = `/helm/releases/${encodeURIComponent(namespace)}/${encodeURIComponent(releaseName)}/actions/rollback?revision=${revision}`;
-  return fetchJson<{ ok?: boolean; revision?: number }>(confirmingCluster(onCluster(requestPath, cluster), confirmCluster), { method: 'POST' });
+  // notice: what the rollback changed in the release's source of groups, for the operator to read.
+  return fetchJson<{ ok?: boolean; revision?: number; notice?: string }>(confirmingCluster(onCluster(requestPath, cluster), confirmCluster), { method: 'POST' });
 };
 
 export interface HelmHistoryEntry {

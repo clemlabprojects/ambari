@@ -19,6 +19,7 @@ import React from 'react';
 import { Alert, Form, InputNumber, Modal, Skeleton, Switch, Typography } from 'antd';
 import type { HelmRelease } from '../../types';
 import { getKedaDiscovery, getReleaseValues } from '../../api/client';
+import { refusalText } from './refusalDialog';
 
 /** Worker scaling of a Trino release: autoscaling bounds when on, a fixed worker count when off. */
 export interface TrinoScaling {
@@ -119,7 +120,8 @@ const TrinoAutoscalingModal: React.FC<Props> = ({ release, onClose, onApply }) =
       await onApply(release, valuesWithScaling(values, scaling));
       onClose();
     } catch (e: any) {
-      setError(e?.message || 'The redeploy could not be started');
+      // Shown in this dialog until it is closed; the server's sentence without the status put first.
+      setError(refusalText(e, 'The redeploy could not be started'));
     } finally {
       setBusy(false);
     }

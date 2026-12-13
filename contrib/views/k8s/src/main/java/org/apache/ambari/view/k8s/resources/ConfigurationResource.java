@@ -492,7 +492,8 @@ public class ConfigurationResource {
     }
 
     /**
-     * A copy of the profiles without even the mask of the LDAP bind passwords and OIDC client secrets, nor the
+     * A copy of the profiles without even the mask of the LDAP bind passwords (sign-in and groups directories) and
+     * OIDC client secrets, nor the
      * free-form extra properties (which may hold credentials too), for users who may deploy with a profile but not
      * edit it.
      */
@@ -512,6 +513,9 @@ public class ConfigurationResource {
                 }
                 if (profile.oidc != null) {
                     profile.oidc.clientSecret = null;
+                }
+                if (profile.groupDirectory != null) {
+                    profile.groupDirectory.bindPassword = null;
                 }
                 profile.extraProperties = null;
             }

@@ -330,6 +330,7 @@ public class HelmResource {
                     releaseDto.restartRequired = false;
                 }
                 releaseDto.securityProfile = metadata.getSecurityProfile();
+                releaseDto.noGroupSource = metadata.provisioningLedger().noGroupSource();
                 releaseDto.deploymentMode = metadata.getDeploymentMode();
                 copyGitRecord(metadata, releaseDto);
                 copyKerberosRecord(metadata, releaseDto);
@@ -1370,14 +1371,29 @@ public class HelmResource {
             }
             ReleaseHeldInGitException.refuseIfHeldInGit(releaseMetadataService.find(namespace, releaseName),
                     namespace, releaseName, "a Helm rollback");
+            // A rollback the platform refuses says why before the operator is asked to confirm the cluster.
+            String refusal = commandService.rollbackGroupProviderRefusal(namespace, releaseName, revision);
+            if (refusal != null) {
+                return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", refusal)).build();
+            }
             Response notConfirmed = unconfirmed("the rollback of " + namespace + "/" + releaseName);
             if (notConfirmed != null) {
                 return notConfirmed;
             }
             LOG.info("Rolling back release {}/{} to revision {}", namespace, releaseName, revision);
+            // A revision mounting the Secret of the directory for groups, which a later revision had KDPS remove,
+            // gets it back first (or the rollback is refused saying why); one that no longer mounts it loses it after,
+            // and the release's source of groups is said as that revision gives it.
+            Map<String, Object> before = commandService.valuesBeforeRollback(namespace, releaseName);
+            commandService.prepareRollbackGroupProvider(namespace, releaseName, revision);
             helm().rollback(namespace, releaseName, revision, getKubeconfigContents());
+            String notice = commandService.afterRollbackGroupProvider(namespace, releaseName, before);
             RELEASE_CACHE.clear();
-            return Response.ok(Map.of("ok", true, "revision", revision)).build();
+            Map<String, Object> done = new LinkedHashMap<>();
+            done.put("ok", true);
+            done.put("revision", revision);
+            if (notice != null) done.put("notice", notice);
+            return Response.ok(done).build();
         } catch (ForbiddenException fe) {
             return Response.status(Response.Status.FORBIDDEN)
                     .entity(Map.of("error", fe.getMessage()))

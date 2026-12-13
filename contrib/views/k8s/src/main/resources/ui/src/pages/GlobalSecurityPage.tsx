@@ -22,6 +22,7 @@ import { DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from '@ant
 import { getSecurityConfig, getSecurityProfileUsage, getSecuritySchema, saveSecurityConfig, deleteSecurityProfile } from '../api/client';
 import type { SecurityConfig, SecurityProfiles } from '../api/client';
 import { buildProfileFields, isSecretSet, SECRET_SET_PLACEHOLDER, withSecretFlags } from './globalSecurityFields';
+import { groupDirectoryProblem, groupDirectoryUrlWarning } from './groupDirectoryRules';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -60,6 +61,8 @@ const GlobalSecurityPage: React.FC = () => {
   }, [schema]);
 
   const mode = Form.useWatch('mode', form);
+  const groupDirectoryUrl = Form.useWatch(['groupDirectory', 'url'], form);
+  const sameAsSignIn = Form.useWatch(['groupDirectory', 'sameAsSignIn'], form);
   const oidcSource = Form.useWatch(['oidc', 'source'], form);
 
   const modeProperty = schemaProperties.find((prop: any) => prop.name === 'mode');
@@ -134,13 +137,26 @@ const GlobalSecurityPage: React.FC = () => {
     return <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>{items}</div>;
   };
 
-  const renderSchemaField = (prop: any, modeValue?: string) => {
+  const renderSchemaField = (prop: any, modeValue?: string, withHelmPath = true) => {
     const namePath = String(prop?.name || '').split('.').filter(Boolean);
     const label = prop?.displayName || prop?.name;
     const isBoolean = prop?.type === 'boolean';
     const isPassword = prop?.type === 'password';
     const isSelect = prop?.type === 'select';
-    const rules = prop?.required ? [{ required: true, message: `${label} is required` }] : undefined;
+    const required = prop?.required ? [{ required: true, message: `${label} is required` }] : [];
+    // The directory for groups is checked at Save, field by field: the field turns red with its reason.
+    const groupField = String(prop?.name || '').startsWith('groupDirectory.')
+      ? String(prop.name).slice('groupDirectory.'.length) : undefined;
+    const loadedProfile = currentProfile ? profiles[currentProfile] : undefined;
+    const groupRules = groupField ? [({ getFieldsValue }: any) => ({
+      validator: () => {
+        const problem = groupDirectoryProblem(groupField, getFieldsValue(true),
+          isSecretSet(loadedProfile, 'groupDirectory.bindPassword'), isSecretSet(loadedProfile, 'ldap.bindPassword'));
+        return problem ? Promise.reject(new Error(problem)) : Promise.resolve();
+      },
+    })] : [];
+    const rules = [...required, ...groupRules];
+    const urlWarning = groupField === 'url' ? groupDirectoryUrlWarning(groupDirectoryUrl) : undefined;
     let input = <Input />;
     if (isBoolean) {
       input = <Switch />;
@@ -165,8 +181,13 @@ const GlobalSecurityPage: React.FC = () => {
         label={label}
         name={namePath}
         rules={rules}
-        tooltip={helmTitle(prop?.name, modeValue)}
-        extra={buildFieldExtra(prop, modeValue)}
+        tooltip={withHelmPath ? helmTitle(prop?.name, modeValue) : undefined}
+        extra={withHelmPath ? buildFieldExtra(prop, modeValue) : (
+          <>
+            {prop?.description && <Text type="secondary" style={{ fontSize: 12 }}>{prop.description}</Text>}
+            {urlWarning && <div><Text type="warning" style={{ fontSize: 12 }}>{urlWarning}</Text></div>}
+          </>
+        )}
         valuePropName={isBoolean ? 'checked' : undefined}
       >
         {input}
@@ -247,7 +268,12 @@ const GlobalSecurityPage: React.FC = () => {
           extraProperties[row.key] = row.value ?? '';
         }
       });
-      const sent = { ...rest, extraProperties };
+      // A profile derived from a platform context stays one: its origin and title are not form fields.
+      const loaded = profiles[profileName];
+      const origin = loaded?.derivedFromContext
+        ? { derivedFromContext: loaded.derivedFromContext, displayName: loaded.displayName }
+        : {};
+      const sent = { ...rest, extraProperties, ...origin };
       const nextProfiles = { ...profiles, [profileName]: sent };
       const payload: SecurityProfiles = {
         defaultProfile,
@@ -396,6 +422,16 @@ const GlobalSecurityPage: React.FC = () => {
             )}
           </div>
 
+          {currentProfile && profiles[currentProfile]?.derivedFromContext && (
+            <Alert
+              type="info"
+              showIcon
+              style={{ marginBottom: 16 }}
+              message="This profile follows the platform context's sign-in settings."
+              description="Changes to its sign-in settings here are replaced when KDPS reads the context again. Its directory for groups is yours and is kept."
+            />
+          )}
+
           <Form.Item label="Set as Default" valuePropName="checked">
             <Switch
               checked={defaultProfile === currentProfile}
@@ -445,6 +481,18 @@ const GlobalSecurityPage: React.FC = () => {
                 .map((prop: any) => renderSchemaField(prop, mode))}
             </div>
           )}
+
+          <div style={{ marginBottom: 16 }}>
+            <Title level={4} style={{ marginBottom: 8 }}>Directory for groups (optional)</Title>
+            <Text type="secondary">
+              Where Trino reads people&apos;s groups, whatever the sign-in mode (never from Ranger&apos;s user store). Left
+              empty, and without &quot;Same directory as sign-in&quot;, Trino has no source of groups: rules given to a
+              group match nobody. Clearing every field but the password empties it and deletes the stored password.
+            </Text>
+            {modeFields('groupDirectory', mode)
+              .filter((prop: any) => !(sameAsSignIn && mode === 'ldap') || prop.name === 'groupDirectory.sameAsSignIn')
+              .map((prop: any) => renderSchemaField(prop, mode, false))}
+          </div>
 
           <div style={{ marginBottom: 16 }}>
             <Title level={4} style={{ marginBottom: 8 }}>Truststore (optional)</Title>

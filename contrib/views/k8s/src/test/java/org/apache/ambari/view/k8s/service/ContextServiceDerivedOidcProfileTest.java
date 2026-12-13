@@ -188,6 +188,39 @@ class ContextServiceDerivedOidcProfileTest {
     }
 
     @Test
+    void theDirectoryForGroupsTheOperatorAddsToTheDerivedProfileIsKeptByTheReconcile() throws Exception {
+        contexts().reconcileDerivedOidcProfile(ContextService.DEFAULT_CONTEXT_ID, managedWithOidc());
+        SecurityProfileService profiles = new SecurityProfileService(view.context);
+        // What the Global Security page sends: the derived profile with the part filled in.
+        org.apache.ambari.view.k8s.dto.security.SecurityProfilesDTO page = profiles.loadMaskedProfiles();
+        SecurityConfigDTO edited = page.profiles.get(DERIVED);
+        edited.groupDirectory = new org.apache.ambari.view.k8s.dto.security.GroupDirectoryConfig();
+        edited.groupDirectory.url = "ldaps://ipa.example.com:636";
+        edited.groupDirectory.bindDn = "uid=reader,cn=users,cn=accounts,dc=example,dc=com";
+        edited.groupDirectory.bindPassword = "Groups-Bind-Pass-3";
+        edited.groupDirectory.userBaseDn = "cn=users,cn=accounts,dc=example,dc=com";
+        edited.groupDirectory.userSearchFilter = "(uid={0})";
+        page.loadedProfiles = List.copyOf(page.profiles.keySet());
+        profiles.saveProfiles(page);
+
+        // The context read again, and moved: its sign-in settings are rewritten, the part stays with its password.
+        ResolvedContext moved = managedWithOidc();
+        moved.setOidcIssuerUrl("https://sso.example.com/realms/odp");
+        contexts().reconcileDerivedOidcProfile(ContextService.DEFAULT_CONTEXT_ID, moved);
+        contexts().reconcileDerivedOidcProfile(ContextService.DEFAULT_CONTEXT_ID, moved);
+
+        SecurityConfigDTO resolved = profiles.resolveProfile(DERIVED);
+        assertEquals("https://sso.example.com/realms/odp", resolved.oidc.issuerUrl);
+        assertEquals(ContextService.DEFAULT_CONTEXT_ID, resolved.derivedFromContext);
+        assertEquals("ldaps://ipa.example.com:636", resolved.groupDirectory.url);
+        assertEquals("Groups-Bind-Pass-3", resolved.groupDirectory.bindPassword);
+        assertFalse(row(DERIVED).getProfileJson().contains("Groups-Bind-Pass-3"), "never in the row");
+        SecurityConfigDTO shown = profiles.loadMaskedProfiles().profiles.get(DERIVED);
+        assertEquals(SecurityProfileService.MASKED_SECRET, shown.groupDirectory.bindPassword);
+        assertEquals(Boolean.TRUE, shown.groupDirectory.bindPasswordSet);
+    }
+
+    @Test
     void theDerivedProfileIsOnlyMadeTheDefaultWhileNoProfileIs() throws Exception {
         storeProfile("corp-ldap", ldap(), false);
 

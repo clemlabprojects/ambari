@@ -397,6 +397,304 @@ class CommandServiceReleaseRepairActionsTest {
         assertFalse(log.contains("hdfs-site"), log);
     }
 
+    @Test
+    void rangerReapplyOfAReleaseWithoutASourceOfGroupsSaysSoAndShowsItOnTheReleasesPage() throws Exception {
+        // Review 11, R9-3: the plugin configuration written again gives no source of groups, and that is said when it
+        // is written. The configuration it replaces had no Ranger store (review 15, R15-1): nothing to restart for.
+        externalContext(false, true);
+        release("trino", "TRINO", CONTEXT, null);
+
+        String id = service.planReleaseRangerRepositoryReapply(NS, "trino", new MultivaluedHashMap<>(), BASE_URI);
+
+        verify(k8s).createOrUpdateConfigMap(eq(NS), eq("trino-ranger-trino-security"), anyMap(), anyMap(), anyMap());
+        String log = awaitLog(id, CommandService.NO_GROUP_SOURCE);
+        assertTrue(log.contains("directory for groups"), log);
+        assertFalse(log.contains("Run Resync / restart"), log);
+        assertTrue(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource(),
+                "the Releases page shows it");
+        assertFalse(ReleaseMetadataService.restartMarked(new ReleaseMetadataService(view.context).find(NS, "trino")));
+    }
+
+    @Test
+    void rangerReapplyReplacingRangersStoreFlagsARestartAndNoTagWhileThePodsStillUseIt() throws Exception {
+        // Review 15, R15-1: the configuration replaced still gave Ranger's user store (previous build); Reapply
+        // restarts nothing, so the running pods keep it until the Resync / restart the release is flagged for.
+        externalContext(false, true);
+        rangerReleaseFromThePreviousBuild();
+        release("trino", "TRINO", CONTEXT, "ipa");
+
+        String id = service.planReleaseRangerRepositoryReapply(NS, "trino", new MultivaluedHashMap<>(), BASE_URI);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> data = ArgumentCaptor.forClass(Map.class);
+        verify(k8s).createOrUpdateConfigMap(eq(NS), eq(SECURITY_CM), data.capture(), anyMap(), anyMap());
+        String xml = data.getValue().get("ranger-trino-security.xml");
+        assertFalse(xml.contains(USE) || xml.contains(USE_ONLY), xml);
+        String log = awaitLog(id, "Ranger still takes this release's groups from its own user store until its pods"
+                + " restart: the setting an earlier version of KDPS wrote for that is now out of its plugin"
+                + " configuration. Run Resync / restart.");
+        assertFalse(log.contains(CommandService.NO_GROUP_SOURCE), log);
+        ReleaseMetadataService releases = new ReleaseMetadataService(view.context);
+        assertFalse(releases.provisioningOf(NS, "trino").noGroupSource(), "no red tag while the store is in use");
+        assertTrue(ReleaseMetadataService.restartMarked(releases.find(NS, "trino")), "the orange tag instead");
+        verify(k8s, never()).restartReleaseWorkloads(anyString(), anyString());
+    }
+
+    @Test
+    void rangerReapplyThatCannotReadTheConfigurationItReplacesFlagsARestartAndLeavesTheTag() throws Exception {
+        externalContext(false, true);
+        release("trino", "TRINO", CONTEXT, null);
+        new ReleaseMetadataService(view.context).recordProvisioning(NS, "trino", l -> l.setNoGroupSource(false));
+        when(k8s.readConfigMap(NS, SECURITY_CM)).thenThrow(new RuntimeException("timed out"));
+
+        String id = service.planReleaseRangerRepositoryReapply(NS, "trino", new MultivaluedHashMap<>(), BASE_URI);
+
+        String log = awaitLog(id, "KDPS could not read the Ranger plugin configuration this reapply replaces, so it"
+                + " cannot tell whether Ranger still takes this release's groups from its own user store");
+        assertFalse(log.contains(CommandService.NO_GROUP_SOURCE), log);
+        ReleaseMetadataService releases = new ReleaseMetadataService(view.context);
+        assertFalse(releases.provisioningOf(NS, "trino").noGroupSource());
+        assertTrue(ReleaseMetadataService.restartMarked(releases.find(NS, "trino")));
+    }
+
+    @Test
+    void rangerReapplyOfAReleaseWithItsDirectoryOrItsOwnGroupsFlagsNothingAndClearsAnEarlierFlag() throws Exception {
+        externalContext(false, true);
+        release("trino", "TRINO", CONTEXT, null);
+        new ReleaseMetadataService(view.context).recordProvisioning(NS, "trino", l -> l.setNoGroupSource(true));
+        deployedValues.put("trino", Map.of("coordinator", Map.of("secretMounts", List.of(Map.of(
+                "name", "kdps-group-provider", "secretName", "trino-kdps-group-provider",
+                "path", "/etc/trino/group-provider.properties", "subPath", "group-provider.properties")))));
+
+        service.planReleaseRangerRepositoryReapply(NS, "trino", new MultivaluedHashMap<>(), BASE_URI);
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource(),
+                "KDPS's directory is mounted");
+
+        new ReleaseMetadataService(view.context).recordProvisioning(NS, "trino", l -> l.setNoGroupSource(true));
+        deployedValues.put("trino", Map.of("auth", Map.of("groups", "admins:alice")));
+        service.planReleaseRangerRepositoryReapply(NS, "trino", new MultivaluedHashMap<>(), BASE_URI);
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource(),
+                "static groups of its own");
+    }
+
+    // ------------------------------------------------------------------ Rollback and the directory for groups
+
+    /** The values of a Trino revision deployed with the directory for groups of its profile (KDPS's mount). */
+    private static Map<String, Object> mountingTheDirectory() {
+        return Map.of("coordinator", Map.of("secretMounts", List.of(Map.of(
+                "name", "kdps-group-provider", "secretName", "trino-kdps-group-provider",
+                "path", "/etc/trino/group-provider.properties", "subPath", "group-provider.properties"))));
+    }
+
+    private void profileWithDirectoryForGroups(String name) {
+        view.as("admin");
+        org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO cfg =
+                new org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO();
+        cfg.mode = "oidc";
+        cfg.oidc = new org.apache.ambari.view.k8s.dto.security.OidcConfig();
+        cfg.oidc.issuerUrl = "https://sso.example.com/realms/odp";
+        cfg.groupDirectory = new org.apache.ambari.view.k8s.dto.security.GroupDirectoryConfig();
+        cfg.groupDirectory.url = "ldaps://ipa.example.com:636";
+        cfg.groupDirectory.bindDn = "uid=trino-groups,cn=users,cn=accounts,dc=example,dc=com";
+        cfg.groupDirectory.bindPassword = "Ldap-Bind-Pass-9";
+        cfg.groupDirectory.userBaseDn = "cn=users,cn=accounts,dc=example,dc=com";
+        cfg.groupDirectory.userSearchFilter = "(uid={0})";
+        new SecurityProfileService(view.context).writeProfile(name, cfg, false);
+    }
+
+    @Test
+    void aRollbackToARevisionMountingTheDirectoryGetsItsSecretBackFirst() {
+        // Review 11, R9-4: revision 5 mounted the Secret, revision 6 (no directory) had it removed; rolling back to 5
+        // must not leave the coordinator waiting for a Secret that is gone.
+        profileWithDirectoryForGroups("ipa");
+        release("trino", "TRINO", null, "ipa");
+        when(k8s.getHelmReleaseRevisionValues(NS, "trino", 5)).thenReturn(mountingTheDirectory());
+
+        service.prepareRollbackGroupProvider(NS, "trino", 5);
+
+        byte[] file = secrets.get(NS, "trino-kdps-group-provider", "group-provider.properties");
+        assertNotNull(file, "written again before Helm rolls back");
+        String content = new String(file, StandardCharsets.UTF_8);
+        assertTrue(content.contains("ipa.example.com") && content.contains("uid=trino-groups"), content);
+    }
+
+    @Test
+    void aRollbackToARevisionMountingADirectoryTheProfileNoLongerGivesIsRefusedSayingWhy() {
+        profileWithoutDirectory("ipa");
+        release("trino", "TRINO", null, "ipa");
+        when(k8s.getHelmReleaseRevisionValues(NS, "trino", 5)).thenReturn(mountingTheDirectory());
+
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> service.prepareRollbackGroupProvider(NS, "trino", 5));
+
+        assertTrue(refused.getMessage().contains("its coordinator would not start"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("'ipa' gives no directory for groups any more"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("Global Security page"), refused.getMessage());
+        assertNull(secrets.get(NS, "trino-kdps-group-provider", "group-provider.properties"));
+    }
+
+    @Test
+    void theRollbackRefusalSaysTheTruthWhenTheReleaseHasNoProfileOrItsProfileIsGone() {
+        // Review 16, R11-4: "fill the directory of that profile again" cannot be done when there is no such profile.
+        when(k8s.getHelmReleaseRevisionValues(NS, "trino", 5)).thenReturn(mountingTheDirectory());
+        release("trino", "TRINO", null, null);
+        String none = service.rollbackGroupProviderRefusal(NS, "trino", 5);
+        assertTrue(none.contains("The release has no security profile any more"), none);
+        assertFalse(none.contains("Global Security page"), none);
+        assertTrue(none.contains("Upgrade / Config"), none);
+
+        release("trino", "TRINO", null, "deleted-profile");
+        String gone = service.rollbackGroupProviderRefusal(NS, "trino", 5);
+        assertTrue(gone.contains("Its security profile 'deleted-profile' no longer exists"), gone);
+        assertFalse(gone.contains("Global Security page"), gone);
+    }
+
+    @Test
+    void aRollbackSetsTheNoSourceFlagFromTheRevisionNowDeployed() {
+        // Review 16, R11-4: a rollback writes no Ranger plugin configuration; its source of groups is the revision's.
+        profileWithDirectoryForGroups("ipa");
+        release("trino", "TRINO", null, "ipa");
+        Map<String, Object> withDirectory = new LinkedHashMap<>(mountingTheDirectory());
+        withDirectory.put("accessControl", Map.of("type", "ranger"));
+        Map<String, Object> without = Map.of("accessControl", Map.of("type", "ranger"));
+
+        // From a revision reading the directory back to one without it: taken away, flagged and said.
+        deployedValues.put("trino", without);
+        String notice = service.afterRollbackGroupProvider(NS, "trino", withDirectory);
+        assertTrue(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource());
+        assertNotNull(notice);
+        assertTrue(notice.startsWith("The rollback takes the directory for groups away from Trino."), notice);
+        assertTrue(notice.contains(CommandService.NO_GROUP_SOURCE), notice);
+
+        // Then back to the revision reading it: the flag goes.
+        deployedValues.put("trino", withDirectory);
+        assertNull(service.afterRollbackGroupProvider(NS, "trino", without));
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource());
+    }
+
+    // ------------------------------------------------------------------ review 20, R13-1: a rollback first
+
+    private static final String SECURITY_CM = "trino-ranger-trino-security";
+    private static final String USE = "ranger.plugin.trino.use.rangerGroups";
+    private static final String USE_ONLY = "ranger.plugin.trino.use.only.rangerGroups";
+
+    /** A Trino release with Ranger whose plugin security XML is the previous build's (Ranger's user store on). */
+    private Map<String, Object> rangerReleaseFromThePreviousBuild() {
+        profileWithoutDirectory("ipa");
+        release("trino", "TRINO", null, "ipa");
+        Map<String, Object> values = Map.of("accessControl", Map.of("type", "ranger"));
+        deployedValues.put("trino", values);
+        when(k8s.readConfigMap(NS, SECURITY_CM)).thenReturn(new io.fabric8.kubernetes.api.model.ConfigMapBuilder()
+                .withNewMetadata().withName(SECURITY_CM).withNamespace(NS).addToLabels("managed-by", "ambari-k8s-view")
+                .endMetadata().withData(Map.of("ranger-trino-security.xml",
+                        org.apache.ambari.view.k8s.utils.HadoopSiteXml.render(new LinkedHashMap<>(Map.of(USE, "true",
+                                USE_ONLY, "true", "ranger.plugin.trino.super.users", "trino"))))).build());
+        return values;
+    }
+
+    @Test
+    void aRollbackFirstTakesRangersStoreOutRestartsThePodsAndSaysTheTruth() {
+        Map<String, Object> values = rangerReleaseFromThePreviousBuild();
+        when(k8s.restartReleaseWorkloads(NS, "trino")).thenReturn(List.of("Deployment trino-coordinator"));
+
+        String notice = service.afterRollbackGroupProvider(NS, "trino", values);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, String>> data = ArgumentCaptor.forClass(Map.class);
+        verify(k8s).createOrUpdateConfigMap(eq(NS), eq(SECURITY_CM), data.capture(), anyMap(), anyMap());
+        String xml = data.getValue().get("ranger-trino-security.xml");
+        assertFalse(xml.contains(USE) || xml.contains(USE_ONLY), xml);
+        assertTrue(xml.contains("ranger.plugin.trino.super.users"), xml);
+        verify(k8s).restartReleaseWorkloads(NS, "trino");
+        assertTrue(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource());
+        assertNotNull(notice);
+        assertTrue(notice.startsWith(CommandService.RANGER_STORE_GROUPS_DROPPED + ": its pods were restarted"), notice);
+        assertTrue(notice.contains(CommandService.NO_GROUP_SOURCE), notice);
+    }
+
+    @Test
+    void aRollbackWhosePodsCannotBeRestartedSaysRangerStillUsesItsStoreAndFlagsARestart() {
+        Map<String, Object> values = rangerReleaseFromThePreviousBuild();
+        when(k8s.restartReleaseWorkloads(NS, "trino")).thenThrow(new RuntimeException("forbidden"));
+
+        String notice = service.afterRollbackGroupProvider(NS, "trino", values);
+
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource(),
+                "the running pods still take groups from the store");
+        assertTrue(ReleaseMetadataService.restartMarked(new ReleaseMetadataService(view.context).find(NS, "trino")));
+        assertTrue(notice.startsWith("Ranger still takes this release's groups from its own user store until its pods"
+                + " restart"), notice);
+        assertTrue(notice.contains("KDPS could not restart its pods: forbidden"), notice);
+        assertFalse(notice.contains(CommandService.NO_GROUP_SOURCE), notice);
+    }
+
+    @Test
+    void aRollbackThatCannotWriteThePluginConfigurationSaysRangerStillUsesItsStore() {
+        Map<String, Object> values = rangerReleaseFromThePreviousBuild();
+        doAnswer(inv -> { throw new RuntimeException("forbidden"); }).when(k8s)
+                .createOrUpdateConfigMap(eq(NS), eq(SECURITY_CM), anyMap(), anyMap(), anyMap());
+
+        String notice = service.afterRollbackGroupProvider(NS, "trino", values);
+
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource());
+        assertTrue(notice.contains("KDPS could not take that out of its plugin configuration (forbidden)"), notice);
+        verify(k8s, never()).restartReleaseWorkloads(anyString(), anyString());
+    }
+
+    @Test
+    void aRollbackThatCannotReadThePluginConfigurationSaysSoAndLeavesTheTagAsItWas() {
+        // Review 15, R15-4: a release that never had Ranger's store, tagged before the rollback. KDPS cannot tell
+        // either way: it asserts nothing about the store and leaves the tag.
+        profileWithoutDirectory("ipa");
+        release("trino", "TRINO", null, "ipa");
+        Map<String, Object> values = Map.of("accessControl", Map.of("type", "ranger"));
+        deployedValues.put("trino", values);
+        new ReleaseMetadataService(view.context).recordProvisioning(NS, "trino", l -> l.setNoGroupSource(true));
+        when(k8s.readConfigMap(NS, SECURITY_CM)).thenThrow(new RuntimeException("timed out"));
+
+        String notice = service.afterRollbackGroupProvider(NS, "trino", values);
+
+        assertTrue(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource(),
+                "the tag is left as it was");
+        assertEquals("KDPS could not read the Ranger plugin configuration of this release after the rollback (timed"
+                + " out), so it cannot tell whether Ranger still takes this release's groups from its own user store,"
+                + " as an earlier version of KDPS may have set it. The \"No source of groups\" tag is left as it was."
+                + " Run Resync / restart to check again.", notice);
+        verify(k8s, never()).createOrUpdateConfigMap(anyString(), eq(SECURITY_CM), anyMap(), anyMap(), anyMap());
+        verify(k8s, never()).restartReleaseWorkloads(anyString(), anyString());
+
+        // Untagged before: still untagged.
+        new ReleaseMetadataService(view.context).recordProvisioning(NS, "trino", l -> l.setNoGroupSource(false));
+        service.afterRollbackGroupProvider(NS, "trino", values);
+        assertFalse(new ReleaseMetadataService(view.context).provisioningOf(NS, "trino").noGroupSource());
+    }
+
+    private void profileWithoutDirectory(String name) {
+        view.as("admin");
+        org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO cfg =
+                new org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO();
+        cfg.mode = "oidc";
+        cfg.oidc = new org.apache.ambari.view.k8s.dto.security.OidcConfig();
+        cfg.oidc.issuerUrl = "https://sso.example.com/realms/odp";
+        new SecurityProfileService(view.context).writeProfile(name, cfg, false);
+    }
+
+    @Test
+    void aRollbackToARevisionWithoutTheDirectoryTouchesNothingBeforeAndRemovesTheSecretAfter() {
+        profileWithDirectoryForGroups("ipa");
+        release("trino", "TRINO", null, "ipa");
+        when(k8s.getHelmReleaseRevisionValues(NS, "trino", 5)).thenReturn(mountingTheDirectory());
+        service.prepareRollbackGroupProvider(NS, "trino", 5);
+        when(k8s.getHelmReleaseRevisionValues(NS, "trino", 3)).thenReturn(Map.of());
+        deployedValues.put("trino", Map.of());
+
+        service.prepareRollbackGroupProvider(NS, "trino", 3);
+        verify(k8s, never()).deleteSecret(anyString(), anyString());
+        service.sweepGroupProviderAfterRollback(NS, "trino");
+
+        verify(k8s).deleteSecret(NS, "trino-kdps-group-provider");
+    }
+
     /** The operation log is written asynchronously; waits for a line to show up. */
     private String awaitLog(String commandId, String expected) throws InterruptedException {
         String content = "";

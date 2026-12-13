@@ -228,6 +228,11 @@ public final class ProvisioningLedger {
      * back by anything: a choice, not something KDPS registered.
      */
     private final Map<String, Boolean> options = new LinkedHashMap<>();
+    /**
+     * Whether the last deploy left the release without any source of people's groups (no directory, no static groups):
+     * the Releases page says so. Written by the deploy step of a service that reads groups itself.
+     */
+    private boolean noGroupSource;
     private boolean truncated;
     private boolean unrecorded;
 
@@ -257,6 +262,11 @@ public final class ProvisioningLedger {
     /** The recorded options (form path to ticked), see {@link #options}. */
     public Map<String, Boolean> options() { return java.util.Collections.unmodifiableMap(options); }
 
+    /** See {@link #noGroupSource}. */
+    public boolean noGroupSource() { return noGroupSource; }
+
+    public void setNoGroupSource(boolean none) { this.noGroupSource = none; }
+
     /** Records an option as the last deploy carrying the service form left it. */
     public void setOption(String path, boolean on) {
         if (path != null && !path.isBlank()) options.put(path, on);
@@ -275,7 +285,7 @@ public final class ProvisioningLedger {
         return oidcClients.isEmpty() && rangerGrants.isEmpty() && rangerRepositories.isEmpty() && principals.isEmpty()
                 && atlasFederation == null && tagSyncSource == null && rangerServiceAdmins == null
                 && viewInstances.isEmpty() && vaultPaths.isEmpty() && platformGrants == null && options.isEmpty()
-                && !truncated;
+                && !noGroupSource && !truncated;
     }
 
     public void addOidcClient(OidcClient client) { addOnce(oidcClients, client); }
@@ -372,6 +382,7 @@ public final class ProvisioningLedger {
         other.vaultPaths.forEach(this::addVaultPath);
         if (other.platformGrants != null) setPlatformGrants(other.platformGrants);
         other.options.forEach(this::setOption);
+        if (other.noGroupSource) setNoGroupSource(true);
         if (other.truncated) markTruncated();
     }
 
@@ -445,6 +456,7 @@ public final class ProvisioningLedger {
                 ledger.setPlatformGrants(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord.read(root.get("pg")));
             }
             root.path("opt").fields().forEachRemaining(e -> ledger.setOption(e.getKey(), e.getValue().asBoolean(false)));
+            if (root.path("ngs").asBoolean(false)) ledger.setNoGroupSource(true);
             if (root.path("truncated").asBoolean(false)) ledger.markTruncated();
         } catch (Exception malformed) {
             ledger.markTruncated();
@@ -537,6 +549,7 @@ public final class ProvisioningLedger {
             ObjectNode o = root.putObject("opt");
             options.forEach(o::put);
         }
+        if (noGroupSource) root.put("ngs", true);
         if (truncated) root.put("truncated", true);
         return root.toString();
     }

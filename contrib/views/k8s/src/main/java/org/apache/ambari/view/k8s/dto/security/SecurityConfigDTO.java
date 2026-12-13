@@ -28,6 +28,12 @@ public class SecurityConfigDTO {
     public TlsConfig tls;
     public java.util.Map<String,Object> extraProperties;
     /**
+     * Optional, whatever the mode: the directory services read people's groups from (see {@link GroupDirectoryConfig}).
+     * The operator's, also on a profile derived from a platform context, whose reconcile keeps it.
+     */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    public GroupDirectoryConfig groupDirectory;
+    /**
      * Non-null when this profile was auto-derived from a KDPS platform context (its value is the
      * context id). KDPS owns the lifecycle of such profiles — it upserts one when a context that
      * carries OIDC is created/updated and prunes it when the context is deleted or loses OIDC —

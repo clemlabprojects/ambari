@@ -175,3 +175,42 @@ describe('Hive catalog', () => {
     expect(JSON.stringify(hive)).not.toContain('impersonation');
   });
 });
+
+describe('Where a person\'s groups come from', () => {
+  it('never from Ranger\'s user store: no such option, no use_ranger_groups', () => {
+    expect(svc.ranger['ranger-trino-security'].use_ranger_groups).toBeUndefined();
+    expect(svc.ranger['ranger-trino-security'].use_ranger_groups_field).toBeUndefined();
+    const f = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'ranger.groupsFromRangerStore');
+    expect(f).toBeUndefined();
+    // Trino 484's LDAP group provider, the file kept in a Secret of KDPS: no chart value carries it or its password.
+    expect(svc.ldapGroupProvider.name).toBe('ldap');
+    expect(svc.ldapGroupProvider.memberOfAttribute).toBe('memberOf');
+    expect(Object.keys(svc.ldapGroupProvider).filter((k) => !k.startsWith('_')).sort()).toEqual(['memberOfAttribute', 'name']);
+  });
+});
+
+describe('The options of AMBARI-1274 and 1275', () => {
+  it('reach KDPS only: none of them is a chart value, ticked or not, and both are recorded with the release', () => {
+    const names = ['icebergCatalog.polarisRealmHeaderOff', 'hiveCatalog.allowWrites'];
+    for (const name of names) {
+      const f = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === name);
+      expect(f.excludeFromValues).toBe(true);
+      expect(f.defaultValue).toBe(false);
+      expect(f.recordWithRelease).toBe(true);
+    }
+    const writes = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.allowWrites');
+    expect(writes.configurationRightWhen).toBe('storedRangerAdmin');
+    const values = buildChartValues({
+      form: svc.form, bindings: [], variables: [], retiredValues: svc.retiredValues,
+      formValues: {
+        releaseName: 'trino',
+        icebergCatalog: { enabled: true, polarisRealmHeaderOff: true },
+        hiveCatalog: { enabled: true, allowWrites: true },
+      },
+    });
+    const text = JSON.stringify(values);
+    for (const leaf of ['polarisRealmHeaderOff', 'allowWrites']) {
+      expect(text).not.toContain(leaf);
+    }
+  });
+});

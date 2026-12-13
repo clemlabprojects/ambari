@@ -115,7 +115,12 @@ public class SecurityProfileService {
                     (p, v) -> p.ldap.adBindPassword = v, (p, set) -> p.ldap.adBindPasswordSet = set,
                     p -> p.ldap != null),
             new SecretField("oidc.clientSecret", p -> p.oidc == null ? null : p.oidc.clientSecret,
-                    (p, v) -> p.oidc.clientSecret = v, (p, set) -> p.oidc.clientSecretSet = set, p -> p.oidc != null));
+                    (p, v) -> p.oidc.clientSecret = v, (p, set) -> p.oidc.clientSecretSet = set, p -> p.oidc != null),
+            new SecretField("groupDirectory.bindPassword",
+                    p -> p.groupDirectory == null ? null : p.groupDirectory.bindPassword,
+                    (p, v) -> p.groupDirectory.bindPassword = v, (p, set) -> p.groupDirectory.bindPasswordSet = set,
+                    // Ticked "Same directory as sign-in", the part has no password of its own: a stored one is deleted.
+                    p -> p.groupDirectory != null && !Boolean.TRUE.equals(p.groupDirectory.sameAsSignIn)));
 
     private final ViewContext viewContext;
     private InstanceSettings settings;
@@ -263,6 +268,17 @@ public class SecurityProfileService {
             }
             if (entry.getValue() == null) {
                 throw new IllegalArgumentException("The security profile '" + id + "' has no settings.");
+            }
+            // The directory for groups: emptied when every field but the password is blank (its stored password is
+            // then deleted), refused when it would give nobody groups or the wrong ones.
+            GroupDirectoryProvider.normalizeForSave(entry.getValue());
+            Map<String, String> problems = GroupDirectoryProvider.saveProblems(entry.getValue(),
+                    secretStored(id, "groupDirectory.bindPassword"), secretStored(id, "ldap.bindPassword"));
+            if (!problems.isEmpty()) {
+                List<String> parts = new ArrayList<>();
+                problems.forEach((field, reason) -> parts.add(field + ": " + reason));
+                throw new IllegalArgumentException("The directory for groups of the security profile '" + id
+                        + "' cannot be saved. " + String.join(" ", parts));
             }
             jsonById.put(id, serializeForStore(id, withoutSecrets(entry.getValue())));
         }
@@ -742,6 +758,15 @@ public class SecurityProfileService {
      * @param before the profile as stored until now, {@code null} for a new one; a secret its row still holds in
      *               clear is kept by moving it, since the row is about to be written without it
      */
+    /** Whether a secret of a stored profile is set (the page sends it blank to keep it). */
+    private boolean secretStored(String id, String fieldName) {
+        try {
+            return isSet(settings().getSecret(secretKey(id, fieldName)));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     private void storeSecrets(String id, SecurityConfigDTO profile, SecurityConfigDTO before) {
         for (SecretField field : SECRET_FIELDS) {
             String key = secretKey(id, field.name());

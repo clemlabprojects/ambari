@@ -35,6 +35,7 @@ import ConfigurationStep from '../components/wizard/ConfigurationStep';
 import ReviewStep from '../components/wizard/ReviewStep';
 import { deepMerge, getAtStr, setAtStr } from '../components/ServiceInstallationModal/bindings';
 import { hiveWriteErrors, hiveWriteWarnings, withFieldErrors, withFieldWarnings } from '../components/ServiceInstallationModal/hiveWarehouse';
+import { lockedOnFields, withLockedOnLocks } from '../components/ServiceInstallationModal/groupsFromDirectory';
 import { seedFieldsFromRelease } from '../components/ServiceInstallationModal/seedFromRelease';
 import { inapplicableOptions, recordedOptionFields, seedRecordedOptions, withApplicabilityLocks, withConfigurationRightLocks } from '../components/ServiceInstallationModal/recordedOptions';
 import { PermissionsContext } from '../context/PermissionsContext';
@@ -43,6 +44,7 @@ import {
 } from '../components/ServiceInstallationModal/platformGrantGroups';
 import { gitOptionsToSubmit } from '../utils/gitOpsBranches';
 import { deploySubmittedMessage } from '../components/common/operationOutcome';
+import { showRefusal } from '../components/common/refusalDialog';
 import { useClusterCapabilities, fieldCapabilityAvailable } from '../components/ServiceInstallationModal/capabilities';
 import { applyFormDefaults, buildChartValues, seedFieldsFromValues } from '../components/ServiceInstallationModal/chartValues';
 import { resourceCheckErrors } from '../components/ServiceInstallationModal/resourceChecks';
@@ -1017,7 +1019,7 @@ const ServiceWizardPage: React.FC = () => {
           let platformRestartDeclined: string[] = [];
           if ((def as any)?.platformGrants) {
             const preview = await previewPlatformGrants(deployRequestBody(finalValues, atlasRestartAuthorized, replaceExistingTls));
-            if (preview?.refusal) { message.error(preview.refusal, 15); return; }
+            if (preview?.refusal) { showRefusal('Deploy not started', preview.refusal, 'The deploy was refused.'); return; }
             (preview?.notices || []).forEach((n) => message.warning(n, 12));
             const declined = await askOutdatedServiceRestarts(preview?.services);
             if (declined === null) return;
@@ -1057,7 +1059,8 @@ const ServiceWizardPage: React.FC = () => {
         });
         return;
       }
-      message.error("Deploy failed: " + e.message);
+      // A refusal names what to change and on which step: it stays on screen until the operator closes it.
+      showRefusal('Deploy not started', e, 'The deploy could not be submitted.');
       } finally {
           setSubmitting(false);
       }
@@ -1224,17 +1227,34 @@ const ServiceWizardPage: React.FC = () => {
   // Said under the box as soon as it is ticked: no warehouse location named, so no location right will be given.
   const hiveWarnings = hiveWriteWarnings(def, resolvedSel as any, installValues);
   const hiveWarningKey = JSON.stringify(hiveWarnings);
+  // The security profile chosen on the first step: one giving Trino a directory for groups keeps internal HTTPS ticked
+  // and greyed (lockedOnWhen), with the reason.
+  const chosenProfileName: string | undefined = (installValues as any)?.securityProfile || undefined;
+  const chosenProfile = chosenProfileName ? (securityProfiles?.profiles as any)?.[chosenProfileName] : undefined;
   const chartStepDefinition = React.useMemo(() => {
     if (!def) return def;
     const base: any = sizingOf(def) ? { ...def, form: formWithout((def as any)?.form, sizingOf(def)!.fields) } : def;
-    const locked = withFieldWarnings(withFieldErrors(withApplicabilityLocks(
+    const locked = withFieldWarnings(withFieldErrors(withLockedOnLocks(withApplicabilityLocks(
       withConfigurationRightLocks(base?.form, {
         canConfigure: !!permissions?.canConfigure, rangerAdminStored: !!resolvedSel?.rangerAdminStored }),
-      resolvedSel as any, installValues), chartNextTried ? hiveErrors : {}),
+      resolvedSel as any, installValues), chosenProfileName, chosenProfile), chartNextTried ? hiveErrors : {}),
       hiveWarnings);
     return locked === base?.form ? base : { ...base, form: locked };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def, permissions, resolvedSel, typedPolarisUri, hiveErrorKey, hiveWarningKey]);
+  }, [def, permissions, resolvedSel, typedPolarisUri, hiveErrorKey, hiveWarningKey, chosenProfileName, chosenProfile]);
+  // Such an option is ticked, whatever it was: the deploy would otherwise leave a coordinator that does not start.
+  React.useEffect(() => {
+    if (!def) return;
+    const unticked = lockedOnFields((def as any)?.form, chosenProfileName, chosenProfile)
+      .filter((name) => getAtStr(installValues, name) !== true);
+    if (unticked.length === 0) return;
+    setInstallValues((prev: any) => {
+      const next = JSON.parse(JSON.stringify(prev ?? {}));
+      unticked.forEach((name) => setAtStr(next, name, true));
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def, chosenProfileName, chosenProfile, installValues]);
   // A greyed option of that kind left ticked (ticked before the context or the URI changed) is unticked: it would
   // change nothing, and the server would record it unticked anyway.
   React.useEffect(() => {

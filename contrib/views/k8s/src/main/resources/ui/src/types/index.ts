@@ -51,6 +51,8 @@ export interface HelmRelease {
   chartRef?: string;
   securityProfile?: string;
   securityProfileStale?: boolean;
+  /** The last deploy left the release without any source of people's groups (rules given to a group match nobody). */
+  noGroupSource?: boolean;
   restartRequired?: boolean;
   deploymentMode?: string; // DIRECT_HELM | FLUX_GITOPS
   gitCommitSha?: string;

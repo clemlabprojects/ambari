@@ -3289,6 +3289,22 @@ public class CommandService {
                                             AmbariActionClient ambariActionClient,
                                             String cluster,
                                             AmbariAliasResolver ambariAliasResolver) {
+        return materializeRangerResources(request, params, effectiveValues, ambariActionClient, cluster,
+                ambariAliasResolver, null);
+    }
+
+    /**
+     * {@link #materializeRangerResources}; with {@code pluginConfigWrites}, the writes of the plugin's configuration
+     * objects (the {@code ranger-*} XML files, groups settings included) are added there to be run by the caller once
+     * the deploy can no longer be refused, instead of being made now.
+     */
+    private List<String> materializeRangerResources(HelmDeployRequest request,
+                                            Map<String, Object> params,
+                                            Map<String, Object> effectiveValues,
+                                            AmbariActionClient ambariActionClient,
+                                            String cluster,
+                                            AmbariAliasResolver ambariAliasResolver,
+                                            List<PluginConfigWrite> pluginConfigWrites) {
         Map<String, Map<String, Object>> rangerSpec = request.getRanger();
         if (rangerSpec == null || rangerSpec.isEmpty()) {
             return List.of();
@@ -3362,16 +3378,9 @@ public class CommandService {
                         this.commandUtils.addOverride(params, policyMgrSslHelmProperty, policyMgrSslFilePath);
                     }
 
-                    // A person's groups come from Ranger's own user store (what Usersync reads from the directory),
-                    // downloaded by the plugin like its policies: the groups Ranger rules name are then the ones the
-                    // person has there, and only those (use.only: no other source adds any). Until the plugin has the
-                    // store (Ranger unreachable, download refused) a person has no group: rules given to groups match
-                    // nobody, never somebody else.
-                    boolean useRangerGroups = Boolean.parseBoolean(String.valueOf(spec.get("use_ranger_groups")));
-                    if (useRangerGroups) {
-                        rangerSecurityConfig.put("ranger.plugin." + rangerServiceType + ".use.rangerGroups", "true");
-                        rangerSecurityConfig.put("ranger.plugin." + rangerServiceType + ".use.only.rangerGroups", "true");
-                    }
+                    // A person's groups come from the directory, which the component reads itself (an LDAP group
+                    // provider from the security profile, see GroupDirectoryProvider); Ranger only compares them with
+                    // the groups its policies name. The plugin never takes them from Ranger's user store.
 
                     String rangerPluginSuperUsers = resolveStringValue(spec.get("superusers"), null);
                     if (rangerPluginSuperUsers != null && !rangerPluginSuperUsers.isBlank()) {
@@ -3456,11 +3465,6 @@ public class CommandService {
                             // under Ranger's default auth_to_local, a user-style one to itself.
                             rangerExtraServiceConfigs.put("policy.download.auth.users", rangerPrincipalPrimary);
                             rangerExtraServiceConfigs.put("tag.download.auth.users", rangerPrincipalPrimary);
-                            if (useRangerGroups) {
-                                // A Kerberized plugin downloads the user store from Ranger's secure endpoint, which
-                                // only the users named here may call.
-                                rangerExtraServiceConfigs.put("userstore.download.auth.users", rangerPrincipalPrimary);
-                            }
                         }
                     } else {
                         String rangerPluginUserName = resolveStringValue(spec.get("plugin_username"), null);
@@ -3764,22 +3768,28 @@ public class CommandService {
                     LOG.warn("Skipping Ranger config {} because XML content is empty", name);
                     continue;
                 }
-                if (asSecret) {
-                    Map<String, byte[]> data = new LinkedHashMap<>();
-                    data.put(xmlKey, xml.getBytes(StandardCharsets.UTF_8));
-                    kubernetesService.createOrUpdateOpaqueSecret(request.getNamespace(), name, data, objectLabels,
-                            rangerObjectAnnotations(objectLabels, request.getNamespace(), null));
-                } else {
-                    Map<String, String> data = new LinkedHashMap<>();
-                    data.put(xmlKey, xml);
-                    kubernetesService.createOrUpdateConfigMap(
-                            request.getNamespace(),
-                            name,
-                            data,
-                            objectLabels,
-                            rangerObjectAnnotations(objectLabels, request.getNamespace(), null)
-                    );
-                }
+                String objectXml = xml;
+                String objectXmlKey = xmlKey;
+                Runnable write = () -> {
+                    if (asSecret) {
+                        Map<String, byte[]> data = new LinkedHashMap<>();
+                        data.put(objectXmlKey, objectXml.getBytes(StandardCharsets.UTF_8));
+                        kubernetesService.createOrUpdateOpaqueSecret(request.getNamespace(), name, data, objectLabels,
+                                rangerObjectAnnotations(objectLabels, request.getNamespace(), null));
+                    } else {
+                        Map<String, String> data = new LinkedHashMap<>();
+                        data.put(objectXmlKey, objectXml);
+                        kubernetesService.createOrUpdateConfigMap(
+                                request.getNamespace(),
+                                name,
+                                data,
+                                objectLabels,
+                                rangerObjectAnnotations(objectLabels, request.getNamespace(), null)
+                        );
+                    }
+                };
+                if (pluginConfigWrites != null) pluginConfigWrites.add(new PluginConfigWrite(name, write));
+                else write.run();
             }
         }
 
@@ -5607,6 +5617,9 @@ public class CommandService {
         // The Kerberos login the install gave the plugin, read before the plugin configuration is written again.
         String kerberosWarning = putReleaseRangerKerberos(rootParams, target, effectiveValues, serviceDefinition.ranger,
                 namespace, releaseName);
+        // Review 15, R15-1: whether the configuration about to be replaced gave Ranger's user store (an earlier version
+        // of KDPS set it so); the running pods keep it until they restart. Null: it could not be read.
+        Boolean storeBefore = rangerStoreGroupsBeforeReapply(serviceDefinition, namespace, releaseName);
 
         AmbariAliasResolver ambariAliasResolver = new AmbariAliasResolver(ctx);
         List<String> rangerWarnings = new ArrayList<>(materializeRangerResources(
@@ -5621,6 +5634,24 @@ public class CommandService {
             rangerWarnings.add(0, kerberosWarning);
         }
         rangerWarnings.forEach(w -> appendCommandLog(commandId, "WARNING: " + w));
+        if (storeBefore == null || storeBefore) {
+            // Ranger's user store may still give the running pods their groups: no "no source of groups" now. The
+            // restart the release is flagged for is made by the next deploy (Resync / restart), which says and
+            // records its source of groups.
+            markRestartRequired(namespace, releaseName);
+            appendCommandLog(commandId, "⚠ " + (storeBefore == null
+                    ? "KDPS could not read the Ranger plugin configuration this reapply replaces, so it cannot tell"
+                    + " whether Ranger still takes this release's groups from its own user store, as an earlier"
+                    + " version of KDPS may have set it. The pods read the new configuration once they restart:"
+                    + " run Resync / restart."
+                    : "Ranger still takes this release's groups from its own user store until its pods restart: the"
+                    + " setting an earlier version of KDPS wrote for that is now out of its plugin configuration."
+                    + " Run Resync / restart."));
+        } else {
+            // The plugin configuration was written again just now, with today's settings for groups: whether the
+            // running release still has a source of groups is said and recorded at the same moment.
+            noteGroupSourceAtReapply(serviceDefinition, namespace, releaseName, releaseValues, commandId);
+        }
         // Reapplying runs no Helm upgrade, so a release deployed by an earlier version keeps mounting the
         // configuration shared by the namespace; that one is left alone, since other releases may use it.
         List<String> stillShared = sharedRangerObjectsStillMounted(serviceDefinition.ranger, releaseValues,
@@ -8940,6 +8971,7 @@ public class CommandService {
             LOG.warn("Could not fingerprint security profile {}: {}", resolvedSecurityProfile, ex.toString());
         }
         applySecurityOverrides(securityCfg, params);
+        checkGroupDirectory(request, securityCfg, resolvedSecurityProfile, params);
 
         // External-service credential routing — when the operator declared external
         // service targets in service.json#externalServiceTargets, for each entry
@@ -9610,6 +9642,14 @@ public class CommandService {
             LOG.error("CRITICAL: effectiveValues is EMPTY. 'helm show values' failed or parsing failed.");
         }
 
+        // The Ranger plugin's configuration objects are written once the deploy can no longer be refused (see the end
+        // of the plan), with the release's source of groups said just before: a refused deploy leaves them as they
+        // were, so the groups a running release has never change without a word.
+        List<PluginConfigWrite> rangerPluginWrites = new ArrayList<>();
+        if (!carriesServiceForm(request)) {
+            // The install step decides the source of groups of such a redeploy by noSourceWithoutForm.
+            params.put(FORM_LESS_REDEPLOY, "true");
+        }
         if (ranger != null && !ranger.isEmpty()) {
             List<String> rangerWarnings = materializeRangerResources(
                     request,
@@ -9617,8 +9657,10 @@ public class CommandService {
                     effectiveValues,
                     ambariActionClient,
                     cluster,
-                    ambariAliasResolver
+                    ambariAliasResolver,
+                    rangerPluginWrites
             );
+            params.put(RANGER_PLUGIN_PLANNED, "true");
             rangerWarnings.forEach(w -> appendCommandLog(id, "WARNING: " + w));
             overrides = this.commandUtils.loadValuesFromParams(params);
             if (overrides == null) {
@@ -10646,6 +10688,23 @@ public class CommandService {
             throw new IllegalStateException(missingPlannedPermission);
         }
 
+        // The plan is complete: an OIDC client that could not be registered refuses it now, before anything runs and
+        // before the release is recorded.
+        refuseOidcWithoutIngressTls(rootCommand, commandStatusEntity);
+        // Nothing refuses the deploy any more, but a Ranger plugin configuration that cannot be written: the release's
+        // source of groups is said and recorded first, so that a configuration written in part never goes without it,
+        // then the configuration is written, before the release is recorded (a first install whose write fails leaves
+        // no release that never ran).
+        // Review 20, R13-1: Ranger's user store never gives Trino its groups any more. A redeploy without the form takes
+        // the settings an earlier version wrote for it out of the plugin configuration, with the other writes; a deploy
+        // with the form rewrites that configuration without them. Either way the pods restart once the deploy is
+        // applied, so that Ranger stops using the store, and the source of groups said below is the one in force.
+        RangerStoreGroups storeGroups = rangerStoreGroupsAtPlan(request, params, rangerPluginWrites);
+        boolean flaggedBefore = noteGroupSourceAtPlan(request, securityCfg, resolvedSecurityProfile, params,
+                ranger != null && !ranger.isEmpty(), id);
+        writeRangerPluginConfiguration(request, rangerPluginWrites, flaggedBefore, rootCommand, commandStatusEntity);
+        storeGroups.afterWrite(request.getNamespace(), request.getReleaseName(), id);
+
         // Recorded once the deploy is sure to run: a refused deploy leaves the release's record as it was. A GitOps
         // release is recorded by its commit step instead, also when it is new: a release whose preparation fails has
         // nothing in Git and nothing running to know about.
@@ -10680,10 +10739,51 @@ public class CommandService {
             LOG.info("Skipping command correlation ConfigMap; Kerberos injection mode is {}", kerberosInjectionMode);
         }
 
-        // The plan is complete: an OIDC client that could not be registered refuses it now, before anything runs.
-        refuseOidcWithoutIngressTls(rootCommand, commandStatusEntity);
         LOG.info("Queued DEPLOY_COMPOSITE id={} steps={} at {}", id, childCommands.size(), now);
         return id;
+    }
+
+    /** The write of one object of a Ranger plugin's configuration ({@code ranger-*} XML), deferred to the plan's end. */
+    record PluginConfigWrite(String object, Runnable write) {
+    }
+
+    /**
+     * Writes the Ranger plugin's configuration objects of a deploy at the end of its plan (every service with a Ranger
+     * block). When a write fails the plan is refused and closed, before the release is recorded; the operation's log
+     * says which objects were written and which were not. When nothing was written, the release's "no source of
+     * groups" flag, said just before, is put back as it was (its groups did not change); written in part, the flag and
+     * the line stay, since the release follows what was written at its next restart.
+     */
+    private void writeRangerPluginConfiguration(HelmDeployRequest request, List<PluginConfigWrite> writes,
+                                                boolean flaggedBefore, CommandEntity rootCommand,
+                                                CommandStatusEntity rootStatus) {
+        List<String> written = new ArrayList<>();
+        for (PluginConfigWrite w : writes) {
+            try {
+                w.write().run();
+                written.add(w.object());
+            } catch (RuntimeException e) {
+                String reason = "Could not write the Ranger plugin configuration of " + request.getReleaseName()
+                        + " (" + w.object() + "): " + e.getMessage();
+                List<String> left = writes.subList(written.size(), writes.size()).stream()
+                        .map(PluginConfigWrite::object).toList();
+                if (written.isEmpty()) {
+                    appendCommandLog(rootCommand.getId(), "Nothing of the Ranger plugin configuration was written: the"
+                            + " release keeps the configuration, and the groups, it had.");
+                    if (releases().provisioningOf(request.getNamespace(), request.getReleaseName()).noGroupSource()
+                            != flaggedBefore) {
+                        releases().recordProvisioning(request.getNamespace(), request.getReleaseName(),
+                                ledger -> ledger.setNoGroupSource(flaggedBefore));
+                    }
+                } else {
+                    appendCommandLog(rootCommand.getId(), "⚠ The Ranger plugin configuration was written in part: "
+                            + String.join(", ", written) + " written, " + String.join(", ", left) + " not. A running"
+                            + " release follows what was written at its next restart: deploy again to write it whole.");
+                }
+                refuseStoredPlan(rootCommand, rootStatus, reason);
+                throw new IllegalStateException(reason, e);
+            }
+        }
     }
 
     /**
@@ -12381,6 +12481,8 @@ public class CommandService {
                                 namespace, kerberosInjectionMode, kerberosClusterEnabled);
                     }
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
+                    // What the install will add for the groups, without writing its Secret: refusals come here first.
+                    applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, false);
 
                     appendCommandLog(id, "Dry-run main release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeat = startHeartbeat(id, () -> {
@@ -12422,6 +12524,7 @@ public class CommandService {
                     }
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
 
+                    applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
                     applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
                     appendCommandLog(id, "Installing release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeatDeploy = startHeartbeat(id, () -> {
@@ -12458,6 +12561,8 @@ public class CommandService {
                                         stepLog(id, child.getId())));
                         this.kubernetesService.ensureReleaseLabelsOnIngresses(namespace, releaseName);
                         checkCoordinatorHttpGuard(namespace, releaseName, id);
+                        sweepGroupProvider(stringValue(childParams.get("serviceKey")), namespace, releaseName,
+                                valuesMap, id);
                     } finally {
                         if (heartbeatDeploy != null) heartbeatDeploy.cancel(false);
                         // Final belt-and-suspenders tag for the success path (and stop the poller).
@@ -12537,24 +12642,39 @@ public class CommandService {
                     Map<String, String> overrideProperties = plannedReleaseOverrides(childParams);
                     this.kubernetesService.createNamespace(namespace);
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
-                    applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
+                    // A GitOps release is recorded by its commit: before it, KDPS lists no release to uninstall.
+                    boolean firstGitOpsRelease = releases().find(namespace, releaseName) == null;
+                    applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
+                    FluxGitOpsBackend.CommitResult commit;
+                    // From the write of the Secret of the directory for groups to the commit: a first release whose
+                    // step fails in between leaves nothing in Git and no release to uninstall, so that Secret (bind
+                    // password included) is removed now.
+                    try {
+                        applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
 
-                    Object baseUriParam = childParams.get("_baseUri");
-                    DeploymentContext gitOpsContext = new DeploymentContext(repoId, version, null, null, null,
-                            baseUriParam == null ? null : URI.create(String.valueOf(baseUriParam)), null);
-                    Object kerberosParam = childParams.get("kerberosClusterEnabled");
-                    // Each dependency the commit writes gets what its Helm install would: computed only for those it
-                    // writes, so no pull Secret is created in the namespace of one it leaves out.
-                    Map<String, Map<String, Object>> dependencySteps = gitOpsDependencySteps(childParams);
-                    FluxGitOpsBackend.PlannedRelease planned = new FluxGitOpsBackend.PlannedRelease(overrideProperties,
-                            kerberosParam == null ? null : isKerberosClusterEnabled(kerberosParam),
-                            (dependency, dependencyNamespace, dependencyRepoId) -> dependencySteps.containsKey(dependency)
-                                    ? dependencyReleaseOverrides(dependencySteps.get(dependency), dependencyNamespace,
-                                            dependencyRepoId)
-                                    : Map.of());
-                    appendCommandLog(id, "Committing HelmRelease " + namespace + "/" + releaseName + " to Git");
-                    FluxGitOpsBackend.CommitResult commit = this.fluxGitOpsBackend.commit(
-                            gitOpsRequestFromParams(childParams, valuesMap), gitOpsContext, planned);
+                        Object baseUriParam = childParams.get("_baseUri");
+                        DeploymentContext gitOpsContext = new DeploymentContext(repoId, version, null, null, null,
+                                baseUriParam == null ? null : URI.create(String.valueOf(baseUriParam)), null);
+                        Object kerberosParam = childParams.get("kerberosClusterEnabled");
+                        // Each dependency the commit writes gets what its Helm install would: computed only for those
+                        // it writes, so no pull Secret is created in the namespace of one it leaves out.
+                        Map<String, Map<String, Object>> dependencySteps = gitOpsDependencySteps(childParams);
+                        FluxGitOpsBackend.PlannedRelease planned = new FluxGitOpsBackend.PlannedRelease(
+                                overrideProperties, kerberosParam == null ? null : isKerberosClusterEnabled(kerberosParam),
+                                (dependency, dependencyNamespace, dependencyRepoId) -> dependencySteps.containsKey(dependency)
+                                        ? dependencyReleaseOverrides(dependencySteps.get(dependency), dependencyNamespace,
+                                                dependencyRepoId)
+                                        : Map.of());
+                        appendCommandLog(id, "Committing HelmRelease " + namespace + "/" + releaseName + " to Git");
+                        commit = this.fluxGitOpsBackend.commit(gitOpsRequestFromParams(childParams, valuesMap),
+                                gitOpsContext, planned);
+                    } catch (Exception failed) {
+                        if (firstGitOpsRelease) {
+                            sweepGroupProvider(stringValue(childParams.get("serviceKey")), namespace, releaseName,
+                                    Map.of(), id, "this first commit did not happen, so no release reads it");
+                        }
+                        throw failed;
+                    }
 
                     // Git holds the deploy now: the release metadata describes what Flux runs, or will once merged.
                     boolean restartPods = restartFlagged(namespace, releaseName);
@@ -12615,6 +12735,18 @@ public class CommandService {
                     } catch (Exception ex) {
                         LOG.warn("Could not label the Helm Secret or Ingresses of {}/{}: {}", namespace, releaseName,
                                 ex.toString());
+                    }
+                    // Flux has applied what was committed: a group provider Secret the release no longer mounts goes.
+                    try {
+                        String sweptService = stringValue(rootParams.get("serviceKey"));
+                        if (sweptService.isBlank() && releases().find(namespace, releaseName) != null) {
+                            sweptService = stringValue(releases().find(namespace, releaseName).getServiceKey());
+                        }
+                        sweepGroupProvider(sweptService, namespace, releaseName,
+                                kubernetesService.getHelmReleaseValues(namespace, releaseName), id);
+                    } catch (RuntimeException ex) {
+                        LOG.warn("Could not read the values of {}/{} to sweep its group provider Secret: {}",
+                                namespace, releaseName, ex.toString());
                     }
                     if (restartFlagged(namespace, releaseName)) {
                         // The wait step carries only the release name: the planned metadata is the operation's.
@@ -15270,7 +15402,8 @@ public class CommandService {
 
     /**
      * Flags a release for a restart on the Releases page ("Resync / restart"), after something its pods read at
-     * startup changed outside a deploy: its keytab or its OIDC client secret. The next deploy of the release clears it.
+     * startup changed outside a deploy: its keytab, its OIDC client secret, or its Ranger plugin configuration. The next
+     * deploy of the release clears it.
      */
     private void markRestartRequired(String namespace, String releaseName) {
         try {
@@ -15397,15 +15530,15 @@ public class CommandService {
         } catch (Exception e) {
             markRestartRequired(namespace, releaseName);
             appendCommandLog(commandId, "WARNING: could not restart the pods of release " + namespace + "/"
-                    + releaseName + ": " + e.getMessage() + ". They still use the keytab or client secret they"
-                    + " started with: run Resync / restart again, or restart them by hand.");
+                    + releaseName + ": " + e.getMessage() + ". They still use the keytab, client secret or Ranger"
+                    + " plugin configuration they started with: run Resync / restart again, or restart them by hand.");
             return;
         }
         if (restarted.isEmpty()) {
             markRestartRequired(namespace, releaseName);
             appendCommandLog(commandId, "WARNING: release " + namespace + "/" + releaseName + " has no Deployment,"
-                    + " StatefulSet or DaemonSet to restart; restart its pods by hand so they use the new keytab or"
-                    + " client secret.");
+                    + " StatefulSet or DaemonSet to restart; restart its pods by hand so they use the new keytab,"
+                    + " client secret or Ranger plugin configuration.");
             return;
         }
         try {
@@ -15414,7 +15547,8 @@ public class CommandService {
             LOG.warn("Could not clear the restart flag of release {}/{}: {}", namespace, releaseName, e.toString());
         }
         appendCommandLog(commandId, "Restarted the pods of release " + namespace + "/" + releaseName
-                + " so they use the new keytab or client secret: " + String.join(", ", restarted));
+                + " so they use the new keytab, client secret or Ranger plugin configuration: "
+                + String.join(", ", restarted));
     }
 
     /** The global configuration fingerprint a deploy records for its release, from its planned metadata. */
@@ -22721,6 +22855,33 @@ public class CommandService {
         return null;
     }
 
+    /**
+     * Before anything changes on the platform, what the Helm and GitOps steps would refuse about the release's group
+     * provider ({@link GroupDirectoryProvider#apply} as a dry run on the values and overrides planned so far): a group
+     * provider the release gives itself while the profile gives a directory, a Secret of that name KDPS did not write,
+     * a truststore variable name Trino cannot read, internal HTTPS off ({@link GroupDirectoryProvider#configDirProblem}:
+     * the wizard keeps it ticked for such a release, this covers a request that does not come from the form, and a
+     * redeploy without the form of a release deployed with it off, which is refused here rather than left with a
+     * coordinator that does not start). The steps check again, with the profile as it is then.
+     */
+    private void checkGroupDirectory(HelmDeployRequest request, SecurityConfigDTO cfg, String profileName,
+                                     Map<String, Object> params) {
+        StackServiceDef def = definitionOrNull(request.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return;
+        GroupDirectoryProvider.Directory directory = GroupDirectoryProvider.directoryOf(cfg, profileName);
+        if (directory == null) return;
+        Map<String, Object> values = new LinkedHashMap<>(request.getValues() == null ? Map.of() : request.getValues());
+        Map<String, String> overrides = plannedReleaseOverrides(params);
+        String closed = GroupDirectoryProvider.configDirProblem(values, overrides, def.ldapGroupProvider, profileName);
+        if (closed != null) {
+            LOG.warn("{}/{}: deploy refused: {} {}", request.getNamespace(), request.getReleaseName(), closed,
+                    GroupDirectoryProvider.configDirExplanation(profileName));
+            throw new IllegalArgumentException(closed);
+        }
+        GroupDirectoryProvider.apply(def.ldapGroupProvider, directory, request.getNamespace(), request.getReleaseName(),
+                values, overrides, groupProviderStore(request.getNamespace()), false);
+    }
+
     private StackServiceDef definitionOrNull(String serviceKey) {
         if (serviceKey == null || serviceKey.isBlank()) return null;
         try {
@@ -22728,6 +22889,573 @@ public class CommandService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** The release namespace's Secrets, as {@link GroupDirectoryProvider} reads and writes them. */
+    GroupDirectoryProvider.Store groupProviderStore(String namespace) {
+        return new GroupDirectoryProvider.Store() {
+            @Override
+            public io.fabric8.kubernetes.api.model.Secret get(String name) {
+                return kubernetesService.getSecret(namespace, name);
+            }
+
+            @Override
+            public void write(String name, Map<String, byte[]> data, Map<String, String> labels,
+                              Map<String, String> annotations) {
+                try {
+                    kubernetesService.createNamespace(namespace);
+                } catch (Exception ignore) {
+                    // the write below says it when the namespace is missing
+                }
+                kubernetesService.createOrUpdateOpaqueSecret(namespace, name, data, labels, annotations);
+            }
+
+            @Override
+            public void delete(String name) {
+                kubernetesService.deleteSecret(namespace, name);
+            }
+        };
+    }
+
+    /** The plain sentence the release page and the step log show for a release without a source of groups. */
+    static final String NO_GROUP_SOURCE = "This release has no source of groups: rules given to a group match nobody";
+
+    /**
+     * Before the chart is installed or committed: the release's group provider as its security profile now gives it
+     * (see {@link GroupDirectoryProvider}), read from the profile at this moment, so the bind password is never kept
+     * with the operation. The Secret is written only when {@code write} (not by a dry run); one no longer needed is
+     * removed only once the release no longer mounts it ({@link #sweepGroupProvider}). A release left without any source
+     * of groups (no directory, no static groups of its own) says so in the step's log and on the Releases page.
+     */
+    void applyGroupDirectory(Map<String, Object> childParams, String namespace, String releaseName,
+                             Map<String, Object> values, Map<String, String> overrides, String stepId, boolean write) {
+        StackServiceDef def = definitionOrNull(stringValue(childParams.get("serviceKey")));
+        if (def == null || def.ldapGroupProvider == null) return;
+        String profileName = stringValue(childParams.get("securityProfile"));
+        SecurityConfigDTO cfg = profileName.isBlank() ? null : loadSecurityConfig(profileName);
+        if (!profileName.isBlank() && cfg == null) {
+            throw new IllegalStateException("The security profile '" + profileName + "' of this deploy no longer"
+                    + " exists (step: " + (write ? "install or commit" : "dry run") + " of the release). Restore it"
+                    + " and resume the operation, or deploy again with another profile.");
+        }
+        GroupDirectoryProvider.Selection selection = GroupDirectoryProvider.select(cfg, profileName);
+        GroupDirectoryProvider.Directory directory = selection.directory();
+        if (directory != null) {
+            // Before the Secret is written: the profile may have been given a directory since the plan.
+            String closed = GroupDirectoryProvider.configDirProblem(values, overrides, def.ldapGroupProvider,
+                    profileName);
+            if (closed != null) {
+                if (write) appendCommandLog(stepId, GroupDirectoryProvider.configDirExplanation(profileName));
+                LOG.warn("{}/{}: refused: {} {}", namespace, releaseName, closed,
+                        GroupDirectoryProvider.configDirExplanation(profileName));
+                throw new IllegalArgumentException(closed);
+            }
+        }
+        GroupDirectoryProvider.Outcome outcome = GroupDirectoryProvider.apply(def.ldapGroupProvider, directory,
+                namespace, releaseName, values, overrides, groupProviderStore(namespace), write);
+        if (!write) return; // the install says it
+        if (outcome.note() != null) {
+            appendCommandLog(stepId, outcome.note());
+            LOG.info("{}/{}: group provider: {}", namespace, releaseName, outcome.note());
+        }
+        if (directory != null && directory.url().toLowerCase(Locale.ROOT).startsWith("ldap://")) {
+            appendCommandLog(stepId, "⚠ The directory for groups has a plain ldap:// address: Trino sends its bind"
+                    + " password unencrypted (Trino 484 does not use StartTLS there).");
+        }
+        if (selection.problem() != null) appendCommandLog(stepId, "⚠ " + selection.problem());
+        String gap = directory == null ? GroupDirectoryProvider.signInDirectoryGap(cfg) : null;
+        if (gap != null) appendCommandLog(stepId, "⚠ " + gap);
+        // Said for a release whose access control is Ranger only: groups matter to Ranger's rules (a release without
+        // Ranger, or with file rules naming users, is not told about groups it does not use).
+        boolean statics = GroupDirectoryProvider.staticGroups(def.ldapGroupProvider, values, overrides);
+        boolean none;
+        if ("true".equals(stringValue(childParams.get(FORM_LESS_REDEPLOY)))) {
+            none = noSourceWithoutForm(usesRanger(values, overrides), directory != null, statics);
+        } else {
+            none = "true".equals(stringValue(childParams.get(RANGER_PLUGIN_PLANNED))) && directory == null && !statics;
+        }
+        if (none) {
+            appendCommandLog(stepId, "⚠ " + NO_GROUP_SOURCE + ". " + noGroupSourceHint(profileName));
+            LOG.warn("{}/{}: {}", namespace, releaseName, NO_GROUP_SOURCE);
+        }
+        recordProvisioning(childParams, ledger -> ledger.setNoGroupSource(none));
+    }
+
+    /**
+     * Step parameter set when a deploy carries no service form (Resync / restart, Refresh security profile, an
+     * autoscaling change, a GitOps catalog save): the release's source of groups is decided by
+     * {@link #noSourceWithoutForm} from the values it is deployed with.
+     */
+    static final String FORM_LESS_REDEPLOY = "_formLessRedeploy";
+
+    /**
+     * The Ranger plugin settings with which an earlier version of KDPS (AMBARI-1271) had a release's Ranger take
+     * people's groups from its own user store, and only from there. Review 20, R13-1, owner's decision: Trino never
+     * takes groups from that store; a deploy, redeploy or rollback by this version leaves the release's plugin
+     * configuration without them.
+     */
+    static List<String> rangerStoreGroupSettings(String serviceType) {
+        return List.of("ranger.plugin." + serviceType + ".use.rangerGroups",
+                "ranger.plugin." + serviceType + ".use.only.rangerGroups");
+    }
+
+    /** A plugin's security XML without the properties of {@link #rangerStoreGroupSettings}; null stays null. */
+    static String withoutRangerStoreGroups(String xml, String serviceType) {
+        if (xml == null) return null;
+        String out = xml;
+        for (String name : rangerStoreGroupSettings(serviceType)) {
+            out = Pattern.compile("[ \\t]*<property>(?:(?!</property>).)*?<name>\\s*" + Pattern.quote(name)
+                    + "\\s*</name>(?:(?!</property>).)*?</property>[ \\t]*(\\r?\\n)?", Pattern.DOTALL)
+                    .matcher(out).replaceAll("");
+        }
+        return out;
+    }
+
+    /** The ConfigMap holding a release's own Ranger plugin security XML, the key of that XML, the plugin's type. */
+    record PluginSecurityConfig(String name, String key, String serviceType) {
+    }
+
+    /**
+     * The release's own Ranger plugin security ConfigMap, as its definition names it; null for a definition without a
+     * group provider (only Trino reads groups from a directory) or without such an object.
+     */
+    PluginSecurityConfig pluginSecurityConfig(StackServiceDef def, String namespace, String releaseName) {
+        if (def == null || def.ldapGroupProvider == null || def.ranger == null) return null;
+        Map<String, Object> settings = def.ranger.get("ranger-plugin-settings");
+        String serviceType = settings == null ? null : resolveStringValue(settings.get("service_type"), null);
+        if (serviceType == null) return null;
+        for (Map<String, Object> spec : def.ranger.values()) {
+            if (spec == null || !"ranger-security".equals(spec.get("type"))
+                    || "secret".equalsIgnoreCase(resolveStringValue(spec.get("cm_type"), ""))) {
+                continue;
+            }
+            String template = resolveStringValue(spec.get("cm_name"), null);
+            if (template == null) continue;
+            return new PluginSecurityConfig(rangerObjectName(template, releaseName, namespace),
+                    rangerObjectName(template, null, null) + ".xml", serviceType);
+        }
+        return null;
+    }
+
+    /**
+     * Whether the release's plugin security ConfigMap gives Ranger's user store as the source of groups
+     * ({@link #rangerStoreGroupSettings}): false when it does not, or there is none.
+     *
+     * @throws RuntimeException when it cannot be read
+     */
+    boolean rangerStoreGroupsSet(PluginSecurityConfig config, String namespace) {
+        io.fabric8.kubernetes.api.model.ConfigMap cm = kubernetesService.readConfigMap(namespace, config.name());
+        String xml = cm == null || cm.getData() == null ? null : cm.getData().get(config.key());
+        return xml != null && !xml.equals(withoutRangerStoreGroups(xml, config.serviceType()));
+    }
+
+    /**
+     * Takes Ranger's user store out of the release's groups: rewrites its plugin security ConfigMap without
+     * {@link #rangerStoreGroupSettings}, keeping everything else.
+     *
+     * @return whether it did (false: the ConfigMap held none of them, or there is none)
+     * @throws RuntimeException when the ConfigMap cannot be read or written
+     */
+    boolean dropRangerStoreGroups(PluginSecurityConfig config, String namespace) {
+        io.fabric8.kubernetes.api.model.ConfigMap cm = kubernetesService.readConfigMap(namespace, config.name());
+        String xml = cm == null || cm.getData() == null ? null : cm.getData().get(config.key());
+        String without = withoutRangerStoreGroups(xml, config.serviceType());
+        if (xml == null || xml.equals(without)) return false;
+        Map<String, String> data = new LinkedHashMap<>(cm.getData());
+        data.put(config.key(), without);
+        Map<String, String> labels = cm.getMetadata().getLabels() == null ? Map.of() : cm.getMetadata().getLabels();
+        Map<String, String> annotations = cm.getMetadata().getAnnotations() == null ? Map.of()
+                : cm.getMetadata().getAnnotations();
+        kubernetesService.createOrUpdateConfigMap(namespace, config.name(), data, labels, annotations);
+        LOG.info("{}/{}: took {} out of the Ranger plugin configuration", namespace, config.name(),
+                rangerStoreGroupSettings(config.serviceType()));
+        return true;
+    }
+
+    /** What the operation's log says once Ranger's user store was taken out of a release's groups. */
+    static final String RANGER_STORE_GROUPS_DROPPED = "Ranger no longer takes this release's groups from its own user"
+            + " store (an earlier version of KDPS had set it so; that setting is now out of its plugin configuration)";
+
+    /** Whether a deploy takes Ranger's user store out of the release's groups, and what it does once written. */
+    final class RangerStoreGroups {
+        private final java.util.concurrent.atomic.AtomicBoolean dropped = new java.util.concurrent.atomic.AtomicBoolean();
+        private boolean unread;
+
+        /**
+         * Once the plugin configuration was written: when the store was taken out (or the configuration replaced could
+         * not be read), the release is flagged for a restart, which the deploy makes once it is applied.
+         */
+        void afterWrite(String namespace, String releaseName, String operationId) {
+            if (dropped.get()) {
+                markRestartRequired(namespace, releaseName);
+                appendCommandLog(operationId, RANGER_STORE_GROUPS_DROPPED + ": its pods restart once the deploy is"
+                        + " applied, so that Ranger stops using it.");
+            } else if (unread) {
+                markRestartRequired(namespace, releaseName);
+                appendCommandLog(operationId, "⚠ KDPS could not read the Ranger plugin configuration this deploy"
+                        + " replaces: the pods restart once the deploy is applied, so that they read the new one.");
+            }
+        }
+    }
+
+    /**
+     * At the end of a deploy's plan, for a release whose definition reads groups from a directory: a redeploy without
+     * the form of a release whose access control is Ranger gets a write that takes Ranger's user store out of its
+     * plugin configuration (run with the other plugin configuration writes, and failing as they do); a deploy with the
+     * form, which rewrites that configuration without it, notes whether the configuration it replaces had it.
+     */
+    RangerStoreGroups rangerStoreGroupsAtPlan(HelmDeployRequest request, Map<String, Object> params,
+                                              List<PluginConfigWrite> pluginConfigWrites) {
+        RangerStoreGroups out = new RangerStoreGroups();
+        StackServiceDef def = definitionOrNull(request.getServiceKey());
+        PluginSecurityConfig config = pluginSecurityConfig(def, request.getNamespace(), request.getReleaseName());
+        if (config == null) return out;
+        if (carriesServiceForm(request)) {
+            if (pluginConfigWrites.stream().noneMatch(w -> config.name().equals(w.object()))) return out;
+            try {
+                out.dropped.set(rangerStoreGroupsSet(config, request.getNamespace()));
+            } catch (RuntimeException e) {
+                LOG.warn("{}/{}: could not read the Ranger plugin configuration before replacing it: {}",
+                        request.getNamespace(), request.getReleaseName(), e.toString());
+                out.unread = true;
+            }
+            return out;
+        }
+        if (!usesRanger(request.getValues(), plannedReleaseOverrides(params))) return out;
+        pluginConfigWrites.add(new PluginConfigWrite(config.name(),
+                () -> out.dropped.set(dropRangerStoreGroups(config, request.getNamespace()))));
+        return out;
+    }
+
+    /**
+     * Whether a release redeployed without the service form, or rolled back, is left without a source of groups: its
+     * access control is Ranger, and it neither reads KDPS's directory nor has static groups of its own after the
+     * redeploy. Ranger's user store is never one (review 20, R13-1): such a redeploy, or rollback, takes it out of the
+     * plugin configuration of a release an earlier version deployed with it ({@link #dropRangerStoreGroups}).
+     */
+    static boolean noSourceWithoutForm(boolean usesRanger, boolean mountedAfter, boolean staticGroups) {
+        return usesRanger && !mountedAfter && !staticGroups;
+    }
+
+    /** Whether values a release is deployed with make Ranger its access control ({@code accessControl.type}). */
+    static boolean usesRanger(Map<String, Object> values, Map<String, String> overrides) {
+        Object type = GroupDirectoryProvider.value(HelmService.expandDotPaths(values == null ? Map.of() : values),
+                overrides, "accessControl.type");
+        return type != null && "ranger".equalsIgnoreCase(String.valueOf(type).trim());
+    }
+
+    /**
+     * Step parameter set when the deploy plans the release's Ranger plugin (its access control is Ranger): the release's
+     * source of groups is said and recorded for such a release only.
+     */
+    static final String RANGER_PLUGIN_PLANNED = "_rangerPluginPlanned";
+
+    /** What the operator can do about {@link #NO_GROUP_SOURCE}, for a release with that security profile (blank: none). */
+    static String noGroupSourceHint(String profileName) {
+        String profile = profileName == null ? "" : profileName.trim();
+        return "Trino does not take groups from Ranger's user store: " + (profile.isEmpty()
+                ? "the release has no security profile; give it one with a directory for groups ("
+                + GroupDirectoryProvider.PROFILE_STEP + ")"
+                : "fill the directory for groups of its security profile '" + profile + "' (Global Security page)")
+                + " and deploy the release again.";
+    }
+
+    /**
+     * At the end of a deploy's plan, before the Ranger plugin's configuration is written: says in the operation's log
+     * and records with the release whether it will have no source of groups (no directory from its security profile,
+     * no static groups of its own). A deploy with the form decides from its Ranger block: a release whose access
+     * control is not Ranger is never flagged, and loses a flag an earlier deploy set. A redeploy without the form
+     * decides by {@link #noSourceWithoutForm} from the values it is deployed with (Ranger's user store, which an earlier
+     * version may have set, is taken out in the same plan: {@link #rangerStoreGroupsAtPlan}).
+     *
+     * @return whether the release was flagged before, to put back when nothing of the configuration could be written
+     */
+    private boolean noteGroupSourceAtPlan(HelmDeployRequest request, SecurityConfigDTO cfg, String profileName,
+                                          Map<String, Object> params, boolean rangerPlanned, String operationId) {
+        StackServiceDef def = definitionOrNull(request.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return false;
+        boolean flagged = releases().provisioningOf(request.getNamespace(), request.getReleaseName()).noGroupSource();
+        Map<String, Object> values = request.getValues() == null ? Map.of() : request.getValues();
+        Map<String, String> overrides = plannedReleaseOverrides(params);
+        boolean directory = GroupDirectoryProvider.select(cfg, profileName).directory() != null;
+        boolean statics = GroupDirectoryProvider.staticGroups(def.ldapGroupProvider, values, overrides);
+        boolean none;
+        if (carriesServiceForm(request)) {
+            none = rangerPlanned && !directory && !statics;
+        } else {
+            boolean mountedBefore = GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, values);
+            none = noSourceWithoutForm(usesRanger(values, overrides), directory, statics);
+            if (none && mountedBefore && !directory) {
+                appendCommandLog(operationId, "⚠ This redeploy takes the directory for groups away from Trino: its"
+                        + " security profile" + (profileName == null || profileName.isBlank() ? "" : " '" + profileName
+                        + "'") + " gives none any more.");
+            }
+        }
+        noteGroupSource(request.getNamespace(), request.getReleaseName(), none, profileName, operationId);
+        return flagged;
+    }
+
+    /**
+     * Before "Reapply Ranger repository" writes the plugin's configuration again: whether the one it replaces gives
+     * Ranger's user store as the source of groups ({@link #rangerStoreGroupsSet}).
+     *
+     * @return false for a release without such a configuration or without the store; null when it cannot be read
+     */
+    private Boolean rangerStoreGroupsBeforeReapply(StackServiceDef def, String namespace, String releaseName) {
+        PluginSecurityConfig config = pluginSecurityConfig(def, namespace, releaseName);
+        if (config == null) return false;
+        try {
+            return rangerStoreGroupsSet(config, namespace);
+        } catch (RuntimeException e) {
+            LOG.warn("{}/{}: could not read the Ranger plugin configuration before reapplying it: {}", namespace,
+                    releaseName, e.toString());
+            return null;
+        }
+    }
+
+    /**
+     * After "Reapply Ranger repository" wrote the plugin's configuration again (no Helm upgrade): says and records
+     * whether the running release has a source of groups, from the values it is deployed with (KDPS's directory
+     * mounted, or static groups of its own).
+     */
+    private void noteGroupSourceAtReapply(StackServiceDef def, String namespace, String releaseName,
+                                          Map<String, Object> releaseValues, String operationId) {
+        if (def == null || def.ldapGroupProvider == null) return;
+        Map<String, Object> values = releaseValues == null ? Map.of() : releaseValues;
+        boolean none = !GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, values)
+                && !GroupDirectoryProvider.staticGroups(def.ldapGroupProvider, values, null);
+        K8sReleaseEntity release = releases().find(namespace, releaseName);
+        noteGroupSource(namespace, releaseName, none, release == null ? null : release.getSecurityProfile(),
+                operationId);
+    }
+
+    private void noteGroupSource(String namespace, String releaseName, boolean none, String profileName,
+                                 String operationId) {
+        if (none) {
+            appendCommandLog(operationId, "⚠ " + NO_GROUP_SOURCE + ". " + noGroupSourceHint(profileName));
+            LOG.warn("{}/{}: {}", namespace, releaseName, NO_GROUP_SOURCE);
+        } else if (!releases().provisioningOf(namespace, releaseName).noGroupSource()) {
+            return; // nothing to record, nor to clear
+        }
+        releases().recordProvisioning(namespace, releaseName, ledger -> ledger.setNoGroupSource(none));
+    }
+
+    /**
+     * Once the release was deployed with {@code deployedValues} (Helm returned, or Flux is ready), deletes KDPS's group
+     * provider Secret if the release no longer mounts it. Never fails the step: a Secret left is removed at the next
+     * deploy or with the release.
+     */
+    void sweepGroupProvider(String serviceKey, String namespace, String releaseName, Map<String, Object> deployedValues,
+                            String stepId) {
+        sweepGroupProvider(serviceKey, namespace, releaseName, deployedValues, stepId, "the release no longer mounts it");
+    }
+
+    /** {@link #sweepGroupProvider}, the step's log saying {@code why} the Secret was removed. */
+    void sweepGroupProvider(String serviceKey, String namespace, String releaseName, Map<String, Object> deployedValues,
+                            String stepId, String why) {
+        StackServiceDef def = definitionOrNull(serviceKey);
+        if (def == null || def.ldapGroupProvider == null) return;
+        try {
+            if (GroupDirectoryProvider.sweep(def.ldapGroupProvider, namespace, releaseName, deployedValues,
+                    groupProviderStore(namespace))) {
+                if (stepId != null) {
+                    appendCommandLog(stepId, "Removed the Secret " + GroupDirectoryProvider.secretName(releaseName)
+                            + ": " + why + ".");
+                }
+                LOG.info("{}/{}: removed the group provider Secret, no longer mounted", namespace, releaseName);
+            }
+        } catch (RuntimeException e) {
+            LOG.warn("{}/{}: could not remove the group provider Secret no longer mounted: {}", namespace, releaseName,
+                    e.toString());
+        }
+    }
+
+    /**
+     * Why a Helm rollback to {@code revision} is refused, {@code null} when it may go ahead: that revision mounts KDPS's
+     * group provider Secret, the Secret is gone (removed once a later revision no longer mounted it), and the release's
+     * security profile gives no directory for groups to write it from, so the rolled-back coordinator would wait for a
+     * Secret nobody writes and never start. Asked before the protected-cluster confirmation, so the operator reads it
+     * first; {@link #prepareRollbackGroupProvider} asks again once confirmed.
+     */
+    public String rollbackGroupProviderRefusal(String namespace, String releaseName, int revision) {
+        K8sReleaseEntity release = releases().find(namespace, releaseName);
+        StackServiceDef def = release == null ? null : definitionOrNull(release.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return null;
+        Map<String, Object> target = kubernetesService.getHelmReleaseRevisionValues(namespace, releaseName, revision);
+        if (target == null || !GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, target)) return null;
+        if (groupProviderStore(namespace).get(GroupDirectoryProvider.secretName(releaseName)) != null) return null;
+        String profileName = stringValue(release.getSecurityProfile());
+        SecurityConfigDTO cfg = profileName.isBlank() ? null : loadSecurityConfig(profileName);
+        GroupDirectoryProvider.Selection selection = GroupDirectoryProvider.select(cfg, profileName);
+        if (selection.directory() != null) return null;
+        String head = "Revision " + revision + " of " + releaseName + " reads people's groups from a directory,"
+                + " through a file KDPS removed once a later revision no longer read it. ";
+        String other = " Roll back to a revision deployed without a directory for groups, or use Upgrade / Config,"
+                + " which deploys the release with what its security profile gives now.";
+        if (profileName.isBlank()) {
+            return head + "The release has no security profile any more, so KDPS has no directory to give it back: its"
+                    + " coordinator would not start." + other;
+        }
+        if (cfg == null) {
+            return head + "Its security profile '" + profileName + "' no longer exists, so KDPS has no directory to"
+                    + " give it back: its coordinator would not start." + other;
+        }
+        return head + "Its security profile '" + profileName + "' gives no directory for groups any more"
+                + (selection.problem() == null ? "" : " (" + selection.problem() + ")") + ": its coordinator would not"
+                + " start. Fill the directory for groups of that profile again (Global Security page) and roll back,"
+                + " or roll back to a revision deployed without it.";
+    }
+
+    /**
+     * Before a Helm rollback to {@code revision}: when that revision mounts KDPS's group provider Secret and the Secret is
+     * gone (removed once a later revision no longer mounted it), writes it again from the release's security profile,
+     * so that the coordinator finds it. Nothing to do for a release without a group provider, a revision that mounts
+     * none, or a Secret still there.
+     *
+     * @throws IllegalArgumentException as {@link #rollbackGroupProviderRefusal} says (the profile may have changed
+     *                                  since it was asked)
+     */
+    public void prepareRollbackGroupProvider(String namespace, String releaseName, int revision) {
+        String refusal = rollbackGroupProviderRefusal(namespace, releaseName, revision);
+        if (refusal != null) throw new IllegalArgumentException(refusal);
+        K8sReleaseEntity release = releases().find(namespace, releaseName);
+        StackServiceDef def = release == null ? null : definitionOrNull(release.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return;
+        Map<String, Object> target = kubernetesService.getHelmReleaseRevisionValues(namespace, releaseName, revision);
+        if (target == null || !GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, target)) return;
+        GroupDirectoryProvider.Store store = groupProviderStore(namespace);
+        if (store.get(GroupDirectoryProvider.secretName(releaseName)) != null) return;
+        String profileName = stringValue(release.getSecurityProfile());
+        SecurityConfigDTO cfg = profileName.isBlank() ? null : loadSecurityConfig(profileName);
+        GroupDirectoryProvider.Directory directory = GroupDirectoryProvider.select(cfg, profileName).directory();
+        if (directory == null) return; // said by the refusal above
+        GroupDirectoryProvider.apply(def.ldapGroupProvider, directory, namespace, releaseName,
+                new LinkedHashMap<>(target), Map.of(), store, true);
+        LOG.info("{}/{}: wrote the group provider Secret again for the rollback to revision {}", namespace, releaseName,
+                revision);
+    }
+
+    /**
+     * The values a release with a group provider is deployed with now, read before a rollback to judge its source of
+     * groups after it ({@link #afterRollbackGroupProvider}); {@code null} for another release or when they cannot be
+     * read.
+     */
+    public Map<String, Object> valuesBeforeRollback(String namespace, String releaseName) {
+        K8sReleaseEntity release = releases().find(namespace, releaseName);
+        StackServiceDef def = release == null ? null : definitionOrNull(release.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return null;
+        try {
+            return kubernetesService.getHelmReleaseValues(namespace, releaseName);
+        } catch (RuntimeException e) {
+            LOG.warn("{}/{}: could not read the values deployed before the rollback: {}", namespace, releaseName,
+                    e.toString());
+            return null;
+        }
+    }
+
+    /** {@link #afterRollbackGroupProvider} without the values deployed before. */
+    public void sweepGroupProviderAfterRollback(String namespace, String releaseName) {
+        afterRollbackGroupProvider(namespace, releaseName, null);
+    }
+
+    /**
+     * After a Helm rollback: removes KDPS's group provider Secret when the revision now deployed no longer mounts it,
+     * takes Ranger's user store out of the release's groups when an earlier version had set it so (and then restarts the
+     * release's pods, so that Ranger stops using it), and brings the release's "no source of groups" flag in line with
+     * what is then in force ({@link #noSourceWithoutForm}); a plugin configuration that cannot be read leaves the flag
+     * as it was.
+     *
+     * @param before the values deployed before the rollback ({@link #valuesBeforeRollback}), {@code null} if unknown
+     * @return what the Releases page tells the operator, {@code null} for nothing
+     */
+    public String afterRollbackGroupProvider(String namespace, String releaseName, Map<String, Object> before) {
+        K8sReleaseEntity release = releases().find(namespace, releaseName);
+        if (release == null) return null;
+        StackServiceDef def = definitionOrNull(release.getServiceKey());
+        if (def == null || def.ldapGroupProvider == null) return null;
+        Map<String, Object> now;
+        try {
+            now = kubernetesService.getHelmReleaseValues(namespace, releaseName);
+        } catch (RuntimeException e) {
+            LOG.warn("{}/{}: could not check the group provider Secret after the rollback: {}", namespace, releaseName,
+                    e.toString());
+            return null;
+        }
+        sweepGroupProvider(release.getServiceKey(), namespace, releaseName, now, null);
+        Map<String, Object> after = now == null ? Map.of() : now;
+        boolean mountedBefore = before != null && GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, before);
+        boolean flagged = releases().provisioningOf(namespace, releaseName).noGroupSource();
+        boolean ranger = usesRanger(after, null);
+        // Review 20, R13-1: a release an earlier version deployed takes its groups from Ranger's user store until that
+        // is out of its plugin configuration and its pods have restarted; until then it is not without a source.
+        String storeStill = null;
+        String storeNote = "";
+        PluginSecurityConfig config = ranger ? pluginSecurityConfig(def, namespace, releaseName) : null;
+        if (config != null) {
+            boolean storeSet;
+            try {
+                storeSet = rangerStoreGroupsSet(config, namespace);
+            } catch (RuntimeException e) {
+                // Review 15, R15-4: KDPS knows neither way, so it says nothing of the store and leaves the flag.
+                LOG.warn("{}/{}: could not read the Ranger plugin configuration after the rollback: {}", namespace,
+                        releaseName, e.toString());
+                return "KDPS could not read the Ranger plugin configuration of this release after the rollback ("
+                        + e.getMessage() + "), so it cannot tell whether Ranger still takes this release's groups from"
+                        + " its own user store, as an earlier version of KDPS may have set it. The \"No source of"
+                        + " groups\" tag is left as it was. Run Resync / restart to check again.";
+            }
+            if (storeSet) {
+                try {
+                    if (dropRangerStoreGroups(config, namespace)) {
+                        storeNote = restartAfterStoreGroupsDropped(namespace, releaseName);
+                        if (!storeNote.startsWith(RANGER_STORE_GROUPS_DROPPED)) storeStill = storeNote;
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warn("{}/{}: could not take Ranger's user store out of the plugin configuration after the"
+                            + " rollback: {}", namespace, releaseName, e.toString());
+                    storeStill = "Ranger still takes this release's groups from its own user store, as an earlier"
+                            + " version of KDPS set it: KDPS could not take that out of its plugin configuration ("
+                            + e.getMessage() + "). Run Resync / restart to try again.";
+                }
+            }
+        }
+        boolean none = storeStill == null && noSourceWithoutForm(ranger,
+                GroupDirectoryProvider.mountsOwnProvider(def.ldapGroupProvider, after),
+                GroupDirectoryProvider.staticGroups(def.ldapGroupProvider, after, null));
+        if (none != flagged) {
+            releases().recordProvisioning(namespace, releaseName, ledger -> ledger.setNoGroupSource(none));
+        }
+        if (storeStill != null) return storeStill;
+        if (!none) return storeNote.isEmpty() ? null : storeNote;
+        LOG.warn("{}/{}: {} (after the rollback)", namespace, releaseName, NO_GROUP_SOURCE);
+        return (storeNote.isEmpty() ? "" : storeNote + " ")
+                + (mountedBefore ? "The rollback takes the directory for groups away from Trino. " : "") + NO_GROUP_SOURCE
+                + ". " + noGroupSourceHint(release.getSecurityProfile());
+    }
+
+    /**
+     * Restarts a release's pods once Ranger's user store was taken out of its plugin configuration outside a deploy
+     * (after a rollback), so that Ranger stops using it.
+     *
+     * @return the sentence for the operator: starting with {@link #RANGER_STORE_GROUPS_DROPPED} when the pods were
+     *         restarted; otherwise why Ranger still uses the store (the release is then flagged for a restart)
+     */
+    private String restartAfterStoreGroupsDropped(String namespace, String releaseName) {
+        String failure;
+        try {
+            List<String> restarted = kubernetesService.restartReleaseWorkloads(namespace, releaseName);
+            if (!restarted.isEmpty()) {
+                return RANGER_STORE_GROUPS_DROPPED + ": its pods were restarted (" + String.join(", ", restarted)
+                        + ").";
+            }
+            failure = "the release has no Deployment, StatefulSet or DaemonSet to restart";
+        } catch (RuntimeException e) {
+            failure = "KDPS could not restart its pods: " + e.getMessage();
+        }
+        markRestartRequired(namespace, releaseName);
+        return "Ranger still takes this release's groups from its own user store until its pods restart: the setting"
+                + " an earlier version of KDPS wrote for that is out of its plugin configuration, but " + failure
+                + ". Run Resync / restart.";
     }
 
     /**
