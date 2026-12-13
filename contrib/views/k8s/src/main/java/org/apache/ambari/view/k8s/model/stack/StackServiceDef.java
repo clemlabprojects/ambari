@@ -370,6 +370,16 @@ public class StackServiceDef {
     public List<Map<String, Object>> replayableActions;
 
     /**
+     * Names for the addresses a release exposes, as Ambari's quick links name a service's pages: each entry is
+     * {@code {"path": "/mcp", "label": "Polaris MCP server"}}, with an optional {@code "urlPath"} when the address
+     * worth showing is deeper than the exposed path ({@code "/api/catalog"} for the path {@code "/api"}). An Ingress
+     * path or Route of the release whose path is the entry's gets its label on the Releases page, in place of
+     * "Ingress &lt;host&gt;", which repeats for a release exposing several paths on one host. See
+     * {@code ReleaseQuickLinks}.
+     */
+    public List<Map<String, Object>> quickLinks;
+
+    /**
      * Objects the chart leaves in place when the release is uninstalled ({@code helm.sh/resource-policy: keep}), such as
      * Polaris' CloudNativePG database, so that a release installed again under the same name finds its data. Each entry:
      * {@code {"key": ..., "label": ..., "help": ..., "group": ..., "version": ..., "plural": ..., "kind": ...,

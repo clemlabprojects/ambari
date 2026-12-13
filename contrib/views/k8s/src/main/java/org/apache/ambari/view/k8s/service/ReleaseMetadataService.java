@@ -966,7 +966,8 @@ public class ReleaseMetadataService {
 
                         ReleaseEndpointDTO dto = new ReleaseEndpointDTO();
                         dto.setId("ingress-" + safeId(host, path));
-                        dto.setLabel("Ingress " + (host != null ? host : ""));
+                        // The path tells two entries of one host apart; the root needs none.
+                        dto.setLabel("Ingress " + (host != null ? host : "") + ("/".equals(path) ? "" : path));
                         dto.setUrl(url);
                         dto.setKind("public");
                         dto.setDescription("Discovered from Ingress " +

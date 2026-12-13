@@ -1315,5 +1315,20 @@
         "persistence.cnpg.keepOnUninstall"
       ]
     }
+  ],
+  "quickLinks": [
+    {
+      "path": "/",
+      "label": "Polaris Console"
+    },
+    {
+      "path": "/api",
+      "urlPath": "/api/catalog",
+      "label": "Iceberg REST catalog"
+    },
+    {
+      "path": "/mcp",
+      "label": "Polaris MCP server"
+    }
   ]
 }

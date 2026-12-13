@@ -443,6 +443,12 @@ public class HelmResource {
                     }
                     if (!endpointsById.isEmpty()) {
                         releaseDto.endpoints = new ArrayList<>(endpointsById.values());
+                        // The definition names the addresses (quickLinks): "Polaris Console", not three times "Ingress <host>".
+                        String linksServiceKey = metadata == null ? null : metadata.getServiceKey();
+                        if (linksServiceKey != null && !linksServiceKey.isBlank()) {
+                            ReleaseQuickLinks.apply(new StackDefinitionService(viewContext)
+                                    .getServiceDefinition(linksServiceKey), releaseDto.endpoints);
+                        }
                     }
                 } catch (Exception ex) {
                     LOG.warn("Async refresh failed for {}/{}: {}", releaseDto.namespace, releaseDto.name, ex.toString());

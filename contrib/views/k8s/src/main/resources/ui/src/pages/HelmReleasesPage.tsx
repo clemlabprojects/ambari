@@ -1149,6 +1149,11 @@ const HelmReleasesPage: React.FC = () => {
       ]);
     };
 
+    /** The host of an address, or the address itself when it is not a URL. */
+    const endpointHost = (url: string): string => {
+      try { return new URL(url).host; } catch { return url; }
+    };
+
     const renderEndpoints = (release: HelmRelease) => {
     if (!release.endpoints || release.endpoints.length === 0) {
         return '—';
@@ -1159,7 +1164,7 @@ const HelmReleasesPage: React.FC = () => {
         {release.endpoints.map(ep => (
             <div key={ep.id || ep.url}>
             {ep.url ? (
-                <a href={ep.url} target="_blank" rel="noreferrer">
+                <a href={ep.url} target="_blank" rel="noreferrer" title={ep.url}>
                 {ep.label || ep.id || ep.url}
                 </a>
             ) : (
@@ -1632,6 +1637,10 @@ const HelmReleasesPage: React.FC = () => {
                             {rel.endpoints.map(ep => (
                               <div key={ep.id || ep.url}>
                                 {ep.url ? <a href={ep.url} target="_blank" rel="noreferrer">{ep.label || ep.url}</a> : <span>{ep.label || ep.id}</span>}
+                                {/* A named address (the definition's quickLinks) does not say where it is: show it. */}
+                                {ep.url && ep.label && !ep.label.includes(endpointHost(ep.url)) ? (
+                                  <Text type="secondary" copyable={{ text: ep.url }} style={{ marginLeft: 8 }}>{ep.url}</Text>
+                                ) : null}
                                 {ep.internal ? <Tag style={{ marginLeft: 6 }}>internal</Tag> : null}
                               </div>
                             ))}
