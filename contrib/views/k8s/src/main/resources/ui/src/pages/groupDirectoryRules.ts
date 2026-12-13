@@ -26,7 +26,16 @@ const blank = (v: unknown) => v === undefined || v === null || String(v).trim() 
 const SECRET_REFERENCE = /\$\{[a-zA-Z][a-zA-Z0-9_-]*:[^}]+\}/;
 
 const TEXT_FIELDS = ['url', 'bindDn', 'userBaseDn', 'userSearchFilter', 'groupNameAttribute'];
-const REQUIRED = ['url', 'bindDn', 'userBaseDn', 'userSearchFilter'];
+const REQUIRED = ['url', 'bindDn', 'userBaseDn'];
+
+/**
+ * The user search filter KDPS gives Trino when the part's field is left empty (GroupDirectoryProvider#userSearchFilter,
+ * where it is applied): shown as the field's placeholder. Not given to the sign-in directory lent with "Same directory
+ * as sign-in", which needs its own filter.
+ */
+export function defaultUserSearchFilter(mode: unknown): string {
+  return String(mode ?? '').toLowerCase() === 'ad' ? '(sAMAccountName={0})' : '(uid={0})';
+}
 
 /** Why a value cannot be written in Trino's group provider file, or undefined. Never quotes the value. */
 export function valueProblem(v: unknown): string | undefined {
@@ -62,6 +71,7 @@ export function groupDirectoryProblem(field: string, profile: any, passwordStore
     if (blank(l.bindDn)) gaps.push('its bind DN');
     if (blank(l.bindPassword) && !signInPasswordStored) gaps.push('its bind password');
     if (blank(l.baseDn)) gaps.push('its base DN');
+    // No default here: the default filter is for the part's own field only.
     if (blank(l.userSearchFilter)) gaps.push('its user search filter');
     if (gaps.length) return `The sign-in directory gives nobody groups: it has no ${gaps.join(', ')}.`;
     if (!String(l.userSearchFilter).includes('{0}')) {
@@ -93,7 +103,7 @@ export function groupDirectoryProblem(field: string, profile: any, passwordStore
   if (field === 'url' && !/^ldaps?:\/\//i.test(String(value).trim())) {
     return 'Give an ldap:// or ldaps:// address: Trino\'s group provider reads no other.';
   }
-  if (field === 'userSearchFilter' && !String(value).includes('{0}')) {
+  if (field === 'userSearchFilter' && !blank(value) && !String(value).includes('{0}')) {
     return 'Must contain {0}, the user name, e.g. (uid={0}): without it Trino could give a person someone else\'s'
       + ' groups.';
   }

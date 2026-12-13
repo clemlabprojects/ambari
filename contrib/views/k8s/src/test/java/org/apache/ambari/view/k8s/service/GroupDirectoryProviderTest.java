@@ -234,14 +234,16 @@ class GroupDirectoryProviderTest {
         SecurityConfigDTO cfg = oidcWithPart();
         cfg.groupDirectory.bindPassword = null;
         cfg.groupDirectory.userSearchFilter = " ";
+        cfg.groupDirectory.userBaseDn = "";
         GroupDirectoryProvider.Selection s = GroupDirectoryProvider.select(cfg, "corp");
         assertNull(s.directory());
-        assertEquals("The directory for groups of the security profile 'corp' is missing: bind password, user search"
-                + " filter.", s.problem());
+        assertEquals("The directory for groups of the security profile 'corp' is missing: bind password, user base"
+                + " DN.", s.problem());
         Map<String, String> save = GroupDirectoryProvider.saveProblems(cfg, false, false);
-        assertEquals(java.util.Set.of("groupDirectory.bindPassword", "groupDirectory.userSearchFilter"), save.keySet());
+        assertEquals(java.util.Set.of("groupDirectory.bindPassword", "groupDirectory.userBaseDn"), save.keySet(),
+                "a blank filter is not missing: it is the default");
         // A password stored earlier counts: the page sends it blank to keep it.
-        cfg.groupDirectory.userSearchFilter = "(uid={0})";
+        cfg.groupDirectory.userBaseDn = "cn=users,cn=accounts,dc=example,dc=com";
         assertTrue(GroupDirectoryProvider.saveProblems(cfg, true, false).isEmpty());
     }
 
@@ -260,6 +262,81 @@ class GroupDirectoryProviderTest {
         assertTrue(GroupDirectoryProvider.saveProblems(cfg, false, false).get("groupDirectory.url")
                 .contains("ldap:// or ldaps://"));
         assertNull(GroupDirectoryProvider.directoryOf(cfg, "corp"));
+    }
+
+    @Test
+    void aPartLeftWithoutAFilterGetsTheDefaultOfItsSignInModeInTheProviderFile() throws Exception {
+        // LDAP-style directory (an OIDC profile here, its part reading FreeIPA): (uid={0}).
+        SecurityConfigDTO oidc = oidcWithPart();
+        oidc.groupDirectory.userSearchFilter = "  ";
+        assertTrue(GroupDirectoryProvider.saveProblems(oidc, false, false).isEmpty(), "accepted at Save");
+        GroupDirectoryProvider.normalizeForSave(oidc);
+        assertEquals("  ", oidc.groupDirectory.userSearchFilter, "the default is never stored");
+        Properties p = read(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidc, "corp"), null,
+                GroupDirectoryProvider.Chart.of(DEF)));
+        assertEquals("(uid={0})", p.getProperty("ldap.user-search-filter"));
+
+        // A profile signing in with Active Directory: (sAMAccountName={0}).
+        SecurityConfigDTO ad = oidcWithPart();
+        ad.mode = "ad";
+        ad.oidc = null;
+        ad.groupDirectory.userSearchFilter = null;
+        assertTrue(GroupDirectoryProvider.saveProblems(ad, false, false).isEmpty());
+        p = read(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(ad, "corp-ad"), null,
+                GroupDirectoryProvider.Chart.of(DEF)));
+        assertEquals("(sAMAccountName={0})", p.getProperty("ldap.user-search-filter"));
+
+        // A typed filter is written as typed.
+        ad.groupDirectory.userSearchFilter = "(&(objectClass=user)(sAMAccountName={0}))";
+        p = read(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(ad, "corp-ad"), null,
+                GroupDirectoryProvider.Chart.of(DEF)));
+        assertEquals("(&(objectClass=user)(sAMAccountName={0}))", p.getProperty("ldap.user-search-filter"));
+    }
+
+    @Test
+    void theDefaultFilterDoesNotFillAPart() {
+        // Every field but the password cleared: the part is emptied, the default making nothing of it.
+        SecurityConfigDTO cfg = oidcWithPart();
+        cfg.groupDirectory = new GroupDirectoryConfig();
+        cfg.groupDirectory.bindPassword = PASSWORD;
+        assertFalse(GroupDirectoryProvider.isFilled(cfg.groupDirectory));
+        assertNull(GroupDirectoryProvider.select(cfg, "p").directory());
+        assertNull(GroupDirectoryProvider.select(cfg, "p").problem());
+        GroupDirectoryProvider.normalizeForSave(cfg);
+        assertNull(cfg.groupDirectory);
+    }
+
+    @Test
+    void theSignInDirectoryLentWithoutAFilterIsRefusedAsBefore() throws Exception {
+        // The default is for the part's own field only: "Same directory as sign-in" still needs the sign-in profile's
+        // own filter, as on origin/master (same message at Save, no directory at the deploy, the same reason logged).
+        for (String filter : new String[] {null, "", "  "}) {
+            SecurityConfigDTO ticked = ldapSignIn();
+            ticked.ldap.userSearchFilter = filter;
+            ticked.groupDirectory = new GroupDirectoryConfig();
+            ticked.groupDirectory.sameAsSignIn = true;
+            assertEquals(Map.of("groupDirectory.sameAsSignIn",
+                    "The sign-in directory gives nobody groups: it has no its user search filter."),
+                    GroupDirectoryProvider.saveProblems(ticked, false, true));
+            GroupDirectoryProvider.Selection s = GroupDirectoryProvider.select(ticked, "p");
+            assertNull(s.directory());
+            assertEquals("The directory for groups of the security profile 'p' is the sign-in directory, but it has no"
+                    + " its user search filter.", s.problem());
+            assertEquals("it has no its user search filter", GroupDirectoryProvider.signInProblem(ticked, true));
+        }
+        // Typed without {0}, refused as before; typed with {0}, lent as typed.
+        SecurityConfigDTO ticked = ldapSignIn();
+        ticked.groupDirectory = new GroupDirectoryConfig();
+        ticked.groupDirectory.sameAsSignIn = true;
+        ticked.ldap.userSearchFilter = "(objectClass=person)";
+        assertTrue(GroupDirectoryProvider.saveProblems(ticked, false, true).get("groupDirectory.sameAsSignIn")
+                .contains("{0}"));
+        assertNull(GroupDirectoryProvider.directoryOf(ticked, "p"));
+        ticked.ldap.userSearchFilter = " (&(objectClass=person)(uid={0})) ";
+        GroupDirectoryProvider.Directory d = GroupDirectoryProvider.directoryOf(ticked, "p");
+        assertTrue(d.fromSignIn());
+        assertEquals("(&(objectClass=person)(uid={0}))", read(GroupDirectoryProvider.content(d, null,
+                GroupDirectoryProvider.Chart.of(DEF))).getProperty("ldap.user-search-filter"));
     }
 
     @Test

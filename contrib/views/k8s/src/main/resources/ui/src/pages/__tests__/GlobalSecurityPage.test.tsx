@@ -360,6 +360,34 @@ describe('GlobalSecurityPage', () => {
     });
   });
 
+  it('saves a part left without a filter, the default shown in the empty field', async () => {
+    (getSecuritySchema as jest.Mock).mockResolvedValue(groupSchema());
+    const profile = filledProfile();
+    (profile.profiles.ipa.groupDirectory as any).userSearchFilter = '';
+    (getSecurityConfig as jest.Mock).mockResolvedValue(profile);
+
+    render(<GlobalSecurityPage />);
+    const filter = await screen.findByPlaceholderText('(uid={0})');
+    expect(filter).toHaveValue('');
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    await user.click(saveButton());
+
+    await waitFor(() => expect(saveSecurityConfig).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect((saveSecurityConfig as jest.Mock).mock.calls[0][0].profiles.ipa.groupDirectory.userSearchFilter ?? '').toBe('');
+  });
+
+  it('shows the Active Directory default in the empty filter of an AD profile', async () => {
+    (getSecuritySchema as jest.Mock).mockResolvedValue(groupSchema());
+    const profile: any = filledProfile();
+    profile.profiles.ipa = { ...profile.profiles.ipa, mode: 'ad', oidc: undefined,
+      groupDirectory: { ...profile.profiles.ipa.groupDirectory, userSearchFilter: '' } };
+    (getSecurityConfig as jest.Mock).mockResolvedValue(profile);
+
+    render(<GlobalSecurityPage />);
+    expect(await screen.findByPlaceholderText('(sAMAccountName={0})')).toHaveValue('');
+  });
+
   it('sends the cleared part as the page has it, every field blank, for the server to empty it', async () => {
     (getSecuritySchema as jest.Mock).mockResolvedValue(groupSchema());
     (getSecurityConfig as jest.Mock).mockResolvedValue(filledProfile());

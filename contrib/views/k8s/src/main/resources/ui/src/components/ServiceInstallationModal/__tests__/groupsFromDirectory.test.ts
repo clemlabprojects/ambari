@@ -36,6 +36,9 @@ describe('internal HTTPS when groups come from a directory', () => {
     expect(groupDirectoryOf(withPart)).toBe('part');
     expect(groupDirectoryOf(signIn())).toBe('signIn');
     expect(groupDirectoryOf(signIn({ userSearchFilter: '(objectClass=person)' }))).toBeUndefined();
+    // The default filter is the part's only: the sign-in directory without a filter of its own is not lent.
+    expect(groupDirectoryOf(signIn({ userSearchFilter: '' }))).toBeUndefined();
+    expect(groupDirectoryOf(signIn({ userSearchFilter: undefined }))).toBeUndefined();
     expect(groupDirectoryOf(signIn({ bindPasswordSet: false }))).toBeUndefined();
     expect(groupDirectoryOf({ ...signIn(), mode: 'oidc' })).toBeUndefined();
     expect(groupDirectoryOf({ mode: 'oidc' })).toBeUndefined();

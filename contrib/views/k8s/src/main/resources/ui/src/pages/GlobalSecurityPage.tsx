@@ -22,7 +22,7 @@ import { DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from '@ant
 import { getSecurityConfig, getSecurityProfileUsage, getSecuritySchema, saveSecurityConfig, deleteSecurityProfile } from '../api/client';
 import type { SecurityConfig, SecurityProfiles } from '../api/client';
 import { buildProfileFields, isSecretSet, SECRET_SET_PLACEHOLDER, withSecretFlags } from './globalSecurityFields';
-import { groupDirectoryProblem, groupDirectoryUrlWarning } from './groupDirectoryRules';
+import { defaultUserSearchFilter, groupDirectoryProblem, groupDirectoryUrlWarning } from './groupDirectoryRules';
 import { fieldsInErrorLine, focusFirstFieldInError, type FieldInError } from '../utils/fieldsInError';
 
 const { Title, Text } = Typography;
@@ -165,7 +165,8 @@ const GlobalSecurityPage: React.FC = () => {
     })] : [];
     const rules = [...required, ...groupRules];
     const urlWarning = groupField === 'url' ? groupDirectoryUrlWarning(groupDirectoryUrl) : undefined;
-    let input = <Input />;
+    // Left empty, the filter is the default KDPS gives Trino for the sign-in mode: shown in the empty field.
+    let input = <Input placeholder={groupField === 'userSearchFilter' ? defaultUserSearchFilter(mode) : undefined} />;
     if (isBoolean) {
       input = <Switch />;
     } else if (isPassword) {

@@ -79,7 +79,7 @@
     { "name": "groupDirectory.bindDn", "displayName": "Bind DN", "description": "Account that reads people's groups, e.g. uid=reader,cn=users,cn=accounts,dc=example,dc=com", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
     { "name": "groupDirectory.bindPassword", "displayName": "Bind Password", "type": "password", "modes": ["none", "ldap", "ad", "oidc"] },
     { "name": "groupDirectory.userBaseDn", "displayName": "User Base DN", "description": "Where the people are, e.g. cn=users,cn=accounts,dc=example,dc=com", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
-    { "name": "groupDirectory.userSearchFilter", "displayName": "User Search Filter", "description": "Must contain {0}, the user name, e.g. (uid={0})", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
+    { "name": "groupDirectory.userSearchFilter", "displayName": "User Search Filter", "description": "Must contain {0}, the user name.", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] },
     { "name": "groupDirectory.groupNameAttribute", "displayName": "Group Name Attribute", "description": "Attribute that names a group. cn when empty.", "type": "string", "modes": ["none", "ldap", "ad", "oidc"] }
   ]
 }

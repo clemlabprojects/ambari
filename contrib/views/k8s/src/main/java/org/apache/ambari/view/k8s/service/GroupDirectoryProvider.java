@@ -165,6 +165,24 @@ final class GroupDirectoryProvider {
     /** Trino's secrets syntax (airlift 451 SecretsResolver): always replaced when Trino reads the file, never escaped. */
     static final Pattern SECRET_REFERENCE = Pattern.compile("\\$\\{([a-zA-Z][a-zA-Z0-9_-]*):([^}]+?)}");
 
+    /** The user search filter of a directory for groups left without one, the profile signing in with Active Directory. */
+    static final String AD_USER_SEARCH_FILTER = "(sAMAccountName={0})";
+    /** The user search filter of a directory for groups left without one, any other sign-in mode. */
+    static final String LDAP_USER_SEARCH_FILTER = "(uid={0})";
+
+    /**
+     * The user search filter Trino is given: the one typed, else the default of the profile's sign-in mode
+     * ({@code (sAMAccountName={0})} with Active Directory, {@code (uid={0})} otherwise), for the profile's "Directory
+     * for groups" only. The only place the default is applied: every deploy (the wizard's, a redeploy without the form,
+     * a rollback) gets the directory from {@link #select}, which takes the part's filter from here. Never stored: a
+     * profile keeps the field blank. The sign-in directory lent with "Same directory as sign-in" gets no default: it
+     * needs the sign-in profile's own filter, holding {@code {0}}.
+     */
+    static String userSearchFilter(String typed, SecurityConfigDTO cfg) {
+        if (!blank(typed)) return typed.trim();
+        return cfg != null && "ad".equalsIgnoreCase(cfg.mode) ? AD_USER_SEARCH_FILTER : LDAP_USER_SEARCH_FILTER;
+    }
+
     /** The directory a release reads groups from, or null ({@link #select}). */
     static Directory directoryOf(SecurityConfigDTO cfg, String profileName) {
         return select(cfg, profileName).directory();
@@ -201,8 +219,8 @@ final class GroupDirectoryProvider {
             return new Selection(null, where + " is missing: " + String.join(", ", missing) + ".");
         }
         Directory d = new Directory(part.url.trim(), part.bindDn.trim(), part.bindPassword, part.userBaseDn.trim(),
-                part.userSearchFilter.trim(), blank(part.groupNameAttribute) ? "cn" : part.groupNameAttribute.trim(),
-                false);
+                userSearchFilter(part.userSearchFilter, cfg), blank(part.groupNameAttribute) ? "cn"
+                : part.groupNameAttribute.trim(), false);
         String problem = problem(d);
         return problem == null ? new Selection(d, null) : new Selection(null, where + " " + problem + ".");
     }
@@ -248,7 +266,7 @@ final class GroupDirectoryProvider {
                 || !blank(p.groupNameAttribute));
     }
 
-    /** The required fields of a filled part that are blank. */
+    /** The required fields of a filled part that are blank (not the filter: blank, it is the default). */
     private static List<String> missing(GroupDirectoryConfig part, boolean passwordStored) {
         List<String> missing = new ArrayList<>();
         if (blank(part.url)) missing.add("directory URL");
@@ -258,7 +276,6 @@ final class GroupDirectoryProvider {
             missing.add("bind password");
         }
         if (blank(part.userBaseDn)) missing.add("user base DN");
-        if (blank(part.userSearchFilter)) missing.add("user search filter");
         return missing;
     }
 
@@ -352,8 +369,7 @@ final class GroupDirectoryProvider {
             case "directory URL" -> "groupDirectory.url";
             case "bind DN" -> "groupDirectory.bindDn";
             case "bind password" -> "groupDirectory.bindPassword";
-            case "user base DN" -> "groupDirectory.userBaseDn";
-            default -> "groupDirectory.userSearchFilter";
+            default -> "groupDirectory.userBaseDn";
         };
     }
 

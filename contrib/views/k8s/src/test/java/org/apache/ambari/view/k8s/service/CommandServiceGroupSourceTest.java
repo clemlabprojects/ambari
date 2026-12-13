@@ -126,6 +126,10 @@ class CommandServiceGroupSourceTest {
     }
 
     private void oidcProfile(String name, boolean withDirectory) {
+        oidcProfile(name, withDirectory, "(uid={0})");
+    }
+
+    private void oidcProfile(String name, boolean withDirectory, String userSearchFilter) {
         org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO cfg =
                 new org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO();
         cfg.mode = "oidc";
@@ -138,7 +142,7 @@ class CommandServiceGroupSourceTest {
             cfg.groupDirectory.bindDn = "uid=trino-groups,cn=users,cn=accounts,dc=example,dc=com";
             cfg.groupDirectory.bindPassword = "Ldap-Bind-Pass-9";
             cfg.groupDirectory.userBaseDn = "cn=users,cn=accounts,dc=example,dc=com";
-            cfg.groupDirectory.userSearchFilter = "(uid={0})";
+            cfg.groupDirectory.userSearchFilter = userSearchFilter;
         }
         new SecurityProfileService(fixture.view.context).writeProfile(name, cfg, false);
     }
@@ -429,6 +433,25 @@ class CommandServiceGroupSourceTest {
         assertFalse(flagged(), "the profile gives a directory now");
         installStep(id, deployed);
         assertFalse(flagged());
+    }
+
+    @Test
+    void aRedeployWithoutTheFormGivesTrinoTheDefaultFilterOfAPartLeftWithoutOne() throws Exception {
+        oidcProfile("ipa", true, null);
+        Map<String, Object> deployed = DeployPlanningFixture.withInternalHttps(ranger());
+        HelmDeployRequest refresh = redeployWithoutTheForm(deployed);
+        refresh.setSecurityProfile("ipa");
+
+        String id = fixture.plan(refresh);
+        installStep(id, deployed);
+
+        io.fabric8.kubernetes.api.model.Secret secret = client.secrets().inNamespace(NS)
+                .withName("trino-kdps-group-provider").get();
+        assertNotNull(secret);
+        java.util.Properties file = new java.util.Properties();
+        file.load(new java.io.StringReader(new String(java.util.Base64.getDecoder().decode(
+                secret.getData().get(GroupDirectoryProvider.FILE)), java.nio.charset.StandardCharsets.UTF_8)));
+        assertEquals("(uid={0})", file.getProperty("ldap.user-search-filter"));
     }
 
     @Test

@@ -1,4 +1,4 @@
-import { groupDirectoryProblem, groupDirectoryUrlWarning } from '../groupDirectoryRules';
+import { defaultUserSearchFilter, groupDirectoryProblem, groupDirectoryUrlWarning } from '../groupDirectoryRules';
 
 const part = (over: any = {}) => ({
   mode: 'oidc',
@@ -29,6 +29,23 @@ describe('the directory for groups at Save', () => {
     const cleared = part({ url: '', bindDn: '', bindPassword: '', userBaseDn: '', userSearchFilter: '' });
     for (const f of ['url', 'bindDn', 'bindPassword', 'userBaseDn', 'userSearchFilter']) {
       expect(groupDirectoryProblem(f, cleared, true, false)).toBeUndefined();
+    }
+  });
+
+  it('accepts a part left without a filter: KDPS gives Trino the default of the sign-in mode', () => {
+    for (const filter of ['', '  ', undefined]) {
+      expect(groupDirectoryProblem('userSearchFilter', part({ userSearchFilter: filter }), false, false)).toBeUndefined();
+    }
+    expect(defaultUserSearchFilter('oidc')).toBe('(uid={0})');
+    expect(defaultUserSearchFilter('ldap')).toBe('(uid={0})');
+    expect(defaultUserSearchFilter('none')).toBe('(uid={0})');
+    expect(defaultUserSearchFilter('ad')).toBe('(sAMAccountName={0})');
+    // Not for "Same directory as sign-in": the sign-in directory still needs its own filter, as before.
+    for (const filter of ['', '  ', undefined]) {
+      const ticked = { mode: 'ldap', ldap: { url: 'ldaps://l:636', bindDn: 'uid=s', baseDn: 'dc=x',
+        userSearchFilter: filter }, groupDirectory: { sameAsSignIn: true } };
+      expect(groupDirectoryProblem('sameAsSignIn', ticked, false, true))
+        .toBe('The sign-in directory gives nobody groups: it has no its user search filter.');
     }
   });
 
