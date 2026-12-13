@@ -144,6 +144,16 @@ class ContextServiceRealmsTest {
     }
 
     @Test
+    void everyRealmThePolarisServesIsResolvedLiveForTheWizard() throws Exception {
+        // Review 11, R9-5: the wizard greys "Let KDPS turn off Polaris's realm header requirement" with several realms.
+        store("remote", ContextService.KIND_REMOTE, "{\"remoteAmbariUrl\":\"https://ambari.invalid:8443\"}");
+        doReturn(" POLARIS, FINANCE ").when(remoteAmbari)
+                .getDesiredConfigProperty("prod", "polaris-application-properties", "polaris.realm-context.realms");
+
+        assertEquals("POLARIS,FINANCE", contexts.resolve("remote", null, null).getResolvedFields().get("polaris.realms"));
+    }
+
+    @Test
     void aRemoteContextSavedBeforeReadsItsRealmAsThePolarisRealm() {
         // Only the Polaris realm was offered on a REMOTE context, so the one stored realm was that one.
         store("remote", ContextService.KIND_REMOTE,

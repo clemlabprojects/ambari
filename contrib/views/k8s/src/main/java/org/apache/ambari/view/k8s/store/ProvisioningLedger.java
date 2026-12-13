@@ -157,6 +157,13 @@ public final class ProvisioningLedger {
     private final List<String> vaultPaths = new ArrayList<>();
     /** What the release's platformGrants applied (proxy settings, Ranger policies); null when nothing. */
     private org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord platformGrants;
+    /**
+     * The options of the release's service form recorded with the release ({@code recordWithRelease} fields, by form
+     * path): what the operator ticked or unticked the last time a deploy carried the form. A redeploy without the form
+     * (resync, security refresh, autoscaling, GitOps catalog save) uses them, so it never undoes an option. Not taken
+     * back by anything: a choice, not something KDPS registered.
+     */
+    private final Map<String, Boolean> options = new LinkedHashMap<>();
     private boolean truncated;
     private boolean unrecorded;
 
@@ -183,6 +190,13 @@ public final class ProvisioningLedger {
     public List<ViewInstance> viewInstances() { return List.copyOf(viewInstances); }
     public List<String> vaultPaths() { return List.copyOf(vaultPaths); }
     public org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord platformGrants() { return platformGrants; }
+    /** The recorded options (form path to ticked), see {@link #options}. */
+    public Map<String, Boolean> options() { return java.util.Collections.unmodifiableMap(options); }
+
+    /** Records an option as the last deploy carrying the service form left it. */
+    public void setOption(String path, boolean on) {
+        if (path != null && !path.isBlank()) options.put(path, on);
+    }
 
     /** Replaces what the release's platformGrants applied (a deploy records all it now holds); null or empty clears it. */
     public void setPlatformGrants(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord record) {
@@ -196,7 +210,8 @@ public final class ProvisioningLedger {
     public boolean isEmpty() {
         return oidcClients.isEmpty() && rangerGrants.isEmpty() && rangerRepositories.isEmpty() && principals.isEmpty()
                 && atlasFederation == null && tagSyncSource == null && rangerServiceAdmins == null
-                && viewInstances.isEmpty() && vaultPaths.isEmpty() && platformGrants == null && !truncated;
+                && viewInstances.isEmpty() && vaultPaths.isEmpty() && platformGrants == null && options.isEmpty()
+                && !truncated;
     }
 
     public void addOidcClient(OidcClient client) { addOnce(oidcClients, client); }
@@ -285,6 +300,7 @@ public final class ProvisioningLedger {
         other.viewInstances.forEach(this::addViewInstance);
         other.vaultPaths.forEach(this::addVaultPath);
         if (other.platformGrants != null) setPlatformGrants(other.platformGrants);
+        other.options.forEach(this::setOption);
         if (other.truncated) markTruncated();
     }
 
@@ -357,6 +373,7 @@ public final class ProvisioningLedger {
             if (root.path("pg").isObject()) {
                 ledger.setPlatformGrants(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord.read(root.get("pg")));
             }
+            root.path("opt").fields().forEachRemaining(e -> ledger.setOption(e.getKey(), e.getValue().asBoolean(false)));
             if (root.path("truncated").asBoolean(false)) ledger.markTruncated();
         } catch (Exception malformed) {
             ledger.markTruncated();
@@ -444,6 +461,10 @@ public final class ProvisioningLedger {
             vaultPaths.forEach(a::add);
         }
         if (platformGrants != null) platformGrants.write(root.putObject("pg"));
+        if (!options.isEmpty()) {
+            ObjectNode o = root.putObject("opt");
+            options.forEach(o::put);
+        }
         if (truncated) root.put("truncated", true);
         return root.toString();
     }

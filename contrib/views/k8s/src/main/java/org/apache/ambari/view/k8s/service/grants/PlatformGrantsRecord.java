@@ -38,8 +38,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * that: a property that already had the wanted value, or an entry already in its list, is not recorded and so never
  * taken back. Recorded: the groups chosen (an upgrade that leaves the fields blank keeps them); each property KDPS wrote,
  * with a short hash of the value it wrote (an uninstall removes it only while it still holds that value); each entry it
- * added to a list property; Ambari's trusted-proxy properties it wrote; the Ranger policies it keeps by name. Shared
- * switches are never recorded. The derived addresses are not kept.
+ * added to a list property; Ambari's trusted-proxy properties it wrote; the Ranger policies it keeps by name; the
+ * restored switches it turned or holds with another release ({@link #restore}). The other shared switches are never
+ * recorded. The derived addresses are not kept.
  *
  * <p>A change is recorded before it is written ({@link #intend}) and settled after ({@link #done}), so that a deploy
  * that fails half-way still has what it may have written taken back.
@@ -64,9 +65,13 @@ public final class PlatformGrantsRecord {
     }
 
     /** One change of a property of a config type (or of Ambari's trusted proxy, {@link PlatformGrants#TPROXY_CATEGORY}). */
-    public record Op(String type, String key, Kind kind, String value, String separator, boolean shared) {
+    public record Op(String type, String key, Kind kind, String value, String separator, boolean shared, String found) {
         public Op(String type, String key, Kind kind, String value, String separator) {
-            this(type, key, kind, value, separator, false);
+            this(type, key, kind, value, separator, false, null);
+        }
+
+        public Op(String type, String key, Kind kind, String value, String separator, boolean shared) {
+            this(type, key, kind, value, separator, shared, null);
         }
 
         public enum Kind {
@@ -75,11 +80,24 @@ public final class PlatformGrantsRecord {
             /** KDPS removes the property it wrote. */ UNSET,
             /** KDPS removes the entry it added. */ UNENTRY,
             /** Already what KDPS wrote: kept recorded, nothing written. */ KEEP,
-            /** No longer KDPS's (changed by someone else): forgotten, nothing written. */ FORGET
+            /** No longer KDPS's (changed by someone else): forgotten, nothing written. */ FORGET,
+            /** KDPS turns a restored switch to {@code value}, recording the value it {@code found} ("" for none). */ SWITCH,
+            /** A restored switch another release turned: recorded with that release's {@code found}, nothing written. */
+            ADOPT,
+            /** No release needs the switch: KDPS puts back {@code found} (removes the property for "") and forgets it. */
+            RESTORE,
+            /** The switch is forgotten without writing: another release still needs it, or it was changed since. */
+            DROP,
+            /**
+             * No longer needed by this release, but the other releases could not be read, so whether one still needs
+             * it is unknown: nothing written, and kept recorded, so that it is put back at a later deploy or uninstall.
+             */
+            HOLD
         }
 
         public boolean writes() {
-            return kind == Kind.SET || kind == Kind.ENTRY || kind == Kind.UNSET || kind == Kind.UNENTRY;
+            return kind == Kind.SET || kind == Kind.ENTRY || kind == Kind.UNSET || kind == Kind.UNENTRY
+                    || kind == Kind.SWITCH || kind == Kind.RESTORE;
         }
     }
 
@@ -91,6 +109,14 @@ public final class PlatformGrantsRecord {
     /** Ambari trusted-proxy property KDPS wrote to the short hash of the value it wrote. */
     private final Map<String, String> tproxy = new LinkedHashMap<>();
     private final List<Policies> policies = new ArrayList<>();
+    /**
+     * The restored switches KDPS turned for the release, or holds with another release that turned them
+     * ({@link PlatformGrants#RESTORED_SWITCHES}): config type to property to the value found before ("" for none),
+     * put back once no recorded release needs the switch.
+     */
+    private final Map<String, Map<String, String>> restore = new LinkedHashMap<>();
+
+    public Map<String, Map<String, String>> restore() { return restore; }
 
     public Map<String, List<String>> groups() { return groups; }
     public Map<String, Map<String, String>> settings() { return settings; }
@@ -99,7 +125,7 @@ public final class PlatformGrantsRecord {
     public List<Policies> policies() { return policies; }
 
     public boolean isEmpty() {
-        return settings.isEmpty() && entries.isEmpty() && tproxy.isEmpty() && policies.isEmpty();
+        return settings.isEmpty() && entries.isEmpty() && tproxy.isEmpty() && policies.isEmpty() && restore.isEmpty();
     }
 
     /** A short hash of a value KDPS wrote: enough to tell it still holds it, without keeping it. */
@@ -131,6 +157,11 @@ public final class PlatformGrantsRecord {
 
     /** Records a change before it is written: what may be written is taken back even if the write fails half-way. */
     public void intend(Op op) {
+        if (op.kind() == Op.Kind.SWITCH || op.kind() == Op.Kind.ADOPT) {
+            restore.computeIfAbsent(op.type(), t -> new LinkedHashMap<>()).put(op.key(),
+                    op.found() == null ? "" : op.found());
+            return;
+        }
         if (op.shared()) return; // a shared switch is never KDPS's to take back
         switch (op.kind()) {
             case SET, KEEP -> {
@@ -148,6 +179,12 @@ public final class PlatformGrantsRecord {
 
     /** Settles a change once written (or once decided, for one that writes nothing): what was removed is forgotten. */
     public void done(Op op) {
+        if (op.kind() == Op.Kind.RESTORE || op.kind() == Op.Kind.DROP) {
+            Map<String, String> byKey = restore.get(op.type());
+            if (byKey != null) byKey.remove(op.key());
+            restore.values().removeIf(Map::isEmpty);
+            return;
+        }
         switch (op.kind()) {
             case UNSET, FORGET -> {
                 if (op.separator() != null) {
@@ -219,6 +256,10 @@ public final class PlatformGrantsRecord {
         PlatformGrantsRecord r = copy();
         r.groups.putAll(plan.groups);
         plan.settings.forEach((type, props) -> props.forEach((key, want) -> {
+            if (want.shared() && PlatformGrants.restored(type, key)) {
+                r.intend(new Op(type, key, Op.Kind.SWITCH, want.value(), null, true, "true"));
+                return;
+            }
             if (want.shared()) return;
             r.intend(new Op(type, key, want.isEntry() ? Op.Kind.ENTRY : Op.Kind.SET, want.value(), want.separator()));
         }));
@@ -282,6 +323,7 @@ public final class PlatformGrantsRecord {
         });
         r.tproxy.putAll(tproxy);
         r.policies.addAll(policies);
+        restore.forEach((k, v) -> r.restore.put(k, new LinkedHashMap<>(v)));
         return r;
     }
 
@@ -304,6 +346,10 @@ public final class PlatformGrantsRecord {
             });
         }
         if (!tproxy.isEmpty()) { ObjectNode t = node.putObject("t"); tproxy.forEach(t::put); }
+        if (!restore.isEmpty()) {
+            ObjectNode w = node.putObject("w");
+            restore.forEach((type, byKey) -> { ObjectNode t = w.putObject(type); byKey.forEach(t::put); });
+        }
         if (!policies.isEmpty()) {
             ArrayNode a = node.putArray("p");
             for (Policies p : policies) {
@@ -344,6 +390,11 @@ public final class PlatformGrantsRecord {
             r.entries.put(type.getKey(), byKey);
         });
         node.path("t").fields().forEachRemaining(k -> r.tproxy.put(k.getKey(), k.getValue().asText()));
+        node.path("w").fields().forEachRemaining(type -> {
+            Map<String, String> byKey = new LinkedHashMap<>();
+            type.getValue().fields().forEachRemaining(k -> byKey.put(k.getKey(), k.getValue().asText()));
+            r.restore.put(type.getKey(), byKey);
+        });
         for (JsonNode p : node.path("p")) {
             String prefix = p.path("pfx").asText("");
             List<String> names = new ArrayList<>();

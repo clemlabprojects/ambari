@@ -3049,7 +3049,7 @@
           "type": "boolean",
           "defaultValue": false,
           "autoEnableWhenContext": "polaris",
-          "help": "Adds an 'iceberg' catalog on the context's Polaris REST catalog.", "helpMore": "On by default when the context exposes Polaris. On the Polaris side: polaris.realm-context.require-header=false, and its TLS CA in Trino's truststore."
+          "help": "Adds an 'iceberg' catalog on the context's Polaris REST catalog.", "helpMore": "On by default when the context exposes Polaris. Trino cannot send Polaris's realm header: set polaris.realm-context.require-header=false on Polaris yourself (possible with one realm only), or tick 'Let KDPS turn off Polaris's realm header requirement' below. Polaris's TLS CA must be in Trino's truststore."
         },
         {
           "name": "icebergCatalog.provision",
@@ -3059,6 +3059,17 @@
           "condition": { "field": "icebergCatalog.enabled", "value": true },
           "excludeFromValues": true,
           "help": "KDPS creates the catalog and its bucket, named after the release.", "helpMore": "Reinstalling the release reuses them. Off: nothing is created; KDPS grants this release on the catalog named below."
+        },
+        {
+          "name": "icebergCatalog.polarisRealmHeaderOff",
+          "label": "Let KDPS turn off Polaris's realm header requirement",
+          "type": "boolean",
+          "defaultValue": false,
+          "condition": { "field": "icebergCatalog.enabled", "value": true },
+          "excludeFromValues": true,
+          "recordWithRelease": true,
+          "applicableWhen": "managedPolarisWithOneRealm",
+          "help": "KDPS sets polaris.realm-context.require-header=false on the Polaris of the cluster this Ambari manages and proposes to restart Polaris; only possible while Polaris has a single realm. Unticked later (or the release uninstalled), KDPS puts back the value it found, unless another release still needs it or someone changed it since."
         },
         {
           "name": "icebergCatalog.restUri",
@@ -3280,10 +3291,19 @@
     "_people": "The groups of 'Groups of people who use this Trino' may run queries (queryid, execute) and see the catalogs (show, use) through two policies of the release's own Ranger service, and nothing on data: rights on schemas, tables and columns stay with the operator's policies. Ranger refuses a second policy over the same resources as the service's default ones (queryid *, catalog *), so KDPS's hold ?* (any non-empty name), which reaches the same and leaves the defaults untouched.",
     "_description": "Trino's Hive catalog opens the table files itself, with the release's Kerberos account trino-<namespace> (hive.hdfs.trino.principal, no impersonation), as the hive user does. While the Hive catalog is on, KDPS gives that account read and write on the Hive warehouses the platform context names (managed and external), through Ranger policies in the HDFS or Ozone service that holds each. KDPS shares those policies per location between the releases (named kdps:storage/..., marked (KDPS storage)): a release adds its own account to them, and turning the catalog off or uninstalling takes back that account only; the last one out deletes the policy. Nothing is given on a file system Ranger does not protect on the context. The Iceberg catalog of Apache Polaris reaches its tables with the catalog's own credentials (POLARIS_PROVISION_CATALOG), not this account.",
     "account": "coordinator",
+    "_polaris": "polaris-realm: Trino's Iceberg REST catalog sends no Polaris-Realm header, which Polaris requires by default (polaris.realm-context.require-header=true). Only when the operator ticks 'Let KDPS turn off Polaris's realm header requirement' (off by default: KDPS is used without the Clemlab assistant too, and does not change Polaris for it) and the catalog uses the platform context's Polaris on the cluster this Ambari manages, KDPS turns that requirement off, recording with the release the value it found; once no recorded release needs it any more (unticked, or uninstalled), KDPS puts that value back, only if Polaris still holds the value KDPS wrote, and restarts Polaris (server, MCP server, console). When it does not put it back, the deploy log (or the uninstall's report) says why: another release still needs it, it was changed since, or the other releases could not be read; in the last case the release keeps the duty, and its next deploy or uninstall tries again (an uninstall lists it among what it left). Not while Polaris lists several realms. The option is recorded with the release: a redeploy without the form keeps it. On another Polaris the wizard says what to set there.",
     "groups": {
       "people": { "field": "ui_trino_people_groups", "label": "Groups of people who use this Trino" }
     },
     "actions": [
+      {
+        "key": "polaris-realm",
+        "kind": "ambariConfig",
+        "label": "Polaris accepts Trino's Iceberg catalog without a realm header",
+        "when": ["icebergCatalog.enabled", "icebergCatalog.polarisRealmHeaderOff"],
+        "sameAsContext": { "field": "icebergCatalog.restUri", "contextField": "polaris.restUri" },
+        "configs": { "polaris-application-properties": { "polaris.realm-context.require-header": "false" } }
+      },
       {
         "key": "people",
         "kind": "rangerPolicies",

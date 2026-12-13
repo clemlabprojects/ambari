@@ -76,6 +76,8 @@ Other field properties:
 - `sensitive`: For a text field that holds a secret without being typed `password` (an S3 access key, free-text
   properties that may carry a connection password). Like a `password` or `content` field (a pasted file such as a TLS
   private key), its value is never logged and is not kept with the deploy's operation once it is planned.
+- `recordWithRelease`: For a boolean option that is not a chart value (it makes KDPS act on the platform): recorded with the release each time a deploy carries the service form (left out: unticked). A redeploy without the form (Resync / restart, Refresh security profile, autoscaling, a GitOps catalog save) uses the record, so it never undoes the option; Upgrade/Config shows the recorded value (the upgrade does not start when it cannot be read). A release with nothing recorded keeps the option off.
+- `applicableWhen`: `"managedPolarisWithOneRealm"`: what the option changes can only be changed on the Polaris of the cluster this Ambari manages, while it serves a single realm (`polaris.realms` of the context), and when the catalog uses the context's Polaris (the REST URI is the context's). Otherwise the wizard greys it with the reason and unticks it (when the context's Polaris could not be read at that moment, it greys it saying so and keeps its value); a deploy carrying the form on which it changes nothing records it unticked, so that it never acts later on a redeploy without the form.
 - `seedFromValue`: For an `excludeFromValues` field whose effect is a chart value (a switch or an input that bindings copy into the values): the values path holding it, e.g. `"ranger.tagSync.enabled"`. On an upgrade the wizard fills the field from the deployed release's value at that path instead of the field's default, and the auto-enable defaults leave it alone, also when the release has no value there (it then runs the chart default), so an unchanged upgrade re-sends what runs.
 - `seedUnlessEquals`: With `seedFromValue`, a `${path}` template of the value the chart gets when the field is blank (e.g. `"https://${ingress.host}/api"`). A deployed value equal to it is not copied, so the field stays blank and the derived value keeps following its inputs.
 - `seedValueMap`: With `seedFromValue`, translates the deployed value (as text) into the field's value, for a choice
@@ -269,10 +271,14 @@ Fields:
   translation). With neither, the deploy is refused. The addresses are not recorded.
 - `actions`: what is given, each with a unique `key` (lower-case letters, digits, `-`), a `kind`, an optional `label`
   and an optional `when` (a form field path; the action applies only while it is true; `path=value`: only while the
-  field holds that value, e.g. `accessControl.type=ranger`). An action that stops applying
+  field holds that value, e.g. `accessControl.type=ranger`; a list: all of them). `sameAsContext` (`{"field": <form field>,
+  "contextField": <capability.field>}`) applies the action only while the form leaves that target to the platform
+  context (the field blank, or the context's own value): an override pointing elsewhere gets a notice naming the
+  settings to make there by hand instead. An action that stops applying
   on an upgrade (its `when` turned off, a group removed) has what KDPS added for it taken back. A redeploy without the
   service form (resync, security refresh, autoscaling, GitOps catalog save) reads each `when` field it does not carry
-  from the release's values, so it never takes back what the last deploy gave.
+  from the release's values, and the options recorded with the release (`recordWithRelease` form fields) from the
+  release's record, so it never takes back what the last deploy gave.
 
 Templates: `{{releaseName}}`, `{{namespace}}`, `{{realm}}`, `{{account}}`, `{{proxyHosts}}`, `{{groups.<name>}}`,
 `{{form.<path>}}` (the form value, a list joined with commas), `{{context.<capability>.<field>}}` (the resolved
@@ -286,8 +292,15 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
     `ozone-httpfs-site/httpfs.proxyuser.{{account}}.hosts|groups`: `.hosts` set to exactly `{{proxyHosts}}`, `.groups`
     set to exactly one `{{groups.<name>}}` (no `.users`, which would let through users without the group check).
     Allowing another type is a change of KDPS;
-  - a shared switch with its one value: `ranger-admin-site/ranger.authentication.allow.trustedproxy` = `true`. It is
-    never recorded nor taken back, other releases may rely on it;
+  - a shared switch with its one value: `ranger-admin-site/ranger.authentication.allow.trustedproxy` = `true`, or
+    `polaris-application-properties/polaris.realm-context.require-header` = `false` (Polaris then serves requests
+    without its `Polaris-Realm` header, which Trino's Iceberg REST catalog cannot send, in its only realm; left as it is,
+    with a notice in the wizard and the log, while `polaris.realm-context.realms` lists several realms, since the header
+    is what separates them; Trino's definition asks for it only when "Let KDPS turn off Polaris's realm header
+    requirement" is ticked, off by default). The trusted-proxy switch is never recorded nor taken back, other
+    releases may rely on it. The Polaris switch is recorded with each release that needs it, with the value KDPS
+    found, and put back (with a proposed Polaris restart) once no recorded release needs it, only while it still holds
+    the value KDPS wrote;
   - an entry added to a list property, `{"addEntry": ..., "separator": ...}`:
     `ranger-ugsync-site/ranger.usersync.group.based.role.assignment.rules`, separator `&`, entry
     `ROLE_ADMIN_AUDITOR:g:{{groups.<single input>}}` only. The other entries stay as they are; an empty optional group

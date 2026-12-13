@@ -6965,6 +6965,7 @@ public class CommandService {
      * Read before the deploy adds anything to the form (keys starting with "_" are the server's own).
      */
     static boolean carriesServiceForm(HelmDeployRequest request) {
+        // Decided once, before the server added anything to the form values (recorded options included).
         if (request.getServiceFormCarried() != null) return request.getServiceFormCarried();
         Map<String, Object> form = request.getFormValues();
         if (form == null) return false;
@@ -6972,6 +6973,75 @@ public class CommandService {
             if (key != null && !key.startsWith("_") && !"platformContextId".equals(key)) return true;
         }
         return false;
+    }
+
+    /**
+     * The options of the release's service form recorded with it ({@link RecordedOptions}, {@code recordWithRelease}
+     * fields): decided from the form when the deploy carries it, else taken from the release's record and put into the
+     * form values, so that no step sees an option the operator left ticked as unticked. Runs before anything reads the
+     * form values.
+     *
+     * @return the choices to record once the deploy is planned ({@link #recordOptions})
+     */
+    Map<String, Boolean> applyRecordedOptions(HelmDeployRequest request) {
+        if (request == null || request.getServiceKey() == null || request.getServiceKey().isBlank()) return Map.of();
+        StackServiceDef def;
+        try {
+            def = new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
+        } catch (Exception e) {
+            return Map.of();
+        }
+        List<String> paths = RecordedOptions.paths(def);
+        if (paths.isEmpty()) return Map.of();
+        boolean fromForm = carriesServiceForm(request);
+        request.setServiceFormCarried(fromForm);
+        Map<String, Boolean> recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName())
+                .options();
+        Map<String, Object> form = request.getFormValues() == null ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(request.getFormValues());
+        Map<String, Boolean> decided = RecordedOptions.apply(paths, form, fromForm, recorded);
+        if (!fromForm && decided.containsValue(Boolean.TRUE)) {
+            request.setFormValues(form);
+            LOG.info("{}/{}: a deploy without the service form keeps the recorded options {}", request.getNamespace(),
+                    request.getReleaseName(), decided);
+        }
+        return decided;
+    }
+
+    /**
+     * The options a deploy carrying the form decided, those that did nothing on it recorded unticked (and said so in the
+     * operation's log): an option that changed nothing must not act later, on a redeploy without the form, once its
+     * conditions happen to hold. A redeploy without the form keeps the record as it is.
+     */
+    Map<String, Boolean> withoutEffectUnticked(HelmDeployRequest request, Map<String, Boolean> options,
+                                               String operationId) {
+        if (options == null || options.isEmpty() || !carriesServiceForm(request)
+                || request.getOptionsWithoutEffect().isEmpty()) {
+            return options;
+        }
+        Map<String, Boolean> out = new LinkedHashMap<>(options);
+        StackServiceDef def = definitionOrNull(request.getServiceKey());
+        for (Map.Entry<String, Boolean> e : options.entrySet()) {
+            if (!Boolean.TRUE.equals(e.getValue()) || !request.getOptionsWithoutEffect().contains(e.getKey())) continue;
+            out.put(e.getKey(), false);
+            String label = RecordedOptions.label(def, e.getKey());
+            appendCommandLog(operationId, "⚠ '" + label + "' changes nothing on this deploy (the platform grant lines"
+                    + " of this operation say why): it is recorded as unticked.");
+            LOG.info("{}/{}: option {} had no effect, recorded unticked", request.getNamespace(),
+                    request.getReleaseName(), e.getKey());
+        }
+        return out;
+    }
+
+    /** Records the options a planned deploy decided ({@link #applyRecordedOptions}) with the release. */
+    void recordOptions(String namespace, String releaseName, Map<String, Boolean> options) {
+        if (options == null || options.isEmpty()) return;
+        releases().recordProvisioning(namespace, releaseName, ledger -> options.forEach(ledger::setOption));
+    }
+
+    /** The options recorded with a release (form path to ticked), for Upgrade/Config to show them. */
+    public Map<String, Boolean> recordedOptions(String namespace, String releaseName) {
+        return new LinkedHashMap<>(releases().provisioningOf(namespace, releaseName).options());
     }
 
     /** The chart repository and chart version a deploy uses; either may be {@code null}. */
@@ -8633,9 +8703,13 @@ public class CommandService {
         String namespace = request.getNamespace();
         String release = request.getReleaseName();
         boolean hadTagSyncAccount = tagSyncAccountRecorded(namespace, release);
+        // Before anything reads the form: the options recorded with the release, decided from the form or kept.
+        Map<String, Boolean> options = applyRecordedOptions(request);
         try {
-            return planReleaseDeploySteps(request, repoId, version, commandsURL, callerHeaders, baseUri,
+            String id = planReleaseDeploySteps(request, repoId, version, commandsURL, callerHeaders, baseUri,
                     ambariAliasResolver, gitOps);
+            recordOptions(namespace, release, withoutEffectUnticked(request, options, id));
+            return id;
         } catch (RuntimeException refused) {
             // A first install refused once its Atlas tag projector was given a Ranger account leaves no release to
             // uninstall: the account, which holds the Ranger administrator role, is taken back now.
@@ -19950,6 +20024,7 @@ public class CommandService {
         r.accountOperatorOwned = operatorKeytab;
         r.formValues = formValues == null ? Map.of() : formValues;
         r.contextFields = rc.getResolvedFields();
+        r.unreadContextFields = rc.getUnreadFields() == null ? Set.of() : new LinkedHashSet<>(rc.getUnreadFields());
         r.clusterAddresses = kubernetesService.clusterAddresses();
         ReleaseMetadataService metadata = releases();
         r.recorded = metadata.provisioningOf(namespace, releaseName).platformGrants();
@@ -19964,6 +20039,7 @@ public class CommandService {
             });
         }
         r.otherReleasesVolumes = volumes;
+        r.otherReleasesSwitches = otherReleasesSwitches(others);
         Map<String, String> repositories = new LinkedHashMap<>();
         if (others != null) {
             others.forEach((other, ledger) -> ledger.rangerRepositories()
@@ -19974,6 +20050,22 @@ public class CommandService {
         r.rangerReachable = rc.hasDirectRangerCreds() || rc.isRangerManaged();
         r.contextName = stringValue(rc.getName());
         return r;
+    }
+
+    /**
+     * The restored switches the other releases record ({@code <type>/<key>} to the value found before KDPS turned it,
+     * see {@code PlatformGrantsRecord#restore}): while one does, the switch is not put back. Null when the other
+     * releases could not be read.
+     */
+    static Map<String, String> otherReleasesSwitches(Map<String, ProvisioningLedger> others) {
+        if (others == null) return null;
+        Map<String, String> out = new LinkedHashMap<>();
+        others.forEach((other, ledger) -> {
+            if (ledger == null || ledger.platformGrants() == null) return;
+            ledger.platformGrants().restore().forEach((type, byKey) ->
+                    byKey.forEach((key, found) -> out.putIfAbsent(type + "/" + key, found)));
+        });
+        return out;
     }
 
     /** The Ambari server a deploy's parameters reach (with the deploying user's session), or null without one. */
@@ -20292,8 +20384,12 @@ public class CommandService {
             PlatformGrantsRecord recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName())
                     .platformGrants();
             if (ambari != null && (!plan.settings.isEmpty() || !plan.tproxy.isEmpty() || recorded != null)) {
-                answer.putAll(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner
-                        .preview(plan, recorded, grantsAmbari(ambari, cluster)).toMap());
+                var preview = org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner
+                        .preview(plan, recorded, grantsAmbari(ambari, cluster));
+                answer.putAll(preview.toMap());
+                List<String> notices = new ArrayList<>(plan.notices);
+                notices.addAll(preview.notices());
+                answer.put("notices", notices);
             }
         } catch (Exception e) {
             answer.put("refusal", "KDPS could not read the cluster's settings: " + e.getMessage());
@@ -20345,6 +20441,7 @@ public class CommandService {
             throw new IllegalArgumentException(unresolved.getMessage());
         }
         if (plan.refusal() != null) throw new IllegalArgumentException(plan.refusal());
+        request.setOptionsWithoutEffect(gatesWithoutEffect(plan, params));
         String ledgerRefusal = ledgerRefusal(request.getNamespace(), request.getReleaseName(), plan, formValues);
         if (ledgerRefusal != null) throw new IllegalArgumentException(ledgerRefusal);
         PlatformGrantsRecord recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName())
@@ -20367,7 +20464,8 @@ public class CommandService {
         for (String notice : plan.notices) appendCommandLog(rootCommand.getId(), "⚠ " + notice);
         boolean policies = !plan.policySets.isEmpty() || (recorded != null && !recorded.policies().isEmpty());
         boolean settings = !plan.settings.isEmpty() || !plan.tproxy.isEmpty() || (recorded != null
-                && (!recorded.settings().isEmpty() || !recorded.entries().isEmpty() || !recorded.tproxy().isEmpty()));
+                && (!recorded.settings().isEmpty() || !recorded.entries().isEmpty() || !recorded.tproxy().isEmpty()
+                || !recorded.restore().isEmpty()));
         if (policies) childCommands.add(commandPlanFactory.createPlatformGrantsPolicies(rootCommand, stepParams));
         if (settings) childCommands.add(commandPlanFactory.createPlatformGrantsSettings(rootCommand, stepParams));
         if (policies || settings) {
@@ -20376,6 +20474,40 @@ public class CommandService {
             LOG.info("Queued the platform grant steps of {}/{} (policies {}, settings {})", request.getNamespace(),
                     request.getReleaseName(), policies, settings);
         }
+    }
+
+    /**
+     * The form paths gating platform grants that change nothing on this deploy: those the plan drops (another target
+     * than the platform context's, a context that is not the cluster this Ambari manages), and those gating a shared
+     * switch the cluster's settings, read now, keep as they are (Polaris serving several realms). A setting that cannot
+     * be read now is not counted: the step reads it again.
+     */
+    Set<String> gatesWithoutEffect(org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan plan,
+                                   Map<String, Object> params) {
+        Set<String> out = new LinkedHashSet<>(plan.withoutEffect);
+        if (plan.switchGates.isEmpty()) return out;
+        AmbariActionClient ambari = ambariOfParams(params);
+        if (ambari == null) return out;
+        Map<String, Map<String, String>> read = new LinkedHashMap<>();
+        plan.switchGates.forEach((typeAndKey, gates) -> {
+            String[] tk = typeAndKey.split("/", 2);
+            try {
+                Map<String, String> current = read.computeIfAbsent(tk[0], type -> {
+                    try {
+                        return ambari.getDesiredConfig(stringValue(params.get("_cluster")), type).properties();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                if (org.apache.ambari.view.k8s.service.grants.PlatformGrants.switchProblem(tk[0], tk[1], current)
+                        != null) {
+                    out.addAll(gates);
+                }
+            } catch (RuntimeException unread) {
+                LOG.debug("Could not read {} to judge the switch {}: {}", tk[0], typeAndKey, unread.toString());
+            }
+        });
+        return out;
     }
 
     /**
@@ -20504,6 +20636,20 @@ public class CommandService {
     }
 
     /**
+     * The empty plan the uninstall of a release, and its preview, apply: everything recorded is taken back. A switch
+     * another release still needs ({@code otherSwitches}) stays, the last release that needs it puts it back; no deploy
+     * of this release follows, so a switch held now is said to be left to the operator (review 20, R13-9: the preview
+     * says it as the uninstall does).
+     */
+    static org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan uninstallPlan(
+            Map<String, String> otherSwitches) {
+        var none = new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan();
+        none.otherSwitches = otherSwitches;
+        none.finalRun = true;
+        return none;
+    }
+
+    /**
      * What the uninstall of a release would change in the cluster's settings, for the restart dialog: the services
      * whose settings it takes back. Policies are not listed here (they need no restart). Reads only.
      */
@@ -20518,8 +20664,9 @@ public class CommandService {
         AmbariActionClient ambari = ambariOfParams(access);
         if (ambari == null) return answer;
         try {
-            answer.putAll(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.preview(
-                    new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan(),
+            var none = uninstallPlan(otherReleasesSwitches(releases().otherReleasesProvisioning(namespace,
+                    releaseName)));
+            answer.putAll(org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.preview(none,
                     recorded.removable(false), grantsAmbari(ambari, stringValue(access.get("_cluster")))).toMap());
         } catch (Exception e) {
             answer.put("refusal", "KDPS could not read the cluster's settings: " + e.getMessage());
@@ -20650,7 +20797,8 @@ public class CommandService {
         @Override
         public List<String> removePlatformGrants(PlatformGrantsRecord toRemove) throws Exception {
             List<String> lines = new ArrayList<>();
-            var none = new org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan();
+            var none = uninstallPlan(otherReleasesSwitches(releases().otherReleasesProvisioning(namespace,
+                    releaseName)));
             String release = namespace + "/" + releaseName;
             String marker = org.apache.ambari.view.k8s.service.grants.PlatformGrants.ownerMarker(kubernetesCluster.id(),
                     namespace, releaseName);
@@ -20668,7 +20816,8 @@ public class CommandService {
                 org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applyPolicies(none, toRemove, contextId,
                         marker, grantsRanger(rc, ambari, release), journal, lines::add);
             }
-            if (!toRemove.settings().isEmpty() || !toRemove.entries().isEmpty() || !toRemove.tproxy().isEmpty()) {
+            if (!toRemove.settings().isEmpty() || !toRemove.entries().isEmpty() || !toRemove.tproxy().isEmpty()
+                    || !toRemove.restore().isEmpty()) {
                 org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.applySettings(none, toRemove,
                         grantsAmbari(ambari(), cluster()), noRestart, "KDPS: restart after the uninstall of " + release,
                         false, journal, lines::add);
@@ -22126,6 +22275,15 @@ public class CommandService {
         }
         // 3) none → chart auto-detects from the keytab
         return null;
+    }
+
+    private StackServiceDef definitionOrNull(String serviceKey) {
+        if (serviceKey == null || serviceKey.isBlank()) return null;
+        try {
+            return new StackDefinitionService(ctx).getServiceDefinition(serviceKey);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**

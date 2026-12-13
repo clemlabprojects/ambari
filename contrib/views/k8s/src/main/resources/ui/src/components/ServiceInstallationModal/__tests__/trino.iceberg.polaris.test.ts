@@ -72,6 +72,13 @@ describe('TRINO service.json — Iceberg catalog on Polaris', () => {
     expect(polaris.capability).toBe('polaris');
     for (const f of polaris.fields) {
       const kinds = String(f.appliesTo).split(',').map((s: string) => s.trim());
+      // Read live only, never typed: the realms the managed cluster's Polaris serves (the wizard greys the realm
+      // header option with several).
+      if (f.name === 'realms') {
+        expect(kinds).toEqual(['MANAGED']);
+        expect(f.managedResolver).toBe('polaris.realms');
+        continue;
+      }
       expect(kinds).toEqual(expect.arrayContaining(['EXTERNAL', 'CDP', 'REMOTE']));
       expect(f.managedResolver).toBe(`polaris.${f.name}`);
     }

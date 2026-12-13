@@ -26,15 +26,16 @@ import { serverMessage } from '../utils/serverMessage';
 import { GITOPS_LAYOUT, submittedDeployment, wizardMode } from '../utils/deploymentModes';
 import yaml from 'yaml';
 
-import { previewGitOpsProfile, previewPlatformGrants, getPlatformGrantsGroups, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
+import { previewGitOpsProfile, previewPlatformGrants, getPlatformGrantsGroups, getRecordedOptions, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
 import { TargetClusterContext } from '../context/TargetClusterContext';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import type { HelmRepo } from '../types';
 import InstallStep from '../components/wizard/InstallStep';
 import ConfigurationStep from '../components/wizard/ConfigurationStep';
 import ReviewStep from '../components/wizard/ReviewStep';
-import { deepMerge } from '../components/ServiceInstallationModal/bindings';
+import { deepMerge, getAtStr, setAtStr } from '../components/ServiceInstallationModal/bindings';
 import { seedFieldsFromRelease } from '../components/ServiceInstallationModal/seedFromRelease';
+import { inapplicableOptions, recordedOptionFields, seedRecordedOptions, withApplicabilityLocks } from '../components/ServiceInstallationModal/recordedOptions';
 import {
   platformGrantGroupFields, seedPlatformGrantGroups, withPlatformGrantGroupFields,
 } from '../components/ServiceInstallationModal/platformGrantGroups';
@@ -355,6 +356,12 @@ const ServiceWizardPage: React.FC = () => {
                   if (platformGrantGroupFields(svcDef).length > 0) {
                     seedPlatformGrantGroups(svcDef, initial, await getPlatformGrantsGroups(initial.releaseName,
                       initial.namespace, initial.kubernetesCluster).catch(() => ({})));
+                  }
+                  // The options recorded with the release are not in the values either: shown as recorded, so that
+                  // sending the form back keeps them (a read that fails aborts the upgrade below, never shows them off).
+                  if (recordedOptionFields(svcDef?.form).length > 0) {
+                    seedRecordedOptions(svcDef?.form, initial, await getRecordedOptions(initial.releaseName,
+                      initial.namespace, initial.kubernetesCluster));
                   }
                   // The TLS mode is not in the values, so the field would show its default ("Sign with Ambari
                   // Internal CA") and the upgrade would replace the release's certificate with a testing one.
@@ -1199,6 +1206,31 @@ const ServiceWizardPage: React.FC = () => {
 
   /** Index of the 'Chart Settings' step in `steps`. */
   const CHART_SETTINGS_STEP = 2;
+  // The Chart Settings form: the sizing fields are in their own card, and an option whose platform change cannot be
+  // made on this context (applicableWhen) is greyed, with the reason.
+  const typedPolarisUri = getAtStr(installValues, 'icebergCatalog.restUri');
+  const chartStepDefinition = React.useMemo(() => {
+    if (!def) return def;
+    const base: any = sizingOf(def) ? { ...def, form: formWithout((def as any)?.form, sizingOf(def)!.fields) } : def;
+    const locked = withApplicabilityLocks(base?.form, resolvedSel as any, installValues);
+    return locked === base?.form ? base : { ...base, form: locked };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def, resolvedSel, typedPolarisUri]);
+  // A greyed option of that kind left ticked (ticked before the context or the URI changed) is unticked: it would
+  // change nothing, and the server would record it unticked anyway.
+  React.useEffect(() => {
+    if (!def) return;
+    const ticked = inapplicableOptions((def as any)?.form, resolvedSel as any, installValues)
+      .filter((name) => getAtStr(installValues, name) === true);
+    if (ticked.length === 0) return;
+    setInstallValues((prev: any) => {
+      const next = JSON.parse(JSON.stringify(prev ?? {}));
+      ticked.forEach((name) => setAtStr(next, name, false));
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [def, resolvedSel, typedPolarisUri, installValues]);
+
   const steps = React.useMemo(() => {
     if (!def) return [];
     return [
@@ -1220,14 +1252,14 @@ const ServiceWizardPage: React.FC = () => {
             <SizingCard definition={def} sizing={sizingOf(def)!} data={installValues} onChange={setInstallValues} upgrade={!!isUpgrade} />
           )}
           <InstallStep
-            definition={sizingOf(def) ? { ...def, form: formWithout((def as any)?.form, sizingOf(def)!.fields) } : def}
+            definition={chartStepDefinition}
             data={installValues} onChange={setInstallValues} mode="chart" repos={repos} securityProfiles={securityProfiles.profiles} resolvedContext={resolvedSel as any} upgrade={!!isUpgrade} />
         </>
       ) },
       { title: 'Configuration', content: <ConfigurationStep configs={configs} overrides={configOverrides} onChange={setConfigOverrides} passwordValidity={passwordValidity} onPasswordValidityChange={setPasswordValidity} /> },
       { title: 'Review', content: <ReviewStep def={def} install={installValues} repoLabel={repos.find(r => r.id === installValues.repoId)?.name || installValues.repoId} contextLabel={resolvedSel ? `${resolvedSel.name}${resolvedSel.kind === 'MANAGED' ? ' (managed)' : ' (external)'}` : undefined} /> },
     ];
-  }, [def, installValues, repos, configs, configOverrides, isUpgrade, currentIngressTls, exposure, atlasFederationRefusal, atlasFederationManualGrant, contexts, contextChosen, unmetContextReqs]);
+  }, [def, chartStepDefinition, installValues, repos, configs, configOverrides, isUpgrade, currentIngressTls, exposure, atlasFederationRefusal, atlasFederationManualGrant, contexts, contextChosen, unmetContextReqs]);
 
   // Disable Next if any password field reports invalid (empty, unconfirmed, or
   // mismatched). PropertyRenderer pushes the boolean validity here via its

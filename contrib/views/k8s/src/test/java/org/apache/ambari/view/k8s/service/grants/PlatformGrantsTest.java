@@ -226,6 +226,7 @@ public class PlatformGrantsTest {
         assertRefused(config("hive-site", "hive.server2.enable.doAs", "false"), "does not let a definition change");
         assertRefused(config("core-site", "hadoop.proxyuser.{{account}}.hosts", "{{proxyHosts}}"),
                 "ranger-admin-site/ranger.proxyuser.{{account}}.hosts|groups");
+        assertRefused(config("polaris-application-properties", "polaris.realm-context.realms", "A"), "does not let");
         assertRefused(config("ranger-admin-site", "ranger.proxyuser.hive.hosts", "{{proxyHosts}}"), "does not let");
         assertRefused(config("ranger-admin-site", "ranger.proxyuser.{{account}}.users", "*"), "does not let");
         assertRefused(config("ranger-admin-site", "{{form.prefix}}.proxyuser.{{account}}.hosts", "{{proxyHosts}}"),
@@ -246,6 +247,8 @@ public class PlatformGrantsTest {
     @Test
     public void aSharedSwitchTakesItsOneValueOnly() {
         assertRefused(config("ranger-admin-site", "ranger.authentication.allow.trustedproxy", "false"), "only be set");
+        assertRefused(config("polaris-application-properties", "polaris.realm-context.require-header", "true"),
+                "only be set to false");
     }
 
     @Test

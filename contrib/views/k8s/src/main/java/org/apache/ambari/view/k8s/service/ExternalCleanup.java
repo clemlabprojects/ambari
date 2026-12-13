@@ -19,6 +19,7 @@
 package org.apache.ambari.view.k8s.service;
 
 import org.apache.ambari.view.k8s.service.grants.PlatformGrantsRecord;
+import org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner;
 import org.apache.ambari.view.k8s.store.ProvisioningLedger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -402,10 +403,29 @@ public final class ExternalCleanup {
             done.forEach(line -> LOG.info("Uninstall of {}/{}: {}", namespace, releaseName, line));
             done.stream().filter(line -> line.contains("Ambari request") || line.contains("not restarted"))
                     .forEach(removed::add);
+            // A shared switch the release turned and does not put back is listed: kept on purpose (another release
+            // needs it, or it was changed since), or left (the other releases could not be read: its record goes with
+            // the release, so nobody would put it back).
+            for (String line : done) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith(PlatformGrantsRunner.SWITCH_KEPT)) {
+                    kept.add(switchLeftover(trimmed.substring(PlatformGrantsRunner.SWITCH_KEPT.length()), null));
+                } else if (trimmed.startsWith(PlatformGrantsRunner.SWITCH_HELD)) {
+                    left.add(switchLeftover(trimmed.substring(PlatformGrantsRunner.SWITCH_HELD.length()),
+                            "put the value back by hand once no release needs it"));
+                }
+            }
         } catch (Exception e) {
             left.add(new Leftover("What the release was given on the platform (" + String.join("; ", describe(toRemove))
                     + ")", "could not be taken back: " + reasonOf(e), null));
         }
+    }
+
+    /** A switch line of the platform grants runner ({@code <type>/<key>: why}) as a leftover. */
+    private static Leftover switchLeftover(String line, String command) {
+        int at = line.indexOf(": ");
+        return at < 0 ? new Leftover(line, "", command) : new Leftover(line.substring(0, at), line.substring(at + 2),
+                command);
     }
 
     static List<String> describe(PlatformGrantsRecord r) {

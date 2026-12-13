@@ -35,6 +35,15 @@
       "group": "Polaris"
     },
     {
+      "name": "realms",
+      "label": "Polaris realms",
+      "type": "string",
+      "appliesTo": "MANAGED",
+      "help": "Every realm the cluster's Polaris serves (polaris.realm-context.realms), read live. The wizard greys 'Let KDPS turn off Polaris's realm header requirement' when there are several: the header is what tells them apart.",
+      "managedResolver": "polaris.realms",
+      "group": "Polaris"
+    },
+    {
       "name": "realmHeaderName",
       "label": "Realm header name",
       "type": "string",

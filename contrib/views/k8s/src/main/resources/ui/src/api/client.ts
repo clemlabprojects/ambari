@@ -576,6 +576,8 @@ export interface ResolvedContext {
   resolvedFields?: Record<string, string>;
   /** Names (<capability>.<field>) of secret fields that have a value set. */
   secretFieldsSet?: string[];
+  /** Names (<capability>.<field>) of fields left without a value because Ambari could not be asked just now. */
+  unreadFields?: string[];
   /** Messages for the operator about how the context is stored, such as a value to review. */
   notices?: string[];
 }
@@ -1836,6 +1838,20 @@ export async function getPlatformGrantsGroups(name: string, namespace: string,
   if (!response.ok) return {};
   const body: any = await response.json().catch(() => null);
   return body?.groups && typeof body.groups === 'object' ? body.groups : {};
+}
+
+/**
+ * The options recorded with a release (`recordWithRelease` fields, form path -> ticked). Throws when they cannot be
+ * read: Upgrade/Config then does not start, since showing them unticked would untick them.
+ */
+export async function getRecordedOptions(name: string, namespace: string,
+                                         cluster?: string): Promise<Record<string, boolean>> {
+  const url = `${API_BASE_URL}${onCluster(`/helm/release/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}`
+    + '/recorded-options', cluster)}`;
+  const response = await apiFetch(url, { method: 'GET' });
+  if (!response.ok) throw new Error(`recorded options: HTTP ${response.status}`);
+  const body: any = await response.json().catch(() => null);
+  return body?.options && typeof body.options === 'object' ? body.options : {};
 }
 
 /** What the uninstall of a release would take back of its platform settings; empty when it cannot be read. */

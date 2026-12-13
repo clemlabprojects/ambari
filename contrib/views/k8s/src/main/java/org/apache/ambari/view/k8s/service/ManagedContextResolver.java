@@ -130,6 +130,7 @@ public class ManagedContextResolver {
                 case "polaris.restUri":            return polarisRestUri();
                 case "polaris.managementUri":      return polarisManagementUri();
                 case "polaris.realm":              return polarisRealm();
+                case "polaris.realms":             return polarisRealms();
                 case "polaris.realmHeaderName":    return polarisAvailable() ? t(cfg("polaris-application-properties", "polaris.realm-context.header-name")) : null;
                 case "polaris.realmHeaderRequired":return polarisAvailable() ? t(cfg("polaris-application-properties", "polaris.realm-context.require-header")) : null;
                 case "polaris.catalog":            return polarisAvailable() ? t(cfg("polaris-env", "polaris_ozone_catalog_name")) : null;
@@ -363,6 +364,8 @@ public class ManagedContextResolver {
     // "Iceberg catalog (Polaris)" group is neither auto-enabled nor pre-filled.
     private List<String> polarisHosts;
     private Boolean polarisResolved;
+    /** Whether Ambari could not be asked for the Polaris hosts: every Polaris key is then unread, not "no Polaris". */
+    private boolean polarisHostsUnread;
 
     private boolean polarisAvailable() throws Exception {
         if (polarisResolved == null) {
@@ -370,9 +373,15 @@ public class ManagedContextResolver {
                 polarisHosts = ambari.getComponentHosts(cluster, "POLARIS", "POLARIS_SERVER");
             } catch (Exception e) {
                 polarisHosts = Collections.emptyList();
+                // Ambari answers 404 for a cluster without the POLARIS service: that one has no Polaris.
+                polarisHostsUnread = !(e instanceof java.io.FileNotFoundException)
+                        && !String.valueOf(e.getMessage()).contains("404");
             }
             polarisResolved = polarisHosts != null && !polarisHosts.isEmpty();
         }
+        // Review 16, R11-8: the wizard greys the Polaris option for a context without Polaris and unticks it; a failed
+        // call must not read as that.
+        if (polarisHostsUnread) callFailed = true;
         return polarisResolved;
     }
 
@@ -405,6 +414,20 @@ public class ManagedContextResolver {
         if (blank(realms)) realms = cfg("polaris-env", "polaris_bootstrap_realms");
         if (blank(realms)) return "POLARIS";
         return realms.split(",")[0].trim();
+    }
+
+    /**
+     * Every realm Polaris serves ({@code polaris.realm-context.realms}, Polaris's own default POLARIS when blank),
+     * comma-separated: read as KDPS reads it before turning the realm header requirement off (one realm only).
+     */
+    private String polarisRealms() throws Exception {
+        if (!polarisAvailable()) return null;
+        String realms = cfg("polaris-application-properties", "polaris.realm-context.realms");
+        List<String> list = new java.util.ArrayList<>();
+        for (String r : (blank(realms) ? "POLARIS" : realms).split(",")) {
+            if (!r.isBlank()) list.add(r.trim());
+        }
+        return String.join(",", list);
     }
 
     // ----- Ozone -----

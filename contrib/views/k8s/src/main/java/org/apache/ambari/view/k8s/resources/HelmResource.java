@@ -2065,6 +2065,27 @@ public class HelmResource {
         }
     }
 
+    /**
+     * The options of a release's service form recorded with it ({@code recordWithRelease} fields, by form path): what
+     * Upgrade/Config shows in those fields, so that sending the form back changes nothing the operator did not change.
+     *
+     * @return 200 with {@code options} ({@code path -> true|false}), empty when the release records none; 500 when they
+     *         cannot be read, and the wizard then does not start the upgrade (showing them unticked would untick them)
+     */
+    @GET
+    @Path("/release/{namespace}/{name}/recorded-options")
+    public Response recordedOptionsOfRelease(@PathParam("namespace") String namespace,
+                                             @PathParam("name") String releaseName) {
+        authHelper.checkWritePermission();
+        try {
+            return Response.ok(Map.of("options", commandService.recordedOptions(namespace, releaseName))).build();
+        } catch (Exception ex) {
+            LOG.warn("Could not read the recorded options of {}/{}: {}", namespace, releaseName, ex.toString());
+            return Response.serverError().entity(Map.of("error", "KDPS could not read the options recorded with "
+                    + namespace + "/" + releaseName + ".")).build();
+        }
+    }
+
     @GET
     @Path("/release/{namespace}/{name}/platform-grants/removal")
     public Response platformGrantsRemovalOfRelease(@PathParam("namespace") String namespace,

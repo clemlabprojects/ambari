@@ -59,7 +59,7 @@ public class PlatformGrantsRunnerTest {
         final Map<String, Map<String, String>> configs = new LinkedHashMap<>();
         final Map<String, Integer> versions = new LinkedHashMap<>();
         final Map<String, String> owner = Map.of("ranger-admin-site", "RANGER", "ranger-ugsync-site", "RANGER",
-                "ozone-httpfs-site", "OZONE");
+                "ozone-httpfs-site", "OZONE", "polaris-application-properties", "POLARIS", "core-site", "HDFS");
         Map<String, String> tproxy;
         /** The components marked as waiting for a restart, by service: hosts by component. */
         final Map<String, Map<String, Set<String>>> stale = new TreeMap<>();
@@ -74,7 +74,10 @@ public class PlatformGrantsRunnerTest {
         int pauses;
         final Map<String, Map<String, Set<String>>> started = new TreeMap<>(Map.of(
                 "RANGER", new TreeMap<>(Map.of("RANGER_ADMIN", Set.of("admin1"), "RANGER_USERSYNC", Set.of("admin1"))),
-                "OZONE", new TreeMap<>(Map.of("OZONE_HTTPFS_GATEWAY", Set.of("gw1"), "OZONE_MANAGER", Set.of("om1")))));
+                "OZONE", new TreeMap<>(Map.of("OZONE_HTTPFS_GATEWAY", Set.of("gw1"), "OZONE_MANAGER", Set.of("om1"))),
+                "POLARIS", new TreeMap<>(Map.of("POLARIS_SERVER", Set.of("pol1"))),
+                "HIVE", new TreeMap<>(Map.of("HIVE_METASTORE", Set.of("hms1"), "HIVE_SERVER", Set.of("hs1"))),
+                "HDFS", new TreeMap<>(Map.of("NAMENODE", Set.of("nn1")))));
         final List<String> writes = new ArrayList<>();
         final List<String> restarts = new ArrayList<>();
         /** SERVICE/COMPONENT@hosts of each restart. */
@@ -127,7 +130,9 @@ public class PlatformGrantsRunnerTest {
             versions.merge(type, 1, Integer::sum);
             writes.add(type);
             for (String component : marks.getOrDefault(type, List.of())) {
-                pending.add(new Object[]{markReads + marksLateBy, owner.get(type), component});
+                // "SERVICE/COMPONENT" for a component of another service (core-site marks them across the cluster).
+                String[] at = component.contains("/") ? component.split("/", 2) : new String[]{owner.get(type), component};
+                pending.add(new Object[]{markReads + marksLateBy, at[0], at[1]});
             }
             return true;
         }
@@ -151,7 +156,10 @@ public class PlatformGrantsRunnerTest {
 
         @Override public String serviceOf(String type) { return owner.get(type); }
 
-        @Override public String label(String service) { return "RANGER".equals(service) ? "Ranger" : "Ozone"; }
+        @Override public String label(String service) {
+            return Map.of("RANGER", "Ranger", "OZONE", "Ozone", "POLARIS", "Polaris", "HIVE", "Hive", "HDFS", "HDFS")
+                    .getOrDefault(service, service);
+        }
 
         @Override public Map<String, Set<String>> staleComponents(String service) {
             markReads++;

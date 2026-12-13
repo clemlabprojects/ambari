@@ -91,7 +91,10 @@ public final class PlatformGrants {
     public static final Map<String, Set<String>> READERS = Map.of(
             "ranger-admin-site", Set.of("RANGER_ADMIN"),
             "ranger-ugsync-site", Set.of("RANGER_USERSYNC"),
-            "ozone-httpfs-site", Set.of("OZONE_HTTPFS_GATEWAY"));
+            "ozone-httpfs-site", Set.of("OZONE_HTTPFS_GATEWAY"),
+            // POLARIS (ODP 1.3 metainfo.xml): the type is a service-level configuration dependency, and every component's
+            // configure writes it (configure_polaris); the server, MCP server and console run processes.
+            "polaris-application-properties", Set.of("POLARIS_SERVER", "POLARIS_MCP_SERVER", "POLARIS_CONSOLE"));
 
     /** Shared HDFS directories: nothing at or under them is named after the namespace for a release. */
     static final Set<String> SHARED_HDFS_DIRECTORIES = Set.of("/user", "/tmp", "/apps", "/warehouse", "/data",
@@ -105,7 +108,45 @@ public final class PlatformGrants {
 
     /** Settings of the cluster a definition may switch on, with the only value allowed. Never removed: shared. */
     static final Map<String, String> SHARED_SWITCHES = Map.of(
-            "ranger-admin-site/ranger.authentication.allow.trustedproxy", "true");
+            "ranger-admin-site/ranger.authentication.allow.trustedproxy", "true",
+            // Polaris then takes the request's realm as its only one when no Polaris-Realm header comes: clients that
+            // cannot send the header (Trino's Iceberg REST catalog) reach it. Never with several realms (switchProblem).
+            "polaris-application-properties/polaris.realm-context.require-header", "false");
+
+    /**
+     * Shared switches KDPS records with each release that needs them, with the value it found, and puts back once no
+     * recorded release needs them any more (untick or uninstall), provided they still hold the value KDPS wrote. The
+     * other shared switches are never recorded nor taken back.
+     */
+    public static final Set<String> RESTORED_SWITCHES = Set.of(
+            "polaris-application-properties/polaris.realm-context.require-header");
+
+    /** Whether a shared switch is put back once no release needs it ({@link #RESTORED_SWITCHES}). */
+    public static boolean restored(String type, String key) {
+        return RESTORED_SWITCHES.contains(type + "/" + key);
+    }
+
+    /**
+     * Why a shared switch must not be turned on in a configuration as it is now, or null when it may: Polaris's realm
+     * header is what separates several realms, so it stays required when {@code polaris.realm-context.realms} lists more
+     * than one.
+     */
+    public static String switchProblem(String type, String property, Map<String, String> current) {
+        if ("polaris-application-properties".equals(type) && "polaris.realm-context.require-header".equals(property)) {
+            String realms = current == null ? null : current.get("polaris.realm-context.realms");
+            List<String> list = new ArrayList<>();
+            for (String r : (realms == null || realms.isBlank() ? "POLARIS" : realms).split(",")) {
+                if (!r.isBlank()) list.add(r.trim());
+            }
+            if (list.size() > 1) {
+                return "Polaris serves several realms (" + String.join(", ", list) + "): the Polaris-Realm header is"
+                        + " what tells them apart, so KDPS leaves polaris.realm-context.require-header as it is. Trino's"
+                        + " Iceberg catalog cannot send that header: give it a Polaris with one realm, or set the header"
+                        + " requirement yourself.";
+            }
+        }
+        return null;
+    }
 
     /**
      * List-valued settings a definition may add one entry to: separator, and the only entry form allowed, where
@@ -182,12 +223,23 @@ public final class PlatformGrants {
         public Map<String, Object> formValues = Collections.emptyMap();
         /** The resolved platform context, {@code <capability>.<field>} to value. */
         public Map<String, String> contextFields = Collections.emptyMap();
+        /**
+         * The context fields ({@code <capability>.<field>}) KDPS could not read (Ambari could not be asked), as opposed
+         * to those the context does not set: an action whose target is compared with one of them is neither applied nor
+         * taken back.
+         */
+        public Set<String> unreadContextFields = Collections.emptySet();
         /** The Kubernetes nodes' internal addresses KDPS read; empty when it could not. */
         public List<String> clusterAddresses = Collections.emptyList();
         /** What an earlier deploy of the release applied, or null. */
         public PlatformGrantsRecord recorded;
         /** {@code <ranger service>|<volume>} of the volumes other releases' policies are on. */
         public Map<String, String> otherReleasesVolumes = Collections.emptyMap();
+        /**
+         * The restored switches other releases record ({@code <type>/<key>} to the value found before KDPS turned it),
+         * see {@link PlatformGrantsRecord#restore}; null when they could not be read (then nothing is put back).
+         */
+        public Map<String, String> otherReleasesSwitches = Collections.emptyMap();
         /** Whether the context is the cluster this Ambari manages: only then are its settings written. */
         public boolean managedCluster = true;
         /** Whether KDPS can write Ranger policies on the context's Ranger. */
@@ -254,6 +306,30 @@ public final class PlatformGrants {
         public String account;
         /** {@code (KDPS <cluster>/<namespace>/<release>)}: what every policy of the release carries. */
         public String ownerMarker;
+        /**
+         * The restored switches other releases record ({@code <type>/<key>} to the value found), from
+         * {@link Release#otherReleasesSwitches}; null when unknown, and then no switch is put back.
+         */
+        public Map<String, String> otherSwitches = new LinkedHashMap<>();
+        /**
+         * The form paths gating ({@code when}) the actions that are on but change nothing: their target is not the
+         * platform context's ({@code sameAsContext}), or the context is not the cluster this Ambari manages. An option
+         * among them did nothing on this deploy.
+         */
+        public final Set<String> withoutEffect = new LinkedHashSet<>();
+        /**
+         * The settings ({@code <type>/<key>}) of the actions whose target could not be compared with the platform
+         * context's, because that context field could not be read, to what could not be read: whatever an earlier
+         * deploy set there is left as it is, still recorded, so that the next deploy decides again.
+         */
+        public final Map<String, String> unreadSettings = new LinkedHashMap<>();
+        /** The form paths gating the action that wants each shared switch, by {@code <type>/<key>}. */
+        public final Map<String, Set<String>> switchGates = new LinkedHashMap<>();
+        /**
+         * Set for the uninstall of the release: no later deploy of it will put back a switch it holds, so a switch that
+         * cannot be put back now is said to be left for the operator.
+         */
+        public boolean finalRun;
 
         public boolean isEmpty() {
             return settings.isEmpty() && tproxy.isEmpty() && policySets.isEmpty();
@@ -300,6 +376,8 @@ public final class PlatformGrants {
     @SuppressWarnings("unchecked")
     public static Plan plan(Map<String, Object> block, Release release) {
         Plan plan = new Plan();
+        plan.otherSwitches = release.otherReleasesSwitches == null ? null
+                : new LinkedHashMap<>(release.otherReleasesSwitches);
         if (block == null || !(block.get("actions") instanceof List<?> actions) || actions.isEmpty()) {
             return plan;
         }
@@ -341,6 +419,28 @@ public final class PlatformGrants {
                         + " digits and dashes.");
                 continue;
             }
+            String unread = r.contextUnread(action);
+            if (unread != null) {
+                // Review 20, R13-2: a context that could not be read is not a context without that target. Nothing is
+                // applied, nothing is taken back, and the option is not counted as without effect.
+                String label = action.get("label") == null ? str(action.get("key")) : str(action.get("label"));
+                plan.notices.add(label + ": " + unread + ", so KDPS changes nothing there on this deploy and decides"
+                        + " again at the next one.");
+                if (action.get("configs") instanceof Map<?, ?> configs) {
+                    configs.forEach((type, props) -> {
+                        if (props instanceof Map<?, ?> m) {
+                            m.keySet().forEach(k -> plan.unreadSettings.put(type + "/" + k, unread));
+                        }
+                    });
+                }
+                continue;
+            }
+            String elsewhere = r.notTheContexts(action);
+            if (elsewhere != null) {
+                plan.notices.add(elsewhere);
+                plan.withoutEffect.addAll(whenPaths(action));
+                continue;
+            }
             String kind = str(action.get("kind"));
             switch (kind) {
                 case KIND_CONFIG -> r.config(key, action);
@@ -371,7 +471,13 @@ public final class PlatformGrants {
         if (block.get("actions") instanceof List<?> actions) {
             for (Object a : actions) {
                 if (!(a instanceof Map<?, ?> m)) continue;
-                if (m.get("when") != null) paths.add(str(m.get("when")).split("=", 2)[0].trim());
+                for (Object w : m.get("when") instanceof List<?> l ? l : m.get("when") == null ? List.of()
+                        : List.of(m.get("when"))) {
+                    paths.add(str(w).split("=", 2)[0].trim());
+                }
+                if (m.get("sameAsContext") instanceof Map<?, ?> same && same.get("field") != null) {
+                    paths.add(str(same.get("field")));
+                }
                 if (m.get("serviceNameField") != null) paths.add(str(m.get("serviceNameField")));
             }
         }
@@ -383,6 +489,17 @@ public final class PlatformGrants {
         }
         paths.removeIf(String::isBlank);
         return paths;
+    }
+
+    /** The form paths an action's {@code when} reads. */
+    static Set<String> whenPaths(Map<?, ?> action) {
+        Set<String> out = new LinkedHashSet<>();
+        Object when = action.get("when");
+        for (Object w : when instanceof List<?> l ? l : when == null ? List.of() : List.of(when)) {
+            String path = str(w).split("=", 2)[0].trim();
+            if (!path.isBlank()) out.add(path);
+        }
+        return out;
     }
 
     /** The values of {@code paths} in {@code formValues}, keyed by path. */
@@ -403,6 +520,7 @@ public final class PlatformGrants {
 
     /** Whether a {@code when} holds: absent, or the form value at that dotted path is true. */
     static boolean isOn(Object when, Map<String, Object> formValues) {
+        if (when instanceof List<?> all) return all.stream().allMatch(w -> isOn(w, formValues));
         if (when == null || String.valueOf(when).isBlank()) return true;
         String[] gate = String.valueOf(when).split("=", 2);
         Object v = valueAt(formValues, gate[0].trim());
@@ -607,9 +725,16 @@ public final class PlatformGrants {
             if (!release.managedCluster) {
                 plan.notices.add("The platform context '" + release.contextName + "' is not the cluster this Ambari"
                         + " manages: set these yourself there: " + describe(wanted) + ".");
+                plan.withoutEffect.addAll(whenPaths(action));
                 return;
             }
             wanted.forEach((type, props) -> plan.settings.computeIfAbsent(type, t -> new LinkedHashMap<>()).putAll(props));
+            wanted.forEach((type, props) -> props.forEach((property, w) -> {
+                if (w.shared()) {
+                    plan.switchGates.computeIfAbsent(type + "/" + property, k -> new LinkedHashSet<>())
+                            .addAll(whenPaths(action));
+                }
+            }));
         }
 
         /** What one declared property becomes, or null (with a refusal) when the definition may not ask for it. */
@@ -1062,6 +1187,54 @@ public final class PlatformGrants {
                 }
             }
             return true;
+        }
+
+        /**
+         * Why an action with {@code sameAsContext} ({@code {"field": <form field>, "contextField": <capability.field>}})
+         * does not concern the platform context, or null when it does: the form names another target (an override)
+         * than the one the context gives, or the context gives none. The context's settings are not the target's then.
+         */
+        /**
+         * Why an action with {@code sameAsContext} cannot be judged on this deploy ("the platform context's Polaris could
+         * not be read"), or null when it can: the context field it compares with has no value because KDPS could not
+         * read it ({@link Release#unreadContextFields}), which says nothing of the target.
+         */
+        String contextUnread(Map<String, Object> action) {
+            if (!(action.get("sameAsContext") instanceof Map<?, ?> same)) return null;
+            String field = str(same.get("contextField"));
+            if (!str(release.contextFields.get(field)).isBlank() || release.unreadContextFields == null
+                    || !release.unreadContextFields.contains(field)) {
+                return null;
+            }
+            String capability = field.contains(".") ? field.substring(0, field.indexOf('.')) : field;
+            return "the platform context's " + (capability.isEmpty() ? field
+                    : Character.toUpperCase(capability.charAt(0)) + capability.substring(1)) + " could not be read";
+        }
+
+        String notTheContexts(Map<String, Object> action) {
+            if (!(action.get("sameAsContext") instanceof Map<?, ?> same)) return null;
+            String typed = str(valueAt(release.formValues, str(same.get("field")))).trim();
+            String context = str(release.contextFields.get(str(same.get("contextField")))).trim();
+            if (context.isBlank() || (!typed.isBlank() && !stripSlash(typed).equalsIgnoreCase(stripSlash(context)))) {
+                String label = action.get("label") == null ? str(action.get("key")) : str(action.get("label"));
+                String settings = action.get("configs") instanceof Map<?, ?> c ? describeDeclared(c) : "";
+                return label + ": the target is not the platform context's (" + (typed.isBlank() ? "none on the context"
+                        : typed) + "), so KDPS changes nothing there" + (settings.isBlank() ? "" : "; set it yourself: "
+                        + settings) + ".";
+            }
+            return null;
+        }
+
+        private String stripSlash(String s) {
+            return s.replaceAll("/+$", "");
+        }
+
+        private String describeDeclared(Map<?, ?> configs) {
+            List<String> out = new ArrayList<>();
+            configs.forEach((type, props) -> {
+                if (props instanceof Map<?, ?> m) m.forEach((k, v) -> out.add(type + "/" + k + "=" + v));
+            });
+            return String.join(", ", out);
         }
 
         /**

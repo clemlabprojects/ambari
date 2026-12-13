@@ -77,6 +77,25 @@ class ExternalCleanupPlatformGrantsTest {
     }
 
     @Test
+    void aSwitchTheUninstallDoesNotPutBackIsListedKeptOrLeft() throws Exception {
+        // Review 11, R9-7: the release's record goes with it; a switch not put back is never left without a word.
+        String what = "polaris-application-properties/polaris.realm-context.require-header";
+        when(platform.removePlatformGrants(any())).thenReturn(List.of(
+                "  " + org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.SWITCH_KEPT + what
+                        + ": another release still needs it; the last one that does puts back 'true'.",
+                org.apache.ambari.view.k8s.service.grants.PlatformGrantsRunner.SWITCH_HELD + what
+                        + ": the other releases could not be read, so KDPS cannot tell whether one still needs it."));
+
+        ExternalCleanup.Report report = ExternalCleanup.run("ns", "assistant", ledger(record()),
+                ExternalCleanup.Mode.ALL, true, Map.of(), platform);
+
+        assertTrue(report.kept().stream().anyMatch(k -> k.object().equals(what)
+                && k.reason().contains("another release still needs it")), report.kept()::toString);
+        assertTrue(report.left().stream().anyMatch(l -> l.object().equals(what)
+                && l.reason().contains("could not be read") && l.command().contains("by hand")), report.left()::toString);
+    }
+
+    @Test
     void removingEverythingTakesTheDataPoliciesToo() throws Exception {
         when(platform.removePlatformGrants(any())).thenReturn(List.of());
 
@@ -205,5 +224,16 @@ class ExternalCleanupPlatformGrantsTest {
                 ExternalCleanup.Mode.CREDENTIALS, true, Map.of(), platform);
 
         assertTrue(report.left().stream().anyMatch(l -> l.reason().contains("Ranger is down")));
+    }
+
+    @Test
+    void theUninstallAndItsPreviewPlanAsALastRun() {
+        // Review 20, R13-9: one plan for both, so the preview words a held switch as the uninstall does.
+        var plan = CommandService.uninstallPlan(null);
+        org.junit.jupiter.api.Assertions.assertTrue(plan.finalRun);
+        org.junit.jupiter.api.Assertions.assertNull(plan.otherSwitches);
+        org.junit.jupiter.api.Assertions.assertTrue(plan.isEmpty());
+        org.junit.jupiter.api.Assertions.assertEquals(Map.of("a/b", "c"),
+                CommandService.uninstallPlan(Map.of("a/b", "c")).otherSwitches);
     }
 }

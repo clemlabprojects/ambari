@@ -170,9 +170,14 @@ public final class PlatformGrantsRunner {
     static final long STALE_READ_PAUSE_MS = 2000;
 
     /** What would change: settings by service (each needs a restart), Ambari's own settings (no restart). */
-    public record Preview(List<ServiceChanges> services, List<Change> ambari) {
+    public record Preview(List<ServiceChanges> services, List<Change> ambari, List<String> notices) {
+        public Preview(List<ServiceChanges> services, List<Change> ambari) {
+            this(services, ambari, List.of());
+        }
+
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
+            m.put("settingNotices", notices);
             List<Map<String, Object>> s = new ArrayList<>();
             services.forEach(x -> s.add(x.toMap()));
             m.put("services", s);
@@ -200,14 +205,21 @@ public final class PlatformGrantsRunner {
     public static Preview preview(PlatformGrants.Plan plan, PlatformGrantsRecord recorded, Ambari ambari)
             throws Exception {
         Map<String, List<Change>> byType = new LinkedHashMap<>();
+        List<String> notices = new ArrayList<>();
         for (String type : types(plan, recorded)) {
             Config c = ambari.config(type);
             if (c == null) {
                 if (!plan.settings.getOrDefault(type, Map.of()).isEmpty()) throw missingType(type);
                 continue;
             }
-            List<Change> changes = changes(type, c.properties(), ops(type, c.properties(),
-                    plan.settings.getOrDefault(type, Map.of()), recorded));
+            notices.addAll(switchProblems(type, c.properties(), plan.settings.getOrDefault(type, Map.of())));
+            List<Op> ops = ops(type, c.properties(), plan.settings.getOrDefault(type, Map.of()), recorded,
+                    plan.otherSwitches, plan.unreadSettings);
+            for (Op op : ops) {
+                String note = switchNote(op, plan.otherSwitches, plan.finalRun, plan.unreadSettings);
+                if (note != null) notices.add(note);
+            }
+            List<Change> changes = changes(type, c.properties(), ops);
             if (!changes.isEmpty()) byType.put(type, changes);
         }
         Map<String, String> now = ambari.tproxy();
@@ -217,7 +229,17 @@ public final class PlatformGrantsRunner {
         for (ServiceChanges s : byService(byType, ambari)) {
             if (!restartTargets(s, ambari, false).isEmpty()) outdated.add(s);
         }
-        return new Preview(outdated, tproxy);
+        return new Preview(outdated, tproxy, notices);
+    }
+
+    /** Why shared switches of a type are left as they are (see {@link PlatformGrants#switchProblem}). */
+    static List<String> switchProblems(String type, Map<String, String> current, Map<String, PlatformGrants.Want> wants) {
+        List<String> out = new ArrayList<>();
+        wants.forEach((key, w) -> {
+            String problem = w.shared() ? PlatformGrants.switchProblem(type, key, current) : null;
+            if (problem != null && !out.contains(problem)) out.add(problem);
+        });
+        return out;
     }
 
     /**
@@ -269,7 +291,7 @@ public final class PlatformGrantsRunner {
         Map<String, List<Change>> written = new LinkedHashMap<>();
         for (String type : types(plan, recorded)) {
             List<Change> changes = writeType(type, plan.settings.getOrDefault(type, Map.of()), recorded, ambari,
-                    journal, log);
+                    journal, log, plan.otherSwitches, plan.finalRun, plan.unreadSettings);
             if (!changes.isEmpty()) written.put(type, changes);
         }
         List<Change> tproxy = writeTproxy(plan, recorded, ambari, journal, log);
@@ -306,11 +328,20 @@ public final class PlatformGrantsRunner {
     /** Writes one config type: read, record, write if unchanged since the read; once more on a change. */
     private static List<Change> writeType(String type, Map<String, PlatformGrants.Want> wants,
                                           PlatformGrantsRecord recorded, Ambari ambari, Journal journal,
-                                          Consumer<String> log) throws Exception {
+                                          Consumer<String> log, Map<String, String> othersFound, boolean finalRun,
+                                          Map<String, String> unread)
+            throws Exception {
         for (int attempt = 0; attempt < 2; attempt++) {
             Config c = ambari.config(type);
             if (c == null) return List.of(); // a leftover of a service removed since: nothing to take back
-            List<Op> ops = ops(type, c.properties(), wants, recorded);
+            if (attempt == 0) switchProblems(type, c.properties(), wants).forEach(p -> log.accept("  " + p));
+            List<Op> ops = ops(type, c.properties(), wants, recorded, othersFound, unread);
+            if (attempt == 0) {
+                for (Op op : ops) {
+                    String note = switchNote(op, othersFound, finalRun, unread);
+                    if (note != null) log.accept(note);
+                }
+            }
             List<Change> changes = changes(type, c.properties(), ops);
             journal.intend(ops);
             if (changes.isEmpty()) {
@@ -333,10 +364,64 @@ public final class PlatformGrantsRunner {
                 + " was written there. Deploy again once they are stable.");
     }
 
+    /** Starts the line of a switch this release no longer needs that KDPS leaves as it is, on purpose. */
+    public static final String SWITCH_KEPT = "Left as it is: ";
+    /** Starts the line of a switch this release no longer needs that KDPS could not put back yet. */
+    public static final String SWITCH_HELD = "Not put back yet: ";
+
+    /**
+     * The line saying why a restored switch this release no longer needs is not put back, {@code null} for another
+     * operation: never left off without a word.
+     */
+    static String switchNote(Op op, Map<String, String> othersFound) {
+        return switchNote(op, othersFound, false);
+    }
+
+    /**
+     * {@link #switchNote(Op, Map)}; {@code finalRun} for the uninstall of the release, after which no deploy of it puts
+     * a held switch back.
+     */
+    static String switchNote(Op op, Map<String, String> othersFound, boolean finalRun) {
+        return switchNote(op, othersFound, finalRun, Map.of());
+    }
+
+    /**
+     * {@link #switchNote(Op, Map, boolean)}; {@code unread}: the settings of actions that could not be judged on this
+     * deploy, to what could not be read ({@link PlatformGrants.Plan#unreadSettings}), held for that reason.
+     */
+    static String switchNote(Op op, Map<String, String> othersFound, boolean finalRun, Map<String, String> unread) {
+        String what = op.type() + "/" + op.key();
+        String now = op.value() == null || op.value().isEmpty() ? "no value" : "'" + op.value() + "'";
+        String found = op.found() == null || op.found().isEmpty() ? "no value" : "'" + op.found() + "'";
+        if (op.kind() == Op.Kind.HOLD && unread != null && unread.containsKey(what)) {
+            return SWITCH_HELD + what + ": " + unread.get(what) + ", so KDPS cannot tell whether this release still"
+                    + " needs it. It stays at " + now + "; KDPS decides again at the next deploy of this release.";
+        }
+        if (op.kind() == Op.Kind.HOLD) {
+            return SWITCH_HELD + what + ": the other releases could not be read, so KDPS cannot tell whether one still"
+                    + " needs it. It stays at " + now + (finalRun
+                    ? "; with this release uninstalled, KDPS will not put back " + found + ": put it back by hand once"
+                    + " no release needs it."
+                    : "; KDPS puts back " + found + " at the next deploy or uninstall of this release once none does.");
+        }
+        if (op.kind() != Op.Kind.DROP) return null;
+        if (othersFound != null && othersFound.containsKey(what)) {
+            return SWITCH_KEPT + what + ": another release still needs it; the last one that does puts back " + found
+                    + ".";
+        }
+        return SWITCH_KEPT + what + ": it was changed since KDPS set it (now " + now + "), so KDPS no longer puts back "
+                + found + ".";
+    }
+
     /** The operations that forget what {@code ops} recorded and {@code recorded} did not hold before. */
     static List<Op> withdrawn(String type, List<Op> ops, PlatformGrantsRecord recorded) {
         List<Op> out = new ArrayList<>();
         for (Op op : ops) {
+            if (op.kind() == Op.Kind.SWITCH && (recorded == null
+                    || !recorded.restore().getOrDefault(type, Map.of()).containsKey(op.key()))) {
+                out.add(new Op(type, op.key(), Op.Kind.DROP, op.value(), null, true));
+                continue;
+            }
             if (op.shared()) continue;
             if (op.kind() == Op.Kind.SET && (recorded == null || !recorded.has(type, op.key()))) {
                 out.add(new Op(type, op.key(), Op.Kind.FORGET, op.value(), null));
@@ -386,6 +471,7 @@ public final class PlatformGrantsRunner {
         if (recorded != null) {
             types.addAll(recorded.settings().keySet());
             types.addAll(recorded.entries().keySet());
+            types.addAll(recorded.restore().keySet());
         }
         return types;
     }
@@ -403,12 +489,48 @@ public final class PlatformGrantsRunner {
      */
     static List<Op> ops(String type, Map<String, String> current, Map<String, PlatformGrants.Want> wants,
                         PlatformGrantsRecord recorded) {
+        return ops(type, current, wants, recorded, Map.of());
+    }
+
+    /**
+     * {@link #ops(String, Map, Map, PlatformGrantsRecord)}, with the restored switches ({@link
+     * PlatformGrants#RESTORED_SWITCHES}): turned when wanted and recorded with the value found; held with another
+     * release that turned it (its found value adopted, so that the last release that needs it puts it back); put back
+     * once no recorded release wants it, while it still holds what KDPS wrote. {@code othersFound} is what the other
+     * releases record ({@code <type>/<key>} to value found); null when unknown, and then nothing is put back.
+     */
+    static List<Op> ops(String type, Map<String, String> current, Map<String, PlatformGrants.Want> wants,
+                        PlatformGrantsRecord recorded, Map<String, String> othersFound) {
+        return ops(type, current, wants, recorded, othersFound, Map.of());
+    }
+
+    /**
+     * {@link #ops(String, Map, Map, PlatformGrantsRecord, Map)}; what an earlier deploy recorded among {@code unread}
+     * ({@code <type>/<key>}, see {@link PlatformGrants.Plan#unreadSettings}) is left as it is and kept recorded: a
+     * restored switch is held, a setting or an entry is neither removed nor forgotten.
+     */
+    static List<Op> ops(String type, Map<String, String> current, Map<String, PlatformGrants.Want> wants,
+                        PlatformGrantsRecord recorded, Map<String, String> othersFound, Map<String, String> unread) {
+        Map<String, String> held = unread == null ? Map.of() : unread;
         List<Op> ops = new ArrayList<>();
         Map<String, String> working = new LinkedHashMap<>(current);
+        Map<String, String> mine = recorded == null ? Map.of() : recorded.restore().getOrDefault(type, Map.of());
         for (Map.Entry<String, PlatformGrants.Want> e : wants.entrySet()) {
             String key = e.getKey();
             PlatformGrants.Want w = e.getValue();
             String now = working.get(key);
+            if (w.shared() && PlatformGrants.switchProblem(type, key, working) != null) continue;
+            if (w.shared() && PlatformGrants.restored(type, key)) {
+                if (!Objects.equals(blankToNull(now), w.value())) {
+                    String found = mine.containsKey(key) ? mine.get(key) : now == null ? "" : now;
+                    ops.add(new Op(type, key, Op.Kind.SWITCH, w.value(), null, true, found));
+                    working.put(key, w.value());
+                } else if (!mine.containsKey(key) && othersFound != null && othersFound.containsKey(type + "/" + key)) {
+                    ops.add(new Op(type, key, Op.Kind.ADOPT, w.value(), null, true, othersFound.get(type + "/" + key)));
+                }
+                // Already as wanted and turned by nobody KDPS records: set by hand, never KDPS's to put back.
+                continue;
+            }
             if (w.isEntry()) {
                 if (!split(now, w.separator()).contains(w.value())) {
                     ops.add(new Op(type, key, Op.Kind.ENTRY, w.value(), w.separator()));
@@ -426,6 +548,7 @@ public final class PlatformGrantsRunner {
                 : recorded.settings().getOrDefault(type, Map.of());
         for (String key : wroteKeys.keySet()) {
             if (wants.containsKey(key) && !wants.get(key).isEntry()) continue;
+            if (held.containsKey(type + "/" + key)) continue;
             String now = current.get(key);
             if (now != null && recorded.wrote(type, key, now)) {
                 ops.add(new Op(type, key, Op.Kind.UNSET, now, null));
@@ -434,12 +557,30 @@ public final class PlatformGrantsRunner {
                 ops.add(new Op(type, key, Op.Kind.FORGET, now, null));
             }
         }
+        for (Map.Entry<String, String> e : mine.entrySet()) {
+            String key = e.getKey();
+            if (wants.containsKey(key)) continue; // still needed by this release
+            String now = working.get(key);
+            String wrote = PlatformGrants.SHARED_SWITCHES.get(type + "/" + key);
+            if (othersFound == null || held.containsKey(type + "/" + key)) {
+                // Whether another release (or, unread, this one) still needs it cannot be told now: kept recorded,
+                // tried again next time.
+                ops.add(new Op(type, key, Op.Kind.HOLD, now, null, true, e.getValue()));
+            } else if (othersFound.containsKey(type + "/" + key) || !Objects.equals(blankToNull(now), wrote)) {
+                // Another release still needs it, or it was changed since.
+                ops.add(new Op(type, key, Op.Kind.DROP, now, null, true, e.getValue()));
+            } else {
+                ops.add(new Op(type, key, Op.Kind.RESTORE, e.getValue(), null, true, e.getValue()));
+                if (e.getValue().isEmpty()) working.remove(key); else working.put(key, e.getValue());
+            }
+        }
         for (Map.Entry<String, Set<String>> e : recorded.entries().getOrDefault(type, Map.of()).entrySet()) {
             for (String sepEntry : e.getValue()) {
                 String sep = sepEntry.substring(0, sepEntry.indexOf('\t'));
                 String entry = sepEntry.substring(sepEntry.indexOf('\t') + 1);
                 PlatformGrants.Want w = wants.get(e.getKey());
                 if (w != null && w.isEntry() && w.value().equals(entry)) continue;
+                if (held.containsKey(type + "/" + e.getKey())) continue;
                 String now = working.get(e.getKey());
                 if (split(now, sep).contains(entry)) {
                     ops.add(new Op(type, e.getKey(), Op.Kind.UNENTRY, entry, sep));
@@ -458,7 +599,8 @@ public final class PlatformGrantsRunner {
         for (Op op : ops) {
             String now = after.containsKey(op.key()) ? after.get(op.key()) : current.get(op.key());
             switch (op.kind()) {
-                case SET -> after.put(op.key(), op.value());
+                case SET, SWITCH -> after.put(op.key(), op.value());
+                case RESTORE -> after.put(op.key(), op.value() == null || op.value().isEmpty() ? null : op.value());
                 case ENTRY -> after.put(op.key(), withEntry(now, op.separator(), op.value()));
                 case UNSET -> after.put(op.key(), null);
                 case UNENTRY -> after.put(op.key(), withoutEntry(now, op.separator(), op.value()));

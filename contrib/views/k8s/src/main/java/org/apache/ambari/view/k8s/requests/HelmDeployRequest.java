@@ -44,6 +44,16 @@ public class HelmDeployRequest {
     /** See {@link #serviceFormCarried}. */
     @com.fasterxml.jackson.annotation.JsonIgnore
     public void setServiceFormCarried(Boolean carried) { this.serviceFormCarried = carried; }
+
+    /** See {@link #optionsWithoutEffect}; empty when none. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public java.util.Set<String> getOptionsWithoutEffect() {
+        return optionsWithoutEffect == null ? java.util.Set.of() : optionsWithoutEffect;
+    }
+
+    /** See {@link #optionsWithoutEffect}. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setOptionsWithoutEffect(java.util.Set<String> paths) { this.optionsWithoutEffect = paths; }
     private String chart;
     private String releaseName;
     private String namespace;
@@ -61,6 +71,11 @@ public class HelmDeployRequest {
      * nor written to JSON.
      */
     private transient Boolean serviceFormCarried;
+    /**
+     * Form paths of options that did nothing on this deploy (the platform grant they gate has no effect here, see
+     * {@code PlatformGrants.Plan#withoutEffect}), set while the deploy is planned; never read from nor written to JSON.
+     */
+    private transient java.util.Set<String> optionsWithoutEffect;
     private String imageGlobalRegistryProperty;
     private String deploymentMode = "DIRECT_HELM"; // DIRECT_HELM | FLUX_GITOPS
     private GitOptions git;

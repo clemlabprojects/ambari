@@ -160,6 +160,21 @@ public class FormField {
     public boolean keepWhenHidden;
 
     /**
+     * A boolean option recorded with the release ({@code ProvisioningLedger#options}): a deploy that carries the
+     * service form records it as sent (left out: unticked); a redeploy without the form (resync, security refresh,
+     * autoscaling, GitOps catalog save) uses the record, so it never undoes the option. Upgrade/Config shows the
+     * recorded value.
+     */
+    public boolean recordWithRelease;
+
+    /**
+     * {@code "managedPolarisWithOneRealm"}: the option's platform change can only be made on the Polaris of the cluster
+     * this Ambari manages, while it serves one realm, and when the catalog uses the context's Polaris. Elsewhere the
+     * wizard greys it with the reason (and unticks it); a deploy on which it changes nothing records it unticked.
+     */
+    public String applicableWhen;
+
+    /**
      * For a field kept out of the chart values ({@code excludeFromValues}) whose effect is a chart
      * value: the values path that holds it (e.g. {@code ranger.tagSync.enabled}). On an upgrade the
      * wizard fills the field from the deployed release's value at that path, so the form shows what
