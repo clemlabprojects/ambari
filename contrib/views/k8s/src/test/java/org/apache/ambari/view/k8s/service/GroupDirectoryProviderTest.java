@@ -481,21 +481,49 @@ class GroupDirectoryProviderTest {
     }
 
     @Test
-    void theChartsTruststoreIsUsedThroughItsVariablesAndPemHasNoPassword() throws Exception {
-        Map<String, Object> tls = new LinkedHashMap<>(Map.of("enabled", true, "truststoreSecret", "trino-truststore",
-                "truststore", new LinkedHashMap<>(Map.of("enabled", true, "format", "jks"))));
-        Map<String, Object> values = new LinkedHashMap<>(Map.of("global", Map.of("security", Map.of("tls", tls))));
-        GroupDirectoryProvider.Truststore jks = GroupDirectoryProvider.truststore(values, Map.of());
-        assertEquals(new GroupDirectoryProvider.Truststore("TRUSTSTORE_PATH", "TRUSTSTORE_PASSWORD"), jks);
-        Properties p = read(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidcWithPart(), "p"), jks, GroupDirectoryProvider.Chart.of(DEF)));
-        assertEquals("${ENV:TRUSTSTORE_PATH}", p.getProperty("ldap.ssl.truststore.path"));
-        assertEquals("${ENV:TRUSTSTORE_PASSWORD}", p.getProperty("ldap.ssl.truststore.password"));
+    void theTruststoreTheChartMakesJavasDefaultIsNotNamedInTheFile() throws Exception {
+        // What KDPS gives a release with a truststore (TrustBundleService#releaseTruststoreOverrides): JKS, which the
+        // chart also names with -Djavax.net.ssl.trustStore on the coordinator. Named in the file, Trino 484 used its own
+        // LDAP socket factory and every lookup failed on JDK 25 ("SSLContext was not set").
+        Map<String, String> kdps = Map.of("global.security.tls.enabled", "true",
+                "global.security.tls.truststore.enabled", "true",
+                "global.security.tls.truststoreSecret", "trino-truststore",
+                "global.security.tls.truststoreKey", "truststore.jks",
+                "global.security.tls.truststorePasswordKey", "truststore.password");
+        GroupDirectoryProvider.Truststore jks = GroupDirectoryProvider.truststore(new LinkedHashMap<>(), kdps);
+        assertTrue(jks.jvmDefault());
+        String file = GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidcWithPart(), "p"), jks,
+                GroupDirectoryProvider.Chart.of(DEF));
+        assertFalse(file.contains("ldap.ssl."), file);
+        assertEquals(file, GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidcWithPart(), "p"), null,
+                GroupDirectoryProvider.Chart.of(DEF)), "the same file as without a truststore");
+        // A variable name of the operator's no longer matters there, and is not refused.
+        Map<String, String> renamed = new LinkedHashMap<>(kdps);
+        renamed.put("global.security.tls.env.pathEnv", "BAD NAME");
+        assertTrue(GroupDirectoryProvider.truststore(new LinkedHashMap<>(), renamed).jvmDefault());
 
+        // The deploy says, in the step's log, what the certificate is checked against.
+        Store store = new Store();
+        Map<String, Object> values = new LinkedHashMap<>();
+        GroupDirectoryProvider.Outcome outcome = deploy(oidcWithPart(), values, kdps, store);
+        assertFalse(store.file().contains("ldap.ssl."), store.file());
+        assertTrue(outcome.note().contains("checked against this Trino's truststore"), outcome.note());
+    }
+
+    @Test
+    void aPemTruststoreIsNamedThroughItsVariableWithoutPassword() throws Exception {
+        // In PEM the chart mounts ca.crt while its -Djavax.net.ssl.trustStore still names the JKS path, where nothing
+        // is mounted: the two differ, and the file names the mounted one.
+        Map<String, Object> tls = new LinkedHashMap<>(Map.of("enabled", true, "truststoreSecret", "trino-truststore",
+                "truststore", new LinkedHashMap<>(Map.of("enabled", true, "format", "pem"))));
+        Map<String, Object> values = new LinkedHashMap<>(Map.of("global", Map.of("security", Map.of("tls", tls))));
         GroupDirectoryProvider.Truststore pem = GroupDirectoryProvider.truststore(values,
-                Map.of("global.security.tls.truststore.format", "pem", "global.security.tls.env.pathEnv", "CA_PATH"));
-        assertEquals(new GroupDirectoryProvider.Truststore("CA_PATH", null), pem);
-        assertFalse(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidcWithPart(), "p"),
-                pem, GroupDirectoryProvider.Chart.of(DEF)).contains("truststore.password"));
+                Map.of("global.security.tls.env.pathEnv", "CA_PATH"));
+        assertEquals(new GroupDirectoryProvider.Truststore("CA_PATH", null, false), pem);
+        Properties p = read(GroupDirectoryProvider.content(GroupDirectoryProvider.directoryOf(oidcWithPart(), "p"),
+                pem, GroupDirectoryProvider.Chart.of(DEF)));
+        assertEquals("${ENV:CA_PATH}", p.getProperty("ldap.ssl.truststore.path"));
+        assertNull(p.getProperty("ldap.ssl.truststore.password"));
 
         assertNull(GroupDirectoryProvider.truststore(values, Map.of("global.security.tls.enabled", "false")));
         IllegalArgumentException badName = assertThrows(IllegalArgumentException.class,

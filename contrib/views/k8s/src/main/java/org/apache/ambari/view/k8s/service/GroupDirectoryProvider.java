@@ -53,8 +53,12 @@ import org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO;
  * <p>Property names are those of Trino 484's LDAP group provider. Groups are read from the person's member-of attribute
  * ({@code ldap.use-group-filter=false}), named by the group name attribute ({@code cn} by default). An {@code ldap://}
  * address gets {@code ldap.allow-insecure=true}, without which Trino 484 does not start; Trino then sends the bind
- * password unencrypted (it does not use StartTLS). When the chart mounts a truststore, the provider uses it, through the
- * variables the chart gives the coordinator; without one, Java's default authorities apply.</p>
+ * password unencrypted (it does not use StartTLS). The directory's certificate is checked against Java's default trust
+ * store, which is the release truststore when the chart mounts one in JKS (it then names it with
+ * {@code -Djavax.net.ssl.trustStore}), and Java's default authorities otherwise. The file names a truststore of its own
+ * ({@code ldap.ssl.truststore.*}) only when the chart mounts one that is not Java's default (PEM): given one, Trino 484
+ * makes its own SSL context and an LDAP socket factory of its own, which failed every lookup on a cluster running JDK 25
+ * ("SSLContext was not set"); see {@link #truststore}.</p>
  */
 final class GroupDirectoryProvider {
 
@@ -126,8 +130,14 @@ final class GroupDirectoryProvider {
         }
     }
 
-    /** The truststore the chart mounts on the coordinator, as the variables it sets for it name it. */
-    record Truststore(String pathEnv, String passwordEnv) {
+    /**
+     * The truststore the chart mounts on the coordinator.
+     *
+     * @param pathEnv     the variable naming its path, for the file; {@code null} when it is Java's default
+     * @param passwordEnv the variable holding its password, {@code null} for none (PEM) or when it is Java's default
+     * @param jvmDefault  whether the chart makes it the coordinator's Java default trust store: the file then names none
+     */
+    record Truststore(String pathEnv, String passwordEnv, boolean jvmDefault) {
     }
 
     /** What the deploy step reads and writes in the cluster. */
@@ -423,7 +433,7 @@ final class GroupDirectoryProvider {
             // Trino 484 (LdapClientConfig) starts with an ldap:// address only so; it does not use StartTLS.
             line(sb, "ldap.allow-insecure", "true");
         }
-        if (truststore != null) {
+        if (truststore != null && !truststore.jvmDefault()) {
             sb.append("ldap.ssl.truststore.path=${ENV:").append(truststore.pathEnv()).append("}\n");
             if (truststore.passwordEnv() != null) {
                 sb.append("ldap.ssl.truststore.password=${ENV:").append(truststore.passwordEnv()).append("}\n");
@@ -455,32 +465,38 @@ final class GroupDirectoryProvider {
     }
 
     /**
-     * The truststore the chart mounts on the coordinator and the variables it names it with (the chart's TLS switches
-     * and truststore Secret all set); {@code null} when it mounts none.
+     * The truststore the chart mounts on the coordinator (the chart's TLS switches and truststore Secret all set);
+     * {@code null} when it mounts none.
      *
-     * @throws IllegalArgumentException when the chart is given a variable name that cannot be referenced
+     * <p>Trino chart 1.44.7, read and rendered: with those three set, the coordinator's {@code jvm.config} gets
+     * {@code -Djavax.net.ssl.trustStore=<global.security.tls.mountPath>} (after the operator's
+     * {@code coordinator.additionalJVMConfig}, so it wins), and its password when Helm can read the Secret, whatever the
+     * format; {@code TRUSTSTORE_PATH} is that same path in JKS, but {@code /etc/security/truststore/ca.crt} in PEM,
+     * where nothing is mounted at the JVM's path. So in JKS (what KDPS writes) the truststore is Java's default and the
+     * file names none: Java's default socket factory then checks the directory's certificate against it. Named in the
+     * file, Trino 484 (JdkLdapClient) would make its own SSL context and give JNDI its LdapSslSocketFactory, which reads
+     * that context from a ScopedValue; on a cluster running JDK 25 every lookup then failed with "SSLContext was not
+     * set". In PEM only, the file names it through the chart's variable.</p>
+     *
+     * @throws IllegalArgumentException when a PEM truststore is given a variable name that cannot be referenced
      */
     static Truststore truststore(Map<String, Object> values, Map<String, String> overrides) {
         boolean mounted = truthy(value(values, overrides, "global.security.tls.enabled"))
                 && truthy(value(values, overrides, "global.security.tls.truststore.enabled"))
                 && !blank(text(value(values, overrides, "global.security.tls.truststoreSecret")));
         if (!mounted) return null;
-        String pathEnv = orDefault(text(value(values, overrides, "global.security.tls.env.pathEnv")), "TRUSTSTORE_PATH");
-        String passwordEnv = orDefault(text(value(values, overrides, "global.security.tls.env.passwordEnv")),
-                "TRUSTSTORE_PASSWORD");
         boolean pem = "pem".equalsIgnoreCase(orDefault(text(value(values, overrides,
                 "global.security.tls.truststore.format")), "jks"));
-        for (String env : pem ? List.of(pathEnv) : List.of(pathEnv, passwordEnv)) {
-            if (!ENV_NAME.matcher(env).matches()) {
-                // No wizard field holds it: the name comes from the chart values (the values.yaml panel's editor).
-                throw new IllegalArgumentException("The truststore of this Trino is given to it under a variable name"
-                        + " Trino cannot read (" + env + ", from global.security.tls.env."
-                        + (env.equals(pathEnv) ? "pathEnv" : "passwordEnv") + " in the chart values: " + VALUES_EDITOR
-                        + "). Use letters, digits and underscores.");
-            }
+        if (!pem) return new Truststore(null, null, true);
+        String pathEnv = orDefault(text(value(values, overrides, "global.security.tls.env.pathEnv")), "TRUSTSTORE_PATH");
+        if (!ENV_NAME.matcher(pathEnv).matches()) {
+            // No wizard field holds it: the name comes from the chart values (the values.yaml panel's editor).
+            throw new IllegalArgumentException("The truststore of this Trino is given to it under a variable name"
+                    + " Trino cannot read (" + pathEnv + ", from global.security.tls.env.pathEnv in the chart values: "
+                    + VALUES_EDITOR + "). Use letters, digits and underscores.");
         }
         // A PEM truststore has no password, and the chart sets no variable for one.
-        return new Truststore(pathEnv, pem ? null : passwordEnv);
+        return new Truststore(pathEnv, null, false);
     }
 
     /**
@@ -623,6 +639,8 @@ final class GroupDirectoryProvider {
         if (truststore == null) {
             note.append(" No truststore is mounted on this Trino: the directory's certificate is checked against"
                     + " Java's default authorities.");
+        } else if (truststore.jvmDefault()) {
+            note.append(" The directory's certificate is checked against this Trino's truststore.");
         }
         return new Outcome(note.toString());
     }
