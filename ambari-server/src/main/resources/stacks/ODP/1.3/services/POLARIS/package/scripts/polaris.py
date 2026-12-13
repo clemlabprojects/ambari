@@ -1127,6 +1127,11 @@ def _create_ranger_ozone_policy(access_id, volume_name, bucket_name):
     }]
   }
   create_status, create_payload = _ranger_http("POST", create_url, admin_user, admin_password, json_body=body)
+  if create_status == 400 and "does not exist in ranger admin" in str(create_payload):
+    # The S3 identity KDPS makes for a release is a name only Ozone knows: Ranger refuses a policy naming a user it
+    # has never seen. Create it as a plain Ranger user (it never logs in to Ranger) and try again.
+    _ensure_ranger_user(policy_url, admin_user, admin_password, _ranger_user_name(access_id))
+    create_status, create_payload = _ranger_http("POST", create_url, admin_user, admin_password, json_body=body)
   if create_status == 400 and "already exists" in str(create_payload):
     Logger.info("A Ranger Ozone policy already covers {0}/{1}: {2}".format(volume_name, bucket_name, create_payload))
     return
@@ -1282,6 +1287,28 @@ def _ozone_bucket_uri(volume_name, bucket_name):
   if om_service_id:
     return "o3://{0}/{1}/{2}".format(om_service_id, volume_name, bucket_name)
   return "/{0}/{1}".format(volume_name, bucket_name)
+
+
+def _ensure_ranger_user(policy_url, admin_user, admin_password, user_name):
+  """Creates the Ranger user a policy names when Ranger does not have it yet: an internal user with the user role
+  and a random password nobody holds. Ranger answers a user that appeared meanwhile with a conflict, which is fine."""
+  lookup_url = "{0}/service/xusers/users/userName/{1}".format(policy_url, urllib.parse.quote(user_name, safe=""))
+  status, _ = _ranger_http("GET", lookup_url, admin_user, admin_password)
+  if status == 200:
+    return
+  body = {
+    "name": user_name,
+    "firstName": user_name,
+    "password": base64.urlsafe_b64encode(os.urandom(24)).decode("utf-8") + "Aa1",
+    "userRoleList": ["ROLE_USER"],
+    "description": "KDPS: S3 identity of a release on Ozone",
+  }
+  status, payload = _ranger_http("POST", "{0}/service/xusers/secure/users".format(policy_url), admin_user,
+                                 admin_password, json_body=body)
+  if status not in (200, 201, 204, 409) and "already exists" not in str(payload):
+    raise Fail("Failed to create the Ranger user '{0}' for an Ozone policy. HTTP status={1}: {2}".format(
+      user_name, status, payload))
+  Logger.info("Created the Ranger user '{0}' for the Ozone policy of its S3 identity.".format(user_name))
 
 
 def _ranger_http(method, url, username, password, json_body=None, timeout=20):
