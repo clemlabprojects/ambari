@@ -12302,6 +12302,9 @@ public class CommandService {
                         res.put("rangerRepositoryName", rangerRepositoryName);
                         res.put("serviceId", svcId);
                         res.put("via", "context-ranger-rest");
+                        if ("polaris".equalsIgnoreCase(serviceType)) {
+                            putWarnings(res, ensurePolarisAdminPolicies(rangerRepositoryName, repoRc, null, timeoutSeconds));
+                        }
                         putWarnings(res, applyRangerServiceAdmins(childParams, rangerRepositoryName, repoRc, null,
                                 timeoutSeconds));
                         recordRangerRepositoryResult(id, childSt, rangerRepositoryName, impersonation, res);
@@ -12347,6 +12350,10 @@ public class CommandService {
                     Map<String,Object> res = new LinkedHashMap<>();
                     res.put("rangerRepositoryName", rangerRepositoryName);
                     res.put("requestId", reqId);
+                    if ("polaris".equalsIgnoreCase(serviceType)) {
+                        putWarnings(res, ensurePolarisAdminPolicies(rangerRepositoryName, null, ambariActionClient,
+                                timeoutSeconds));
+                    }
                     putWarnings(res, applyRangerServiceAdmins(childParams, rangerRepositoryName, null,
                             ambariActionClient, timeoutSeconds));
                     recordRangerRepositoryResult(id, childSt, rangerRepositoryName, impersonation, res);
@@ -22303,6 +22310,91 @@ public class CommandService {
             if (v != null && !String.valueOf(v).isBlank()) return String.valueOf(v).trim();
         }
         return (cluster == null || cluster.isBlank()) ? "polaris" : cluster + "_polaris";
+    }
+
+    /** The Polaris principal the chart bootstraps, which the release's own jobs act as. */
+    static final String POLARIS_BOOTSTRAP_PRINCIPAL = "root";
+
+    /**
+     * The resource levels of Ranger's Polaris service definition (Ranger 2.9) and the access types each allows. The
+     * definition ships no default policies, so a new Polaris service lets nobody do anything: KDPS gives it one
+     * "all - ..." policy per level, as Ranger does for the services whose definitions carry defaults.
+     */
+    static final java.util.List<String[]> POLARIS_ADMIN_POLICY_LEVELS = java.util.List.of(
+            new String[]{"root", "catalog-create,catalog-list,principal-create,principal-list,service-access-manage"},
+            new String[]{"root,catalog", "catalog-content-manage,catalog-drop,catalog-metadata-full,"
+                    + "catalog-metadata-manage,catalog-policy-attach,catalog-policy-detach,catalog-properties-read,"
+                    + "catalog-properties-write"},
+            new String[]{"root,principal", "principal-credentials-reset,principal-credentials-rotate,principal-drop,"
+                    + "principal-metadata-full,principal-properties-read,principal-properties-write"},
+            new String[]{"root,catalog,namespace", "namespace-create,namespace-drop,namespace-list,"
+                    + "namespace-metadata-full,namespace-policy-attach,namespace-policy-detach,namespace-properties-read,"
+                    + "namespace-properties-write,policy-create,policy-list,table-create,table-list,view-create,view-list"},
+            new String[]{"root,catalog,namespace,table", "table-data-read,table-data-write,table-drop,"
+                    + "table-format-version-upgrade,table-location-set,table-metadata-full,table-partition-spec-add,"
+                    + "table-partition-specs-remove,table-policy-attach,table-policy-detach,table-properties-read,"
+                    + "table-properties-remove,table-properties-set,table-properties-write,table-schema-add,"
+                    + "table-schema-set-current,table-snapshot-add,table-snapshot-ref-remove,table-snapshot-ref-set,"
+                    + "table-snapshots-remove,table-sort-order-add,table-sort-order-set-default,table-statistics-remove,"
+                    + "table-statistics-set,table-structure-manage,table-uuid-assign,view-drop,view-metadata-full,"
+                    + "view-properties-read,view-properties-write"},
+            new String[]{"root,catalog,namespace,policy", "policy-attach,policy-detach,policy-drop,policy-metadata-full,"
+                    + "policy-read,policy-write"});
+
+    /** The name Ranger gives the default policy of a resource set: {@code all - root, catalog}. */
+    static String polarisAdminPolicyName(String levels) {
+        return "all - " + String.join(", ", levels.split(","));
+    }
+
+    /**
+     * Gives a Polaris Ranger service its "all - ..." policies, one per resource level, every resource {@code *},
+     * granting {@link #POLARIS_BOOTSTRAP_PRINCIPAL} every access: the release's catalog Job and its first
+     * administrator act as that principal, and the administrators named in the wizard are added to these policies
+     * next ({@link #applyRangerServiceAdmins}). A policy already there is left as it is. Through the context's Ranger
+     * when {@code contextRanger} is given, through the Ambari server otherwise; either creates the Ranger user when
+     * Ranger does not know it.
+     *
+     * @return what the operator must hear; a level that could not be written is reported, not thrown
+     */
+    List<String> ensurePolarisAdminPolicies(String serviceName,
+                                            org.apache.ambari.view.k8s.model.ResolvedContext contextRanger,
+                                            AmbariActionClient ambari, int timeoutSeconds) {
+        List<String> failed = new ArrayList<>();
+        for (String[] level : POLARIS_ADMIN_POLICY_LEVELS) {
+            String policyName = polarisAdminPolicyName(level[0]);
+            Map<String, java.util.List<String>> resources = new LinkedHashMap<>();
+            for (String r : level[0].split(",")) resources.put(r, java.util.List.of("*"));
+            String description = "KDPS: every access to the Polaris service " + serviceName + " at this level";
+            try {
+                if (contextRanger != null) {
+                    org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.createOrFindPolicy(
+                            tlsOf(contextRanger, "Ranger"), contextRanger.getRangerUrl(),
+                            contextRanger.getRangerAdminUsername(), contextRanger.getRangerAdminPassword(),
+                            serviceName, policyName, description, resources, java.util.List.of(level[1].split(",")),
+                            POLARIS_BOOTSTRAP_PRINCIPAL, TimeUnit.SECONDS.toMillis(timeoutSeconds));
+                } else {
+                    int req = ambari.submitRangerPolicyGrant(serviceName, POLARIS_BOOTSTRAP_PRINCIPAL, level[1],
+                            gson.toJson(resources), policyName, description, timeoutSeconds,
+                            "KDPS Polaris: " + policyName + " on " + serviceName);
+                    if (!ambari.waitUntilComplete(req, timeoutSeconds + 30L, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException(requestDidNotComplete(ambari, req));
+                    }
+                }
+            } catch (Exception e) {
+                LOG.warn("Polaris Ranger service '{}': could not write policy '{}': {}", serviceName, policyName,
+                        e.toString());
+                failed.add(policyName + " (" + reasonOf(e) + ")");
+            }
+        }
+        if (failed.isEmpty()) {
+            LOG.info("Polaris Ranger service '{}': default policies in place for {}", serviceName,
+                    POLARIS_BOOTSTRAP_PRINCIPAL);
+            return List.of();
+        }
+        return List.of("Ranger service '" + serviceName + "': could not write the default Polaris policies " + failed
+                + ". Polaris refuses every request a policy does not allow, the release's catalog Job included: add"
+                + " them in Ranger (every resource '*', every access, for '" + POLARIS_BOOTSTRAP_PRINCIPAL + "'), or fix"
+                + " the cause and deploy again.");
     }
 
     /** Resource scope of every Trino user, as the Ambari {@code ranger_policy} action takes it. */

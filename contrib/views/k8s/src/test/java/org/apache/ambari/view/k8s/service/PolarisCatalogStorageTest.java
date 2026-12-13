@@ -107,6 +107,18 @@ class PolarisCatalogStorageTest {
     }
 
     @Test
+    void everyPolarisResourceLevelGetsADefaultPolicyNamedAsRangerNamesThem() {
+        assertEquals(6, CommandService.POLARIS_ADMIN_POLICY_LEVELS.size());
+        assertEquals("all - root", CommandService.polarisAdminPolicyName("root"));
+        assertEquals("all - root, catalog, namespace, table",
+                CommandService.polarisAdminPolicyName("root,catalog,namespace,table"));
+        for (String[] level : CommandService.POLARIS_ADMIN_POLICY_LEVELS) {
+            assertTrue(level[0].startsWith("root"), level[0]);
+            assertTrue(!level[1].isBlank(), level[0]);
+        }
+    }
+
+    @Test
     void polarisHasItsOwnRangerPluginDefaults() {
         RangerConfigDefaultsProvider provider = RangerConfigDefaultsRegistry.resolve("polaris");
         assertNotNull(provider);
