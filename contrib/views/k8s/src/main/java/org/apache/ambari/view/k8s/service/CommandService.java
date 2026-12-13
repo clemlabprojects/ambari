@@ -6714,6 +6714,7 @@ public class CommandService {
                 valueAliasesOf(request)));
         // Read before the steps below add the release's platform context, keytab and catalog references to the form.
         final boolean fromForm = carriesServiceForm(request);
+        request.setServiceFormCarried(fromForm);
 
         String deploymentMode = request.getDeploymentMode() == null ? "DIRECT_HELM" : request.getDeploymentMode();
         LOG.info("Submit deploy for release {} in namespace {} using deploymentMode={}",
@@ -6964,6 +6965,7 @@ public class CommandService {
      * Read before the deploy adds anything to the form (keys starting with "_" are the server's own).
      */
     static boolean carriesServiceForm(HelmDeployRequest request) {
+        if (request.getServiceFormCarried() != null) return request.getServiceFormCarried();
         Map<String, Object> form = request.getFormValues();
         if (form == null) return false;
         for (String key : form.keySet()) {
@@ -20333,7 +20335,7 @@ public class CommandService {
         StackServiceDef def = request.getServiceKey() == null ? null
                 : new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
         if (def == null || def.platformGrants == null) return;
-        Map<String, Object> formValues = request.getFormValues() == null ? Map.of() : request.getFormValues();
+        Map<String, Object> formValues = platformGrantsFormValues(request, def);
         boolean operatorKeytab = deployUsesExternalKeytab(formValues);
         org.apache.ambari.view.k8s.service.grants.PlatformGrants.Plan plan;
         try {
@@ -20374,6 +20376,29 @@ public class CommandService {
             LOG.info("Queued the platform grant steps of {}/{} (policies {}, settings {})", request.getNamespace(),
                     request.getReleaseName(), policies, settings);
         }
+    }
+
+    /**
+     * The form values a release's platform grants are planned with. A redeploy without the service form (resync,
+     * security refresh, autoscaling, GitOps catalog save) carries none of the switches their actions are gated on
+     * ({@code when}, e.g. hiveCatalog.enabled, accessControl.type): each one it does not carry is read from the
+     * release's values, where the deploy's other steps read it too (the Hive grant reads hiveCatalog.enabled there
+     * first), so such a redeploy keeps what the last deploy gave rather than taking it back. A deploy with the form
+     * decides from the form only, as before. The groups of people are not in the values: their fields left out keep
+     * the recorded groups ({@code PlatformGrants.Resolver#groups}).
+     */
+    Map<String, Object> platformGrantsFormValues(HelmDeployRequest request, StackServiceDef def) {
+        Map<String, Object> form = request.getFormValues() == null ? Map.of() : request.getFormValues();
+        if (carriesServiceForm(request) || def == null || def.platformGrants == null || request.getValues() == null) {
+            return form;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>(form);
+        for (String path : org.apache.ambari.view.k8s.service.grants.PlatformGrants.formPaths(def.platformGrants)) {
+            if (RecordedOptions.valueAt(merged, path) != null) continue;
+            Object deployed = RecordedOptions.valueAt(request.getValues(), path);
+            if (deployed != null) merged.put(path, deployed);
+        }
+        return merged;
     }
 
     /**

@@ -36,6 +36,14 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class HelmDeployRequest {
     private static final ObjectMapper OM = new ObjectMapper();
+
+    /** See {@link #serviceFormCarried}. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Boolean getServiceFormCarried() { return serviceFormCarried; }
+
+    /** See {@link #serviceFormCarried}. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public void setServiceFormCarried(Boolean carried) { this.serviceFormCarried = carried; }
     private String chart;
     private String releaseName;
     private String namespace;
@@ -47,6 +55,12 @@ public class HelmDeployRequest {
     private LinkedHashMap<String,Object> dependencies;
     private Object mounts; // accept map or list
     private transient Map<String, Object> normalizedMounts;
+    /**
+     * Whether the deploy carries the service form, decided once by the server when the request arrives and before it
+     * adds anything to the form values ({@code CommandService#carriesServiceForm}); null until then. Never read from
+     * nor written to JSON.
+     */
+    private transient Boolean serviceFormCarried;
     private String imageGlobalRegistryProperty;
     private String deploymentMode = "DIRECT_HELM"; // DIRECT_HELM | FLUX_GITOPS
     private GitOptions git;

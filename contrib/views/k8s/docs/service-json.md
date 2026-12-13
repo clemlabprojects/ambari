@@ -270,7 +270,9 @@ Fields:
 - `actions`: what is given, each with a unique `key` (lower-case letters, digits, `-`), a `kind`, an optional `label`
   and an optional `when` (a form field path; the action applies only while it is true; `path=value`: only while the
   field holds that value, e.g. `accessControl.type=ranger`). An action that stops applying
-  on an upgrade (its `when` turned off, a group removed) has what KDPS added for it taken back.
+  on an upgrade (its `when` turned off, a group removed) has what KDPS added for it taken back. A redeploy without the
+  service form (resync, security refresh, autoscaling, GitOps catalog save) reads each `when` field it does not carry
+  from the release's values, so it never takes back what the last deploy gave.
 
 Templates: `{{releaseName}}`, `{{namespace}}`, `{{realm}}`, `{{account}}`, `{{proxyHosts}}`, `{{groups.<name>}}`,
 `{{form.<path>}}` (the form value, a list joined with commas), `{{context.<capability>.<field>}}` (the resolved

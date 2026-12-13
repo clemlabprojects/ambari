@@ -205,6 +205,28 @@ class CommandServiceTrinoStorageGrantPlanTest {
         assertEquals("trino-custom", policies.get("_releaseRangerService"), "the same service as the repository step");
     }
 
+    /** A redeploy of the release with its values and no service form (Resync / restart, Refresh security profile). */
+    private HelmDeployRequest withoutForm() throws Exception {
+        HelmDeployRequest request = trino(true);
+        request.setFormValues(new java.util.LinkedHashMap<>());
+        return request;
+    }
+
+    @Test
+    void aRedeployWithoutTheFormPlansThePlatformGrantsWithTheDeployedSwitches() throws Exception {
+        HelmDeployRequest request = withoutForm();
+        request.getValues().put("accessControl", Map.of("type", "ranger"));
+
+        List<CommandEntity> steps = fixture.steps(fixture.plan(request));
+        Map<String, Object> params = fixture.params(DeployPlanningFixture.step(steps,
+                CommandType.PLATFORM_GRANTS_POLICIES.name()));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> form = (Map<String, Object>) params.get(CommandService.PLATFORM_GRANTS_FORM);
+
+        assertEquals(Boolean.TRUE, form.get("hiveCatalog.enabled"), form::toString);
+        assertEquals("ranger", form.get("accessControl.type"), form::toString);
+    }
+
     @Test
     void withoutTheHiveCatalogNothingIsPlanned() throws Exception {
         List<String> types = DeployPlanningFixture.types(fixture.steps(fixture.plan(trino(false))));
