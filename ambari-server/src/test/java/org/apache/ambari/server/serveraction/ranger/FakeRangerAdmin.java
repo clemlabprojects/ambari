@@ -219,6 +219,14 @@ final class FakeRangerAdmin implements AutoCloseable {
     String method = ex.getRequestMethod();
     String path = ex.getRequestURI().getPath();
     requests.add(method + " " + path);
+    // Ranger Admin runs on an embedded Tomcat 9 (9.0.115 in Ranger 2.9.0) that keeps its default
+    // encodedSolidusHandling "reject": an encoded '/' or '\' in a path is answered 400 before Ranger sees it.
+    String rawPath = ex.getRequestURI().getRawPath().toUpperCase(java.util.Locale.ROOT);
+    if (rawPath.contains("%2F") || rawPath.contains("%5C")) {
+      ex.getRequestBody().readAllBytes();
+      answer(ex, 400, "<html><body><h1>HTTP Status 400 - Bad Request</h1></body></html>");
+      return;
+    }
     String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
     Map<String, String> query = new LinkedHashMap<>();
     String rawQuery = ex.getRequestURI().getRawQuery();

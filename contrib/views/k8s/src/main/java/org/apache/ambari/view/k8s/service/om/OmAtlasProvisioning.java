@@ -804,6 +804,70 @@ public final class OmAtlasProvisioning {
      * lets a metadata reader list databases and tables without being able to query data, while
      * {@code select} is for an identity that must read the data itself.
      */
+    /**
+     * Gives {@code user} the {@code accesses} on {@code resources} of a Hive Ranger service: added to the service's
+     * default policy {@code defaultPolicy} (whose resources must be {@code resources}; null: none) when it has one (an item of the user's own, holding the accesses it does not
+     * have yet; the other items stay as they are), else in a policy {@code policyName} created for it. Idempotent.
+     */
+    public static long createOrFindHiveGrant(TlsPolicy tls, String rangerAdminUrl, String rangerUser,
+                                             String rangerPassword, String hiveServiceName, String defaultPolicy,
+                                             String policyName, java.util.Map<String, java.util.List<String>> resources,
+                                             String user, java.util.List<String> accesses, long timeoutMs)
+            throws Exception {
+        return ensureHiveGrant(tls, rangerAdminUrl, rangerUser, rangerPassword, hiveServiceName, defaultPolicy,
+                policyName, resources, user, accesses, timeoutMs).policyId();
+    }
+
+    /**
+     * What {@link #ensureHiveGrant} did: the policy that holds the grant, and the accesses asked for that the user
+     * already held there (KDPS did not add them).
+     */
+    public record HiveGrant(long policyId, java.util.Set<String> present) {
+    }
+
+    /**
+     * {@link #createOrFindHiveGrant}, telling which of the accesses the user already held. Without the default policy,
+     * the policy {@code policyName} gets the accesses the user lacks when it exists (KDPS's own: a grant asked again with
+     * more accesses is not left unchanged); otherwise it is created, and when Ranger already has a policy over the same
+     * resources (error 3010) the grant goes into that one, as the Ambari server's grant does.
+     */
+    public static HiveGrant ensureHiveGrant(TlsPolicy tls, String rangerAdminUrl, String rangerUser,
+                                            String rangerPassword, String hiveServiceName, String defaultPolicy,
+                                            String policyName, java.util.Map<String, java.util.List<String>> resources,
+                                            String user, java.util.List<String> accesses, long timeoutMs)
+            throws Exception {
+        String basic = "Basic " + Base64.getEncoder().encodeToString(
+                (rangerUser + ":" + rangerPassword).getBytes(StandardCharsets.UTF_8));
+        ensureRangerUserExists(tls, rangerAdminUrl, basic, user);
+        Long defaultId = defaultPolicy == null ? null
+                : lookupAtlasPolicyByName(tls, rangerAdminUrl, basic, hiveServiceName, defaultPolicy);
+        if (defaultId != null) {
+            return appendAccesses(tls, rangerAdminUrl, basic, defaultPolicy, defaultId, user,
+                    String.join(",", accesses));
+        }
+        // Looked up by a query parameter. createOrFindPolicy below looks the name up again inside a path, where Ranger's
+        // web server refuses an encoded '/': a name given here must hold none (CommandService#hivePolicyName).
+        JsonObject own = namedPolicy(tls, rangerAdminUrl, basic, hiveServiceName, policyName);
+        if (own != null) {
+            return appendAccesses(tls, rangerAdminUrl, basic, policyName, own.get("id").getAsLong(), user,
+                    String.join(",", accesses));
+        }
+        try {
+            long id = createOrFindPolicy(tls, rangerAdminUrl, rangerUser, rangerPassword, hiveServiceName, policyName,
+                    "KDPS-managed: " + String.join(", ", accesses) + " in Hive for " + user + ".", resources, accesses,
+                    user, timeoutMs);
+            return new HiveGrant(id, java.util.Set.of());
+        } catch (IllegalStateException refused) {
+            java.util.regex.Matcher conflict = java.util.regex.Pattern.compile("policy-name=\\[(.*?)\\]")
+                    .matcher(String.valueOf(refused.getMessage()));
+            if (!conflict.find()) throw refused;
+            JsonObject other = namedPolicy(tls, rangerAdminUrl, basic, hiveServiceName, conflict.group(1));
+            if (other == null) throw refused;
+            return appendAccesses(tls, rangerAdminUrl, basic, conflict.group(1), other.get("id").getAsLong(), user,
+                    String.join(",", accesses));
+        }
+    }
+
     public static long createOrFindHiveReadPolicy(TlsPolicy tls, String rangerAdminUrl, String rangerUser,
                                                   String rangerPassword, String hiveServiceName,
                                                   String policyName, String omUser, String accessType,
@@ -1707,6 +1771,12 @@ public final class OmAtlasProvisioning {
 
     private static long appendAccessToPolicy(TlsPolicy tls, String rangerAdminUrl, String basic, String policyName,
                                              long policyId, String omUser, String accessType, long timeoutMs) throws Exception {
+        return appendAccesses(tls, rangerAdminUrl, basic, policyName, policyId, omUser, accessType).policyId();
+    }
+
+    /** Adds to a policy an item giving the user the accesses its items lack; says which ones it held already. */
+    private static HiveGrant appendAccesses(TlsPolicy tls, String rangerAdminUrl, String basic, String policyName,
+                                            long policyId, String omUser, String accessType) throws Exception {
         HttpURLConnection get = (HttpURLConnection) new URL(
                 rangerAdminUrl + "/service/public/v2/api/policy/" + policyId).openConnection();
         configureSsl(get, tls);
@@ -1717,6 +1787,9 @@ public final class OmAtlasProvisioning {
         JsonObject policy = JsonParser.parseString(readBody(get, false)).getAsJsonObject();
         JsonArray policyItems = policy.has("policyItems") && policy.get("policyItems").isJsonArray()
                 ? policy.getAsJsonArray("policyItems") : new JsonArray();
+        // accessType may list several (comma-separated): only those the user's items lack are added.
+        java.util.Set<String> missing = new java.util.LinkedHashSet<>();
+        for (String a : accessType.split(",")) if (!a.isBlank()) missing.add(a.trim());
         for (int i = 0; i < policyItems.size(); i++) {
             JsonObject ex = policyItems.get(i).getAsJsonObject();
             JsonArray users = ex.has("users") ? ex.getAsJsonArray("users") : new JsonArray();
@@ -1726,19 +1799,23 @@ public final class OmAtlasProvisioning {
             JsonArray accesses = ex.has("accesses") ? ex.getAsJsonArray("accesses") : new JsonArray();
             for (int k = 0; k < accesses.size(); k++) {
                 JsonObject a = accesses.get(k).getAsJsonObject();
-                if (accessType.equals(a.has("type") ? a.get("type").getAsString() : null)
-                        && a.has("isAllowed") && a.get("isAllowed").getAsBoolean()) {
-                    LOG.info("OmAtlasProvisioning: Hive policy '{}' (id={}) already grants '{}' to '{}' — no-op",
-                            policyName, policyId, accessType, omUser);
-                    return policyId;
+                if (a.has("isAllowed") && a.get("isAllowed").getAsBoolean() && a.has("type")) {
+                    missing.remove(a.get("type").getAsString());
                 }
             }
+        }
+        java.util.Set<String> present = new java.util.LinkedHashSet<>();
+        for (String a : accessType.split(",")) if (!a.isBlank() && !missing.contains(a.trim())) present.add(a.trim());
+        if (missing.isEmpty()) {
+            LOG.info("OmAtlasProvisioning: Hive policy '{}' (id={}) already grants '{}' to '{}' — no-op",
+                    policyName, policyId, accessType, omUser);
+            return new HiveGrant(policyId, present);
         }
         JsonObject newItem = new JsonObject();
         newItem.add("users", arrayOf(omUser));
         newItem.add("groups", new JsonArray());
         newItem.add("roles", new JsonArray());
-        newItem.add("accesses", arrayOfObjects(new String[]{accessType}, "isAllowed", true));
+        newItem.add("accesses", arrayOfObjects(missing.toArray(new String[0]), "isAllowed", true));
         newItem.addProperty("delegateAdmin", false);
         policyItems.add(newItem);
         policy.add("policyItems", policyItems);
@@ -1758,8 +1835,8 @@ public final class OmAtlasProvisioning {
             throw new IllegalStateException("Ranger Hive policy update failed: HTTP " + pc + " — " + readBody(put, true));
         }
         LOG.info("OmAtlasProvisioning: appended '{}' for '{}' to policy '{}' (id={})",
-                accessType, omUser, policyName, policyId);
-        return policyId;
+                missing, omUser, policyName, policyId);
+        return new HiveGrant(policyId, present);
     }
 
     private static Long lookupAtlasPolicyByName(TlsPolicy tls, String rangerAdminUrl, String authHeader,

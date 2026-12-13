@@ -269,6 +269,7 @@ public class ResolvedContext {
         v.rangerManaged = rangerManaged;
         v.rangerUrl = rangerUrl;
         v.rangerAdminUsername = rangerAdminUsername;
+        v.rangerAdminStored = hasDirectRangerCreds();
         v.atlasFederationUser = atlasFederationUser;
         v.oidcIssuerUrl = oidcIssuerUrl;
         v.oidcRealm = oidcRealm;
@@ -322,6 +323,8 @@ public class ResolvedContext {
         public boolean rangerManaged;
         public String rangerUrl;
         public String rangerAdminUsername;
+        /** Whether a Ranger administrator is stored for the context (never the credentials themselves). */
+        public boolean rangerAdminStored;
         public String atlasFederationUser;
         public String oidcIssuerUrl;
         public String oidcRealm;

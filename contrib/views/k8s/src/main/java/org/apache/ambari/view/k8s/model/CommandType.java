@@ -294,6 +294,13 @@ public enum CommandType {
     RANGER_POLICY_GRANT_HIVE_READ,
 
     /**
+     * Takes back the Hive grants {@link #RANGER_POLICY_GRANT_HIVE_READ} recorded for the release (databases, tables and
+     * columns; warehouse locations) once its service's toggle is off at a deploy, as the uninstall would, except a grant
+     * another release records for the same account on the same service: forgotten by this release, left in Ranger.
+     */
+    RANGER_POLICY_REVOKE_HIVE,
+
+    /**
      * Grants a service's Trino authentication principal {@code impersonate} on the Trino Ranger
      * service repo (resource {@code trinouser=*}), so a Superset-style Trino database connection
      * can run every user's queries as that user (the Trino session user), while the connection

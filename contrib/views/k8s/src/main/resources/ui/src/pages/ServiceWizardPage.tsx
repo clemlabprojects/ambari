@@ -34,8 +34,10 @@ import InstallStep from '../components/wizard/InstallStep';
 import ConfigurationStep from '../components/wizard/ConfigurationStep';
 import ReviewStep from '../components/wizard/ReviewStep';
 import { deepMerge, getAtStr, setAtStr } from '../components/ServiceInstallationModal/bindings';
+import { hiveWriteErrors, hiveWriteWarnings, withFieldErrors, withFieldWarnings } from '../components/ServiceInstallationModal/hiveWarehouse';
 import { seedFieldsFromRelease } from '../components/ServiceInstallationModal/seedFromRelease';
-import { inapplicableOptions, recordedOptionFields, seedRecordedOptions, withApplicabilityLocks } from '../components/ServiceInstallationModal/recordedOptions';
+import { inapplicableOptions, recordedOptionFields, seedRecordedOptions, withApplicabilityLocks, withConfigurationRightLocks } from '../components/ServiceInstallationModal/recordedOptions';
+import { PermissionsContext } from '../context/PermissionsContext';
 import {
   platformGrantGroupFields, seedPlatformGrantGroups, withPlatformGrantGroupFields,
 } from '../components/ServiceInstallationModal/platformGrantGroups';
@@ -82,6 +84,7 @@ const ServiceWizardPage: React.FC = () => {
   // platform a context-aware service (e.g. Atlas federation) integrates with.
   const [contexts, setContexts] = useState<PlatformContext[]>([]);
   const [resolvedSel, setResolvedSel] = useState<ResolvedContext | null>(null);
+  const { permissions } = React.useContext(PermissionsContext);
   const [ctxDetailsOpen, setCtxDetailsOpen] = useState(false);
   // A new install with several platform contexts waits for the operator to choose one: the pre-selected one only
   // fills the preview until then. An upgrade keeps the context the release was deployed with.
@@ -125,6 +128,8 @@ const ServiceWizardPage: React.FC = () => {
   // string itself — lifting the string causes a re-render cascade through
   // Steps/Tabs on every keystroke and steals focus from the confirm input.
   const [passwordValidity, setPasswordValidity] = useState<Record<string, boolean>>({});
+  // Whether Next was clicked on the Chart Settings step: its field checks then show their fields red.
+  const [chartNextTried, setChartNextTried] = useState(false);
 
   // YAML preview / editor state (mirrors the modal behaviour)
   const [view, setView] = useState<'preview' | 'editor'>('preview');
@@ -878,8 +883,11 @@ const ServiceWizardPage: React.FC = () => {
   // here, on what the wizard holds. True when the deploy may go ahead; otherwise each error is shown.
   const formRulesPass = (): boolean => {
     const form = Array.isArray(def?.form) ? def.form : undefined;
+    // Checks that turn a Chart Settings field red once Next was clicked there (see chartStepDefinition).
+    setChartNextTried(true);
+    const fieldErrors = Object.values(hiveWriteErrors(def, resolvedSel as any, installValues));
     const errors = [...requiredFieldErrors(form, installValues, platform),
-      ...requiredUnlessAnyErrors(form, installValues, platform)];
+      ...requiredUnlessAnyErrors(form, installValues, platform), ...fieldErrors];
     errors.forEach(error => message.error(error, 10));
     return errors.length === 0;
   };
@@ -1206,16 +1214,27 @@ const ServiceWizardPage: React.FC = () => {
 
   /** Index of the 'Chart Settings' step in `steps`. */
   const CHART_SETTINGS_STEP = 2;
-  // The Chart Settings form: the sizing fields are in their own card, and an option whose platform change cannot be
-  // made on this context (applicableWhen) is greyed, with the reason.
+  // The Chart Settings form: the sizing fields are in their own card, and an option KDPS would act on with the
+  // context's stored Ranger administrator is greyed, with the reason, for a user without the configuration right.
+  // An option whose platform change cannot be made on this context (applicableWhen) is greyed too, with the reason;
+  // once Next was clicked on the step, a field its checks refuse is red with the reason.
   const typedPolarisUri = getAtStr(installValues, 'icebergCatalog.restUri');
+  const hiveErrors = hiveWriteErrors(def, resolvedSel as any, installValues);
+  const hiveErrorKey = JSON.stringify(chartNextTried ? hiveErrors : {});
+  // Said under the box as soon as it is ticked: no warehouse location named, so no location right will be given.
+  const hiveWarnings = hiveWriteWarnings(def, resolvedSel as any, installValues);
+  const hiveWarningKey = JSON.stringify(hiveWarnings);
   const chartStepDefinition = React.useMemo(() => {
     if (!def) return def;
     const base: any = sizingOf(def) ? { ...def, form: formWithout((def as any)?.form, sizingOf(def)!.fields) } : def;
-    const locked = withApplicabilityLocks(base?.form, resolvedSel as any, installValues);
+    const locked = withFieldWarnings(withFieldErrors(withApplicabilityLocks(
+      withConfigurationRightLocks(base?.form, {
+        canConfigure: !!permissions?.canConfigure, rangerAdminStored: !!resolvedSel?.rangerAdminStored }),
+      resolvedSel as any, installValues), chartNextTried ? hiveErrors : {}),
+      hiveWarnings);
     return locked === base?.form ? base : { ...base, form: locked };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [def, resolvedSel, typedPolarisUri]);
+  }, [def, permissions, resolvedSel, typedPolarisUri, hiveErrorKey, hiveWarningKey]);
   // A greyed option of that kind left ticked (ticked before the context or the URI changed) is unticked: it would
   // change nothing, and the server would record it unticked anyway.
   React.useEffect(() => {

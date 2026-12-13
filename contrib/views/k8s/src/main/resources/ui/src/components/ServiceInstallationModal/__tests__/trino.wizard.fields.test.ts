@@ -149,3 +149,29 @@ describe('Groups of people who use this Trino', () => {
     }
   });
 });
+
+describe('Hive catalog', () => {
+  it('says that through Trino, its own Ranger service decides who reads Hive', () => {
+    const f = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.enabled');
+    expect(f.help).toContain("who may do what is decided by the policies of this Trino's Ranger service");
+    expect(f.help).toContain("Hive's own policies for people do not apply through Trino");
+  });
+
+  it('offers writing to Hive as an option, off by default', () => {
+    const f = svc.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.allowWrites');
+    expect(f.label).toBe('Let Trino create and change tables in Hive');
+    expect(f.defaultValue).toBe(false);
+    expect(f.condition).toEqual({ field: 'hiveCatalog.enabled', value: true });
+  });
+
+  it('gives the release account read and write in Hive while the catalog is on, and does not impersonate', () => {
+    const op = svc.platformOps.find((o: any) => o.op === 'ranger.hiveGrant');
+    expect(op.when).toBe('hiveCatalog.enabled');
+    expect(op.accesses).toBeUndefined();
+    expect(op.writeWhen).toBe('hiveCatalog.allowWrites');
+    expect(op.writeAccesses).toEqual(['select', 'create', 'alter', 'drop']);
+    expect(op.warehouseUrlAccesses).toEqual(['read', 'write']);
+    const hive = svc.bindings.find((b: any) => b.name === 'hive-catalog');
+    expect(JSON.stringify(hive)).not.toContain('impersonation');
+  });
+});

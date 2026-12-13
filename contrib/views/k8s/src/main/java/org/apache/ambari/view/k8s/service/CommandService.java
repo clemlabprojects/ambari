@@ -7009,6 +7009,62 @@ public class CommandService {
     }
 
     /**
+     * Refuses, before anything is planned, an option ({@code configurationRightWhen: storedRangerAdmin}) that a user
+     * without the view's configuration right ticks on a platform context whose stored Ranger administrator KDPS would
+     * then act with: such a user would widen, through KDPS, what that administrator account grants. Only ticking it
+     * anew is refused; a redeploy keeping what the release records, or unticking, is not. The wizard greys the box for
+     * that user, with the same reason.
+     */
+    void checkConfigurationRight(HelmDeployRequest request, Map<String, Boolean> decided, URI baseUri,
+                                 MultivaluedMap<String, String> callerHeaders) {
+        if (decided == null || decided.isEmpty() || !carriesServiceForm(request)) return;
+        StackServiceDef def;
+        try {
+            def = new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
+        } catch (Exception e) {
+            return;
+        }
+        Map<String, Boolean> recorded = null;
+        Map<String, Object> form = request.getFormValues() == null ? Map.of() : request.getFormValues();
+        for (org.apache.ambari.view.k8s.model.FormField f : RecordedOptions.fieldsNeedingConfigurationRight(def)) {
+            if (!"storedRangerAdmin".equals(f.configurationRightWhen)) continue;
+            // Ticked as RecordedOptions#ticked reads it, which the record and the step acting on it read too. Checked
+            // whatever the field's condition says: the step may read the condition elsewhere (the Hive catalog from
+            // the chart values), so a box the form says is hidden is not one that does nothing.
+            if (!Boolean.TRUE.equals(decided.get(f.name))) continue;
+            if (recorded == null) {
+                recorded = releases().provisioningOf(request.getNamespace(), request.getReleaseName()).options();
+            }
+            if (Boolean.TRUE.equals(recorded.get(f.name))) continue;
+            if (callerMayConfigure()) return;
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("_platformContextId", stringValue(RecordedOptions.valueAt(form, "platformContextId")));
+            if (baseUri != null) {
+                p.put("_baseUri", baseUri.toString());
+                try {
+                    p.put("_cluster", commandUtils.resolveClusterName(baseUri.toString(),
+                            AmbariActionClient.toAuthHeaders(callerHeaders)));
+                } catch (Exception e) {
+                    LOG.debug("No cluster name for the configuration right check: {}", e.toString());
+                }
+            }
+            if (callerHeaders != null) p.put("_callerHeaders", callerHeaders);
+            org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(p);
+            if (rc != null && rc.hasDirectRangerCreds()) {
+                throw new IllegalArgumentException("'" + f.label + "' (Chart Settings step): only a KDPS administrator"
+                        + " may tick it on the platform context '" + stringValue(rc.getName()) + "', since KDPS would"
+                        + " act with the Ranger administrator that context stores. Untick it, or ask a KDPS"
+                        + " administrator to deploy.");
+            }
+        }
+    }
+
+    /** Whether the user deploying holds the view's configuration right (the KDPS administrator role). */
+    boolean callerMayConfigure() {
+        return new org.apache.ambari.view.k8s.security.AuthHelper(ctx).canConfigure();
+    }
+
+    /**
      * The options a deploy carrying the form decided, those that did nothing on it recorded unticked (and said so in the
      * operation's log): an option that changed nothing must not act later, on a redeploy without the form, once its
      * conditions happen to hold. A redeploy without the form keeps the record as it is.
@@ -8705,6 +8761,7 @@ public class CommandService {
         boolean hadTagSyncAccount = tagSyncAccountRecorded(namespace, release);
         // Before anything reads the form: the options recorded with the release, decided from the form or kept.
         Map<String, Boolean> options = applyRecordedOptions(request);
+        checkConfigurationRight(request, options, baseUri, callerHeaders);
         try {
             String id = planReleaseDeploySteps(request, repoId, version, commandsURL, callerHeaders, baseUri,
                     ambariAliasResolver, gitOps);
@@ -10364,6 +10421,29 @@ public class CommandService {
                             grantParams.put("serviceKey", request.getServiceKey());
                             grantParams.put("_principal", principal);
                             if (principalMinted) grantParams.put(PRINCIPAL_MINTED_BY_KDPS, "true");
+                            // Writing is an option of the definition (off by default): unticked, the grant is the read one
+                            // it always was; ticked, the write accesses and the warehouse locations are added.
+                            boolean hiveWrites = hiveWritesWanted(serviceDef, request);
+                            if (hiveWrites) {
+                                grantParams.put(HIVE_ACCESS_PARAM, String.join(",", platformOpAccesses(serviceDef,
+                                        "ranger.hiveGrant", "writeAccesses", HIVE_DATA_ACCESSES,
+                                        List.of(HIVE_SERVICE_DATA_ACCESS))));
+                                List<String> urlAccess = platformOpAccesses(serviceDef, "ranger.hiveGrant",
+                                        "warehouseUrlAccesses", HIVE_URL_ACCESSES, List.of());
+                                if (!urlAccess.isEmpty()) grantParams.put(HIVE_URL_ACCESS_PARAM, String.join(",", urlAccess));
+                            } else if (recordedHiveGrants(request.getNamespace(), request.getReleaseName()).stream()
+                                    .anyMatch(CommandService::hiveWriteGrant)) {
+                                // Writing turned off: the write accesses go before the read grant is checked again.
+                                Map<String, Object> revokeParams = new LinkedHashMap<>();
+                                revokeParams.put("releaseName", request.getReleaseName());
+                                revokeParams.put("namespace", request.getNamespace());
+                                revokeParams.put("serviceKey", request.getServiceKey());
+                                revokeParams.put(HIVE_KEEP_READ_PARAM, "true");
+                                for (String k : List.of("_cluster", "_baseUri", "_callerHeaders")) {
+                                    if (params.get(k) != null) revokeParams.put(k, params.get(k));
+                                }
+                                this.commandPlanFactory.createRangerPolicyRevokeHive(rootCommand, revokeParams);
+                            }
                             if (principalMinted && issuedPrincipalNamesNamespace(serviceDef)) {
                                 grantParams.put(PRINCIPAL_PER_NAMESPACE, "true");
                             }
@@ -10381,6 +10461,16 @@ public class CommandService {
                             LOG.info("Queued RANGER_POLICY_GRANT_HIVE_READ post-deploy step for release '{}' "
                                     + "(principal='{}', context='{}')",
                                     request.getReleaseName(), principal, hiveGrantPcId.isBlank() ? "default" : hiveGrantPcId);
+                        } else if (!recordedHiveGrants(request.getNamespace(), request.getReleaseName()).isEmpty()) {
+                            // The toggle is off: what an earlier deploy gave the release account in Hive is taken back.
+                            Map<String, Object> revokeParams = new LinkedHashMap<>();
+                            revokeParams.put("releaseName", request.getReleaseName());
+                            revokeParams.put("namespace", request.getNamespace());
+                            revokeParams.put("serviceKey", request.getServiceKey());
+                            for (String k : List.of("_cluster", "_baseUri", "_callerHeaders")) {
+                                if (params.get(k) != null) revokeParams.put(k, params.get(k));
+                            }
+                            this.commandPlanFactory.createRangerPolicyRevokeHive(rootCommand, revokeParams);
                         }
                     }
 
@@ -12133,9 +12223,13 @@ public class CommandService {
                         if (result != null) childSt.setResultJson(result);
                     }
                 }
+                case RANGER_POLICY_REVOKE_HIVE -> {
+                    String result = revokeRecordedHiveGrants(childParams, id);
+                    if (result != null) childSt.setResultJson(result);
+                }
                 case RANGER_POLICY_GRANT_HIVE_READ -> {
                     if (!remoteConfigGate(childParams, "Ranger Hive SELECT grant", childSt, id)) {
-                        String result = grantRangerHiveReadViaAmbari(childParams);
+                        String result = grantRangerHiveReadViaAmbari(childParams, id);
                         if (result != null) childSt.setResultJson(result);
                     }
                 }
@@ -16848,6 +16942,41 @@ public class CommandService {
      * its own service identity and cannot impersonate the end user), so it needs {@code select}.
      */
     static final String HIVE_SERVICE_DATA_ACCESS = "select";
+    /**
+     * What a {@code ranger.hiveGrant} may give on Hive's databases, tables and columns: what the metastore's Ranger
+     * authorizer checks for reading (select) and for creating, changing and dropping schemas, tables and views
+     * (create, alter, drop; adding partitions and table statistics after an insert are "alter" at the metastore).
+     * Never grant, admin, all, index, lock or anything outside Hive's service.
+     */
+    static final Set<String> HIVE_DATA_ACCESSES = Set.of("select", "create", "alter", "drop");
+    /** What it may give on the warehouse locations (Ranger's url resource), which the metastore checks for writes. */
+    static final Set<String> HIVE_URL_ACCESSES = Set.of("read", "write");
+    static final String HIVE_ACCESS_PARAM = "_hiveAccess";
+    /** RANGER_POLICY_REVOKE_HIVE: take back the write rights only, keeping the read grant (writing turned off). */
+    static final String HIVE_KEEP_READ_PARAM = "_keepRead";
+
+    /** Whether the definition's {@code ranger.hiveGrant} write option ({@code writeWhen}, a form path) is ticked. */
+    static boolean hiveWritesWanted(StackServiceDef def, HelmDeployRequest request) {
+        if (def == null || def.platformOps == null) return false;
+        for (Map<String, Object> op : def.platformOps) {
+            if (op == null || !"ranger.hiveGrant".equals(String.valueOf(op.get("op")))) continue;
+            Object when = op.get("writeWhen");
+            if (when == null || String.valueOf(when).isBlank()) return false;
+            // The same reading as the configuration right check and the record (RecordedOptions#ticked).
+            return RecordedOptions.ticked(request.getFormValues(), String.valueOf(when));
+        }
+        return false;
+    }
+
+    /** Whether a recorded Hive grant holds more than reading: a url grant, or write accesses beside select. */
+    static boolean hiveWriteGrant(ProvisioningLedger.RangerGrant g) {
+        if (hiveUrlGrant(g)) return true;
+        for (String a : stringValue(g.access()).split(",")) {
+            if (!a.isBlank() && !HIVE_SERVICE_DATA_ACCESS.equals(a.trim())) return true;
+        }
+        return false;
+    }
+    static final String HIVE_URL_ACCESS_PARAM = "_hiveUrlAccess";
 
     /** Every database, table and column of a Hive Ranger repository, as the {@code ranger_policy} resource set. */
     static final String HIVE_ALL_RESOURCES = "{\"database\":[\"*\"],\"table\":[\"*\"],\"column\":[\"*\"]}";
@@ -17565,6 +17694,31 @@ public class CommandService {
                 Object w = op.get("when");
                 return (w == null || String.valueOf(w).isBlank()) ? dflt : String.valueOf(w);
             }
+        }
+        return dflt;
+    }
+
+    /**
+     * The accesses a {@code platformOps} entry declares under {@code field} ({@code ["select", ...]}), restricted to
+     * {@code allowed}, or {@code dflt} when it declares none. An access outside {@code allowed} is refused: a definition
+     * cannot widen what KDPS gives.
+     */
+    static List<String> platformOpAccesses(StackServiceDef def, String opName, String field, Set<String> allowed,
+                                           List<String> dflt) {
+        if (def == null || def.platformOps == null) return dflt;
+        for (Map<String, Object> op : def.platformOps) {
+            if (op == null || !opName.equals(String.valueOf(op.get("op")))) continue;
+            if (!(op.get(field) instanceof List<?> declared) || declared.isEmpty()) return dflt;
+            List<String> out = new ArrayList<>();
+            for (Object a : declared) {
+                String access = String.valueOf(a).trim();
+                if (!allowed.contains(access)) {
+                    throw new IllegalArgumentException("The platform operation " + opName + " asks for '" + access
+                            + "' in Hive's Ranger service, which is not one of " + new java.util.TreeSet<>(allowed) + ".");
+                }
+                if (!out.contains(access)) out.add(access);
+            }
+            return out;
         }
         return dflt;
     }
@@ -18622,6 +18776,10 @@ public class CommandService {
      * {@code <cluster>_hive}), {@code releaseName} (policy-name uniqueness).
      */
     String grantRangerHiveReadViaAmbari(Map<String, Object> childParams) throws Exception {
+        return grantRangerHiveReadViaAmbari(childParams, null);
+    }
+
+    String grantRangerHiveReadViaAmbari(Map<String, Object> childParams, String stepId) throws Exception {
         String cluster = (String) childParams.get("_cluster");
         String releaseName = (String) childParams.get("releaseName");
         String baseUriStr = (String) childParams.get("_baseUri");
@@ -18633,63 +18791,349 @@ public class CommandService {
         if (principal.isBlank()) {
             throw new IllegalStateException("Missing _principal in RANGER_POLICY_GRANT_HIVE_READ params.");
         }
-
-        String policyName = "kdps-" + releaseName + "-hive-read";
-        int timeoutSeconds = 60;
-
-        // Generic Ranger routing: the context's own Ranger admin creds win → grant directly over REST
-        // against the context's Ranger (external, or a managed/remote context with creds entered);
-        // otherwise a managed context delegates the grant to the Ambari server (the credential lives
-        // there). One grant: select on database/table/column — Hive maps DESCRIBE (and thus Superset's
-        // column reflection) to 'select', the minimum that unblocks "tables list but show no columns".
-        if (rc != null && rc.hasDirectRangerCreds()) {
-            long pid = org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.createOrFindHiveReadPolicy(tlsOf(rc, "Ranger"),
-                    rc.getRangerUrl(), rc.getRangerAdminUsername(), rc.getRangerAdminPassword(),
-                    hiveService, policyName, principal, HIVE_SERVICE_DATA_ACCESS,
-                    java.util.concurrent.TimeUnit.SECONDS.toMillis(timeoutSeconds));
-            LOG.info("RANGER_POLICY_GRANT_HIVE_READ: granted select to '{}' on '{}' via context Ranger (direct REST, policy id={})",
-                    principal, hiveService, pid);
-            recordRangerGrant(childParams, hiveService, principal, HIVE_SERVICE_DATA_ACCESS, HIVE_ALL_RESOURCES,
-                    policyName, principalMintedByKdps(childParams), principalPerNamespace(childParams));
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("hiveServiceName", hiveService);
-            result.put("principal", principal);
-            result.put("policyId", pid);
-            result.put("via", "context-ranger-rest");
-            return gson.toJson(result);
+        String access = stringValue(childParams.get(HIVE_ACCESS_PARAM));
+        if (access.isBlank()) access = HIVE_SERVICE_DATA_ACCESS;
+        String urlAccess = stringValue(childParams.get(HIVE_URL_ACCESS_PARAM));
+        // The warehouse locations the context names (fully qualified), where the metastore checks the right to write
+        // a table's or a partition's location ("url" in Hive's Ranger service).
+        List<String> urls = new ArrayList<>();
+        List<String> notices = new ArrayList<>();
+        if (!urlAccess.isBlank()) {
+            List<String> unnamed = new ArrayList<>();
+            Map<String, String> fields = rc == null || rc.getResolvedFields() == null ? Map.of()
+                    : rc.getResolvedFields();
+            for (String field : List.of("hive.warehouseDir", "hive.externalWarehouseDir")) {
+                String loc = stringValue(fields.get(field)).trim().replaceAll("/+$", "");
+                if (loc.isBlank()) {
+                    unnamed.add(field);
+                    continue;
+                }
+                String refused = hiveUrlProblem(loc);
+                if (refused != null) {
+                    notices.add("The Hive warehouse location '" + loc + "' (" + field + ") gets no write right in"
+                            + " Hive's Ranger service: " + refused + ".");
+                    continue;
+                }
+                if (!urls.contains(loc)) {
+                    urls.add(loc);
+                    urls.add(loc + "/*");
+                }
+            }
+            if (!unnamed.isEmpty()) {
+                // Review 16, R11-6: never skipped without a word.
+                notices.add("The platform context " + (rc == null ? "" : "'" + stringValue(rc.getName()) + "' ")
+                        + "names no Hive warehouse location for " + String.join(" or ", unnamed) + ": no write right"
+                        + " was given on a location, and Hive refuses a table or a partition that names its location.");
+            }
         }
-
-        if (cluster == null || baseUriStr == null) {
-            throw new IllegalStateException("Missing _cluster/_baseUri in RANGER_POLICY_GRANT_HIVE_READ params "
-                    + "(and the selected context supplies no Ranger admin credentials for the direct-REST path).");
-        }
-        Map<String, String> authHeaders = AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders"));
-        java.net.URI baseUri = java.net.URI.create(baseUriStr);
-        AmbariActionClient ambari = new AmbariActionClient(ctx,
-                baseUri.resolve("/api/v1").toString(), cluster, authHeaders);
-        int req = ambari.submitRangerPolicyGrant(
-                hiveService, principal, HIVE_SERVICE_DATA_ACCESS,
-                HIVE_ALL_RESOURCES,
-                policyName,
-                "KDPS: service identity Hive data read (it reads Hive as itself and cannot impersonate the user)",
-                timeoutSeconds,
-                "KDPS service->Hive: grant select to " + principal);
-        if (!ambari.waitUntilComplete(req, timeoutSeconds + 30, java.util.concurrent.TimeUnit.SECONDS)) {
-            throw new IllegalStateException("Ambari ranger_policy request " + req
-                    + " (hive read) did not complete successfully");
-        }
-
-        LOG.info("RANGER_POLICY_GRANT_HIVE_READ: granted select to '{}' on '{}' (Ambari request {})",
-                principal, hiveService, req);
-        recordRangerGrant(childParams, hiveService, principal, HIVE_SERVICE_DATA_ACCESS, HIVE_ALL_RESOURCES,
-                policyName, principalMintedByKdps(childParams), principalPerNamespace(childParams));
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("hiveServiceName", hiveService);
         result.put("principal", principal);
-        result.put("requestId", req);
-        result.put("via", "ambari-server-action");
+        result.put("access", access);
+        String namespace = stringValue(childParams.get("namespace"));
+        grantHive(childParams, rc, cluster, baseUriStr, hiveService, principal, access, HIVE_ALL_RESOURCES,
+                "kdps-" + releaseName + "-hive-read", HIVE_DEFAULT_DATA_POLICY, result, "policyId");
+        String urlResources = urls.isEmpty() ? null : gson.toJson(Map.of("url", urls));
+        if (!urlAccess.isBlank()) {
+            // The warehouse locations changed since the last deploy (or none is usable now): the grant on the former
+            // ones is taken back first, as far as no other release records it, then the new one is given.
+            Map<String, ProvisioningLedger> others = null;
+            boolean othersRead = false;
+            for (ProvisioningLedger.RangerGrant g : recordedHiveGrants(namespace, releaseName)) {
+                if (!hiveUrlGrant(g) || (urlResources != null && sameResources(g.resources(), urlResources))) continue;
+                if (!othersRead) {
+                    others = releases().otherReleasesProvisioning(namespace, releaseName);
+                    othersRead = true;
+                }
+                notices.add("The Hive warehouse locations changed. " + takeBackHiveGrant(childParams, g, null, others));
+            }
+        }
+        if (urlResources != null) {
+            grantHive(childParams, rc, cluster, baseUriStr, hiveService, principal, urlAccess, urlResources,
+                    hivePolicyName(namespace, releaseName, "url"), null, result, "urlPolicyId");
+            result.put("urls", urls);
+        }
+        if (!notices.isEmpty()) {
+            notices.forEach(n -> {
+                LOG.warn("{}/{}: {}", childParams.get("namespace"), releaseName, n);
+                if (stepId != null) appendCommandLog(stepId, "⚠ " + n);
+            });
+            result.put("notices", notices);
+        }
         return gson.toJson(result);
+    }
+
+    /**
+     * Why a warehouse location may not become a url resource of Hive's Ranger service, or null when it may: it must be
+     * a fully qualified location KDPS gives storage rights on ({@link org.apache.ambari.view.k8s.service.grants
+     * .StorageLocation#parse}: not the root or a directory right under it, no wildcard, space or '..').
+     */
+    static String hiveUrlProblem(String loc) {
+        if (loc == null || loc.isBlank()) return "the context names none";
+        if (!loc.contains("://")) return "it is not a fully qualified location";
+        var parsed = org.apache.ambari.view.k8s.service.grants.StorageLocation.parse(loc);
+        return parsed.problem();
+    }
+
+    /**
+     * The name of a Hive grant policy of the release ({@code read}, {@code url}), unique per Kubernetes cluster,
+     * namespace and release: a release of the same name elsewhere never finds it as its own.
+     */
+    String hivePolicyName(String namespace, String releaseName, String kind) {
+        return hivePolicyName(kubernetesCluster.id(), namespace, releaseName, kind);
+    }
+
+    static String hivePolicyName(String kubernetesCluster, String namespace, String releaseName, String kind) {
+        // ':' cannot be part of a cluster id (ClusterRef), a namespace or a Helm release name: two releases never get
+        // the same name. Not '/': the name is looked up inside a URL path (OmAtlasProvisioning#createOrFindPolicy, the
+        // Ambari server's ensureGrant), where Ranger's web server answers 400 to an encoded '/'; ':' is a path character.
+        return "kdps:" + kubernetesCluster + ":" + namespace + ":" + releaseName + ": hive-" + kind;
+    }
+
+    /** Whether two resource sets, as recorded (JSON objects of resource to values), are the same. */
+    private boolean sameResources(String a, String b) {
+        try {
+            java.lang.reflect.Type t = new TypeToken<LinkedHashMap<String, List<String>>>() {}.getType();
+            Map<String, List<String>> ma = gson.fromJson(a, t);
+            Map<String, List<String>> mb = gson.fromJson(b, t);
+            return ma != null && ma.equals(mb);
+        } catch (RuntimeException notJson) {
+            return Objects.equals(a, b);
+        }
+    }
+
+    /** Whether a recorded Hive grant is the one on the warehouse locations (Ranger's url resource). */
+    static boolean hiveUrlGrant(ProvisioningLedger.RangerGrant g) {
+        return g.policy() != null && g.policy().endsWith("hive-url");
+    }
+
+    /** The Hive grants recorded for the release (those RANGER_POLICY_GRANT_HIVE_READ made, any version). */
+    List<ProvisioningLedger.RangerGrant> recordedHiveGrants(String namespace, String releaseName) {
+        List<ProvisioningLedger.RangerGrant> out = new ArrayList<>();
+        Set<String> names = Set.of("kdps-" + releaseName + "-hive-read", hivePolicyName(namespace, releaseName, "read"),
+                hivePolicyName(namespace, releaseName, "url"));
+        for (ProvisioningLedger.RangerGrant g : releases().provisioningOf(namespace, releaseName).rangerGrants()) {
+            if (g.policy() != null && names.contains(g.policy())) out.add(g);
+        }
+        return out;
+    }
+
+    /**
+     * Takes one recorded grant back in Ranger as the uninstall does (ReleasePlatform#revokeRangerGrant), with the step's
+     * own access: directly with the context's Ranger administrator, else through the Ambari server.
+     */
+    void revokeHiveGrant(Map<String, Object> childParams, ProvisioningLedger.RangerGrant grant)
+            throws Exception {
+        Map<String, Object> access = new LinkedHashMap<>(childParams);
+        if (grant.contextId() != null && !grant.contextId().isBlank()) access.put("_platformContextId", grant.contextId());
+        else access.remove("_platformContextId");
+        org.apache.ambari.view.k8s.model.ResolvedContext rc = resolvePlatformContextForStep(access);
+        Set<String> accesses = new LinkedHashSet<>();
+        for (String a : stringValue(grant.access()).split(",")) if (!a.isBlank()) accesses.add(a.trim());
+        if (rc != null && rc.hasDirectRangerCreds()) {
+            Map<String, List<String>> scope = gson.fromJson(grant.resources(),
+                    new TypeToken<LinkedHashMap<String, List<String>>>() {}.getType());
+            org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.revokeGrant(tlsOf(rc, "Ranger"),
+                    rc.getRangerUrl().trim(), rc.getRangerAdminUsername(), rc.getRangerAdminPassword(),
+                    grant.service(), scope == null ? Map.of() : scope, grant.user(), accesses, grant.policy(),
+                    !grant.exclusive());
+            return;
+        }
+        if (rc != null && !rc.isRangerManaged()) {
+            throw new IllegalStateException("KDPS holds no Ranger administrator for that platform context");
+        }
+        String cluster = stringValue(childParams.get("_cluster"));
+        String baseUri = stringValue(childParams.get("_baseUri"));
+        if (cluster.isBlank() || baseUri.isBlank()) {
+            throw new IllegalStateException("KDPS has no access to the Ambari server to take the Hive access back");
+        }
+        AmbariActionClient ambari = new AmbariActionClient(ctx, URI.create(baseUri).resolve("/api/v1").toString(),
+                cluster, AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
+        int req = ambari.submitRangerPolicyRevoke(grant.service(), grant.user(), String.join(",", accesses),
+                grant.resources(), grant.policy(), !grant.exclusive(), 60,
+                "KDPS: take back the Hive access of " + grant.user() + " (" + childParams.get("releaseName") + ")");
+        if (!ambari.waitUntilComplete(req, 120, TimeUnit.SECONDS)) {
+            throw new IllegalStateException(requestDidNotComplete(ambari, req));
+        }
+    }
+
+    /**
+     * Body of {@link CommandType#RANGER_POLICY_REVOKE_HIVE}: takes back the Hive grants recorded for the release (with
+     * {@link #HIVE_KEEP_READ_PARAM}, only the write accesses and the warehouse locations: writing was unticked) as far as
+     * {@link #takeBackHiveGrant} may, and forgets them.
+     */
+    String revokeRecordedHiveGrants(Map<String, Object> childParams, String stepId) throws Exception {
+        String namespace = stringValue(childParams.get("namespace"));
+        String releaseName = stringValue(childParams.get("releaseName"));
+        Map<String, ProvisioningLedger> others = releases().otherReleasesProvisioning(namespace, releaseName);
+        List<String> lines = new ArrayList<>();
+        boolean keepRead = "true".equals(stringValue(childParams.get(HIVE_KEEP_READ_PARAM)));
+        for (ProvisioningLedger.RangerGrant recorded : recordedHiveGrants(namespace, releaseName)) {
+            Set<String> take = null;
+            if (keepRead) {
+                if (!hiveWriteGrant(recorded)) continue; // the read grant stays as it is
+                if (!hiveUrlGrant(recorded)) {
+                    take = ProvisioningLedger.accessSet(recorded.access());
+                    take.remove(HIVE_SERVICE_DATA_ACCESS);
+                }
+            }
+            String line = takeBackHiveGrant(childParams, recorded, take, others);
+            lines.add(line);
+            appendCommandLog(stepId, line);
+        }
+        return gson.toJson(Map.of("lines", lines));
+    }
+
+    /**
+     * Takes back part of a Hive grant the release records ({@code take}: those accesses; null: all of them), as far as
+     * KDPS may: only the accesses it added (not those the account held already, {@link
+     * ProvisioningLedger.RangerGrant#found}), and none that another release records for the same account and service,
+     * whose record holds it as its own and takes it back once nobody else records it. Nothing is taken back when the
+     * other releases cannot be read. The release's record keeps the rest of the grant, or forgets it.
+     *
+     * @return what was done, for the step's log
+     */
+    String takeBackHiveGrant(Map<String, Object> childParams, ProvisioningLedger.RangerGrant recorded,
+                             Set<String> take, Map<String, ProvisioningLedger> others) throws Exception {
+        Set<String> taken = ProvisioningLedger.accessSet(recorded.access());
+        if (take != null) taken.retainAll(take);
+        Set<String> revocable = recorded.added();
+        revocable.retainAll(taken);
+        List<String> keptFor = new ArrayList<>();
+        Map<String, Set<String>> needed = ProvisioningLedger.neededByOthers(recorded, others,
+                ExternalCleanup::sameContext);
+        if (needed == null) {
+            if (!revocable.isEmpty()) keptFor.add(String.join(",", revocable) + ": the other releases could not be read");
+            revocable.clear();
+        } else {
+            for (Map.Entry<String, Set<String>> e : needed.entrySet()) {
+                Set<String> held = new LinkedHashSet<>(e.getValue());
+                held.retainAll(revocable);
+                if (held.isEmpty()) continue;
+                revocable.removeAll(held);
+                keptFor.add(String.join(",", held) + ": release " + e.getKey() + " records it for the same account");
+            }
+        }
+        Set<String> foundKept = ProvisioningLedger.accessSet(recorded.access());
+        foundKept.removeAll(recorded.added());
+        foundKept.retainAll(taken);
+        if (!foundKept.isEmpty()) keptFor.add(String.join(",", foundKept) + ": the account held it before KDPS granted");
+        if (!revocable.isEmpty()) revokeHiveGrant(childParams, recorded.withAccess(String.join(",", revocable)));
+        Set<String> rest = ProvisioningLedger.accessSet(recorded.access());
+        rest.removeAll(taken);
+        recordProvisioning(childParams, ledger -> {
+            ledger.removeRangerGrant(recorded);
+            if (!rest.isEmpty()) ledger.addRangerGrant(recorded.withAccess(String.join(",", rest)));
+        });
+        StringBuilder line = new StringBuilder();
+        line.append(revocable.isEmpty() ? "Took back nothing" : "Took back " + String.join(",", revocable))
+                .append(" of ").append(recorded.user()).append(" in Hive's Ranger service ").append(recorded.service())
+                .append(" (").append(recorded.policy()).append(")");
+        if (!keptFor.isEmpty()) line.append("; left in Ranger: ").append(String.join("; ", keptFor));
+        return line.toString();
+    }
+
+    /**
+     * The default policy of a Hive Ranger service KDPS adds the data grant to (its resources are every database, table
+     * and column, those of the grant). The url grant never goes into the default "all - url" policy, whose resource is
+     * every location: it gets a policy of its own on the warehouse locations.
+     */
+    static final String HIVE_DEFAULT_DATA_POLICY = "all - database, table, column";
+
+    /**
+     * One grant in Hive's Ranger service, recorded with the release (taken back at uninstall): directly with the
+     * context's Ranger administrator, else through the Ambari server, which holds it.
+     */
+    private void grantHive(Map<String, Object> childParams, org.apache.ambari.view.k8s.model.ResolvedContext rc,
+                           String cluster, String baseUriStr, String hiveService, String principal, String access,
+                           String resourcesJson, String policyName, String defaultPolicy, Map<String, Object> result,
+                           String resultKey) throws Exception {
+        int timeoutSeconds = 60;
+        // The accesses the account already held: known on the direct path only (the Ambari server's grant does not
+        // say), where those given by hand are recorded as found and never taken back.
+        Set<String> present = Set.of();
+        if (rc != null && rc.hasDirectRangerCreds()) {
+            Map<String, List<String>> resources = gson.fromJson(resourcesJson,
+                    new TypeToken<LinkedHashMap<String, List<String>>>() {}.getType());
+            var granted = org.apache.ambari.view.k8s.service.om.OmAtlasProvisioning.ensureHiveGrant(tlsOf(rc, "Ranger"),
+                    rc.getRangerUrl(), rc.getRangerAdminUsername(), rc.getRangerAdminPassword(), hiveService,
+                    defaultPolicy, policyName, resources, principal, List.of(access.split(",")),
+                    java.util.concurrent.TimeUnit.SECONDS.toMillis(timeoutSeconds));
+            long pid = granted.policyId();
+            present = granted.present();
+            LOG.info("RANGER_POLICY_GRANT_HIVE_READ: granted {} to '{}' on '{}' {} via context Ranger (policy id={})",
+                    access, principal, hiveService, resourcesJson, pid);
+            result.put(resultKey, pid);
+            result.put("via", "context-ranger-rest");
+        } else {
+            if (cluster == null || baseUriStr == null) {
+                throw new IllegalStateException("Missing _cluster/_baseUri in RANGER_POLICY_GRANT_HIVE_READ params "
+                        + "(and the selected context supplies no Ranger admin credentials for the direct-REST path).");
+            }
+            AmbariActionClient ambari = new AmbariActionClient(ctx,
+                    java.net.URI.create(baseUriStr).resolve("/api/v1").toString(), cluster,
+                    AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
+            int req = ambari.submitRangerPolicyGrant(hiveService, principal, access, resourcesJson, policyName,
+                    "KDPS: Trino's account in Hive (people's rights are decided by Trino's own Ranger service)",
+                    timeoutSeconds, "KDPS service->Hive: grant " + access + " to " + principal);
+            if (!ambari.waitUntilComplete(req, timeoutSeconds + 30, java.util.concurrent.TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Ambari ranger_policy request " + req
+                        + " (hive grant) did not complete successfully");
+            }
+            LOG.info("RANGER_POLICY_GRANT_HIVE_READ: granted {} to '{}' on '{}' {} (Ambari request {})",
+                    access, principal, hiveService, resourcesJson, req);
+            result.put(resultKey, req);
+            result.put("via", "ambari-server-action");
+        }
+        String found = foundAccesses(childParams, hiveService, principal, policyName, access, present);
+        String contextId = stringValue(childParams.get("_platformContextId"));
+        recordProvisioning(childParams, ledger -> ledger.addRangerGrant(new ProvisioningLedger.RangerGrant(
+                contextId.isBlank() ? null : contextId, hiveService, principal, access, resourcesJson, policyName,
+                principalMintedByKdps(childParams), principalPerNamespace(childParams), found)));
+    }
+
+    /**
+     * The accesses of a Hive grant KDPS did not add, to record as found (never taken back): those the account already
+     * held when KDPS granted ({@code present}) that neither this release nor another one records for the same account
+     * and service, so given by hand; and those an earlier deploy of the release recorded as found. An access another
+     * release records is not found: that release's record holds it, and it is taken back once nobody records it. When
+     * the other releases cannot be read, whatever the account held counts as found.
+     */
+    String foundAccesses(Map<String, Object> childParams, String service, String user, String policy, String access,
+                         Set<String> present) {
+        String namespace = stringValue(childParams.get("namespace"));
+        String releaseName = stringValue(childParams.get("releaseName"));
+        Set<String> wanted = ProvisioningLedger.accessSet(access);
+        Set<String> found = new LinkedHashSet<>();
+        Set<String> byKdps = new LinkedHashSet<>();
+        for (ProvisioningLedger.RangerGrant g : releases().provisioningOf(namespace, releaseName).rangerGrants()) {
+            if (!Objects.equals(g.user(), user) || !Objects.equals(g.service(), service)) continue;
+            byKdps.addAll(g.added());
+            if (Objects.equals(g.policy(), policy)) {
+                Set<String> f = ProvisioningLedger.accessSet(g.found());
+                f.retainAll(wanted);
+                found.addAll(f);
+            }
+        }
+        if (present != null && !present.isEmpty()) {
+            Map<String, ProvisioningLedger> others = releases().otherReleasesProvisioning(namespace, releaseName);
+            if (others == null) {
+                byKdps.clear();
+            } else {
+                for (ProvisioningLedger other : others.values()) {
+                    for (ProvisioningLedger.RangerGrant g : other.rangerGrants()) {
+                        if (Objects.equals(g.user(), user) && Objects.equals(g.service(), service)) {
+                            byKdps.addAll(ProvisioningLedger.accessSet(g.access()));
+                        }
+                    }
+                }
+            }
+            for (String a : present) {
+                if (wanted.contains(a) && !byKdps.contains(a)) found.add(a);
+            }
+        }
+        return found.isEmpty() ? null : String.join(",", found);
     }
 
     /**

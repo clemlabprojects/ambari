@@ -40,7 +40,7 @@ import java.util.TreeSet;
 
 /**
  * Just enough of the Ranger Admin public REST API, in memory, to check what the view's Ranger
- * helpers leave behind: policies by id and by name, the per-service listing (paged with
+ * helpers leave behind (an encoded '/' in a path is refused with HTTP 400, as Ranger's Tomcat does): policies by id and by name, the per-service listing (paged with
  * {@code startIndex}/{@code pageSize} like Ranger), and Ranger's refusal of a second policy over
  * the same resources (error 3010, naming the policy that owns them), plus service repositories by
  * name. Every request is recorded.
@@ -201,6 +201,14 @@ public final class FakeRangerAdmin implements AutoCloseable {
         String method = ex.getRequestMethod();
         String path = ex.getRequestURI().getPath();
         requests.add(method + " " + path);
+        // Ranger Admin runs on an embedded Tomcat 9 (9.0.115 in Ranger 2.9.0) that keeps its default
+        // encodedSolidusHandling "reject": an encoded '/' or '\' in a path is answered 400 before Ranger sees it.
+        String rawPath = ex.getRequestURI().getRawPath().toUpperCase(java.util.Locale.ROOT);
+        if (rawPath.contains("%2F") || rawPath.contains("%5C")) {
+            ex.getRequestBody().readAllBytes();
+            answer(ex, 400, "<html><body><h1>HTTP Status 400 - Bad Request</h1></body></html>");
+            return;
+        }
         String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
         Map<String, String> query = new LinkedHashMap<>();
         String rawQuery = ex.getRequestURI().getRawQuery();

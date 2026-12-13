@@ -565,6 +565,8 @@ export interface ResolvedContext {
   rangerManaged?: boolean;
   rangerUrl?: string;
   rangerAdminUsername?: string;
+  /** Whether KDPS stores a Ranger administrator (URL, user and password) for this context and acts with it. */
+  rangerAdminStored?: boolean;
   /** REMOTE only — the remote Ambari base URL (display; no creds). */
   remoteAmbariUrl?: string;
   /** REMOTE only — discovered remote-cluster info (Ambari version, running stack, last contact). */

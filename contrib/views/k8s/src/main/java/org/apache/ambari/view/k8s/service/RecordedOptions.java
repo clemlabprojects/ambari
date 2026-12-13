@@ -47,6 +47,13 @@ final class RecordedOptions {
         return out;
     }
 
+    /** The definition's fields, groups included, that declare {@link FormField#configurationRightWhen}. */
+    static List<FormField> fieldsNeedingConfigurationRight(StackServiceDef def) {
+        List<FormField> out = new ArrayList<>();
+        if (def != null && def.form != null) collectConfigurationRight(def.form, out);
+        return out;
+    }
+
     /** The label of the definition's field at {@code path}, or the path when it has none. */
     static String label(StackServiceDef def, String path) {
         FormField f = def == null || def.form == null ? null : find(def.form, path);
@@ -73,6 +80,14 @@ final class RecordedOptions {
         }
     }
 
+    private static void collectConfigurationRight(List<FormField> fields, List<FormField> out) {
+        for (FormField f : fields) {
+            if (f == null) continue;
+            if (f.fields != null) collectConfigurationRight(f.fields, out);
+            if (f.configurationRightWhen != null && !f.configurationRightWhen.isBlank()) out.add(f);
+        }
+    }
+
     /**
      * Decides the recorded options of a deploy and, for a deploy without the form, puts the recorded ones that are
      * ticked into its form values.
@@ -89,7 +104,7 @@ final class RecordedOptions {
         Map<String, Boolean> decided = new LinkedHashMap<>();
         for (String path : paths) {
             if (fromForm) {
-                decided.put(path, truthy(valueAt(form, path)));
+                decided.put(path, ticked(form, path));
             } else {
                 Boolean kept = recorded == null ? null : recorded.get(path);
                 if (kept == null) continue;
@@ -98,6 +113,16 @@ final class RecordedOptions {
             }
         }
         return decided;
+    }
+
+    /**
+     * Whether an option is ticked in the form values: the one reading of an option that the configuration right check,
+     * the record and the step acting on it all use, so that no request can be read one way by the check and another
+     * way by the grant (e.g. a flat {@code "a.b": false} beside a nested {@code {"a": {"b": true}}}: the flat key wins
+     * everywhere, as for the platform grants' gates).
+     */
+    static boolean ticked(Map<String, Object> form, String path) {
+        return truthy(valueAt(form, path));
     }
 
     static boolean truthy(Object v) {

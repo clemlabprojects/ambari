@@ -2878,7 +2878,18 @@
           "type": "boolean",
           "defaultValue": false,
           "autoEnableWhenContext": "hive",
-          "help": "Adds a 'hive' catalog on the context's Hive Metastore.", "helpMore": "On by default when the selected context exposes Hive."
+          "help": "Adds a 'hive' catalog on the context's Hive Metastore. People read Hive's data through Trino, and who may do what is decided by the policies of this Trino's Ranger service: Hive's own policies for people do not apply through Trino.", "helpMore": "On by default when the selected context exposes Hive. Trino reaches the metastore as its own account, which KDPS lets read every Hive table (SELECT in Hive's Ranger service). Tables whose files lie outside the Hive warehouses need an HDFS or Ozone policy for that account."
+        },
+        {
+          "name": "hiveCatalog.allowWrites",
+          "label": "Let Trino create and change tables in Hive",
+          "type": "boolean",
+          "defaultValue": false,
+          "condition": { "field": "hiveCatalog.enabled", "value": true },
+          "excludeFromValues": true,
+          "recordWithRelease": true,
+          "configurationRightWhen": "storedRangerAdmin",
+          "help": "Trino's account may then create, change and drop Hive's schemas, tables and views (create, alter and drop in Hive's Ranger service, and write on the Hive warehouses); unticked later, those rights are taken back."
         },
         {
           "name": "hiveCatalog.metastoreUri",
@@ -3283,7 +3294,10 @@
     { "op": "ranger.tagProjectorSecret", "when": "tagSync.enabled",
       "_description": "When Atlas tag sync is on and access control is Ranger (the chart runs the projector only then), KDPS creates the release's own Ranger account, kdps-tagsync-<namespace>_<release>_<hash of the KDPS instance, Kubernetes API server and platform context>, on the selected context's Ranger (directly, or through the Ambari server on the managed cluster) with a new password at every deploy, records it in the view, writes only that account into the Secret <release>-tagsync-ranger {user,password} of the release namespace and injects tagSync.ranger.{url,existingSecret} into the values. The context's Ranger administrator credentials never leave KDPS. Ranger lets only ROLE_SYS_ADMIN import tags, so the account is a Ranger administrator for whoever can read Secrets in the namespace. Uninstalling the release, or a deploy that gives the projector no KDPS account (tag sync off, the operator's own Secret, auto-configuration off), disables the recorded account and deletes the Secret, as does a first install that fails or is canceled before the release is installed. Values naming another Secret in tagSync.ranger.existingSecret, or a Secret <release>-tagsync-ranger that KDPS did not write, bring the operator's own account instead: KDPS creates none and never replaces or deletes that Secret." },
     { "op": "ranger.hiveGrant", "when": "hiveCatalog.enabled",
-      "_description": "Trino reads Hive tables as its own service identity (hive.hdfs.trino.principal); the Hive metastore's Ranger plugin therefore authorises that identity, not the end user. Trino cannot read Hive as the end user, so that identity is granted SELECT on the context's Hive repository. Superset's Hive connection impersonates the end user, so its service identity gets no Hive grant; OpenMetadata's ingestion identity is granted by its own base-ingestion step." }
+      "writeWhen": "hiveCatalog.allowWrites",
+      "writeAccesses": ["select", "create", "alter", "drop"],
+      "warehouseUrlAccesses": ["read", "write"],
+      "_description": "Trino reaches the Hive metastore as its own account (no impersonation): who may do what is decided by this Trino's own Ranger service, and Hive's Ranger sees only Trino's account. That account gets SELECT on every database, table and column, as always. With 'Let Trino create and change tables in Hive' ticked (writeWhen, off by default: KDPS is used without the Clemlab assistant too) it also gets what the metastore's Ranger authorizer checks for creating, changing and dropping schemas, tables and views: create, alter and drop on every database, table and column (an insert's new partitions and statistics are 'alter' there), and read and write on the warehouse locations the context names (Ranger's url resource, checked when a table or a partition names its location); unticked later, those are taken back and SELECT stays. No grant, admin or all. Recorded with the release and taken back at uninstall. Superset's Hive connection impersonates the end user, so its service identity gets no Hive grant; OpenMetadata's ingestion identity is granted by its own base-ingestion step." }
   ],
   "coordinatorHttpGuard": true,
   "_coordinatorHttpGuard": "With the ingress on and HTTPS on the coordinator, Trino processes forwarded headers (web-ui-enable): KDPS then writes the NetworkPolicy <release>-kdps-coordinator-http, which lets only the release's pods reach the coordinator's plain HTTP port and leaves its other ports (HTTPS, metrics, JMX) open to all, as before. Removed when either is off, and at uninstall.",

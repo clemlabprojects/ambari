@@ -46,6 +46,41 @@ export function seedRecordedOptions(fields: any[] | undefined, form: any,
   }
 }
 
+/** Why an option is greyed for this user on this context, or undefined when the user may tick it. */
+export function configurationRightReason(field: any, who: { canConfigure: boolean; rangerAdminStored: boolean }):
+  string | undefined {
+  if (field?.configurationRightWhen !== 'storedRangerAdmin') return undefined;
+  if (who.canConfigure || !who.rangerAdminStored) return undefined;
+  return 'Only a KDPS administrator can change this on this platform context: KDPS would act with the Ranger'
+    + ' administrator the context stores.';
+}
+
+/**
+ * The form with the options a user may not change greyed (`configurationRightWhen`), each saying why instead of its
+ * help. The server refuses the same change from that user; the value already recorded is kept as it is.
+ */
+export function withConfigurationRightLocks(fields: any[] | undefined,
+  who: { canConfigure: boolean; rangerAdminStored: boolean }): any[] | undefined {
+  if (!Array.isArray(fields)) return fields;
+  const map = (list: any[]): any[] => {
+    let changed = false;
+    const out = list.map((f) => {
+      if (!f || typeof f !== 'object') return f;
+      let next = f;
+      if (Array.isArray(f.fields)) {
+        const inner = map(f.fields);
+        if (inner !== f.fields) next = { ...next, fields: inner };
+      }
+      const reason = configurationRightReason(f, who);
+      if (reason) next = { ...next, disabled: true, help: reason };
+      if (next !== f) changed = true;
+      return next;
+    });
+    return changed ? out : list;
+  };
+  return map(fields);
+}
+
 /** What the wizard knows of the chosen platform context, for {@link applicabilityReason}. */
 export interface ContextFacts {
   name?: string;

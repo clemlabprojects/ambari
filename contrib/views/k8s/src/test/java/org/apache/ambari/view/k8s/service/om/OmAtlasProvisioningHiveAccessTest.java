@@ -31,6 +31,7 @@ import static org.apache.ambari.view.k8s.service.om.FakeRangerAdmin.grantees;
 import static org.apache.ambari.view.k8s.service.om.FakeRangerAdmin.item;
 import static org.apache.ambari.view.k8s.service.om.FakeRangerAdmin.values;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -120,5 +121,40 @@ class OmAtlasProvisioningHiveAccessTest {
         assertEquals(List.of(List.of("svc-reader")), grantees(after, "read"));
         assertEquals(List.of(List.of("svc-reader")), grantees(after, "select"),
                 "a select the operator or an earlier version granted is left for an administrator to remove");
+    }
+
+    @Test
+    void trinosReadAndWriteRightsAreAddedOnceAndOnlyWhatIsMissing() throws Exception {
+        long defaultId = ranger.add(HIVE, DEFAULT_POLICY, EVERYTHING, item(List.of("hive"), "all"),
+                item(List.of("trino-ns"), "select"));
+        List<String> rw = List.of("select", "create", "alter", "drop");
+
+        assertEquals(defaultId, OmAtlasProvisioning.createOrFindHiveGrant(TlsPolicy.JVM_DEFAULT, ranger.url(), "admin",
+                "pw", HIVE, DEFAULT_POLICY, "kdps-trino-hive-read", EVERYTHING, "trino-ns", rw, 5_000));
+        int items = ranger.policies.get(defaultId).getAsJsonArray("policyItems").size();
+        OmAtlasProvisioning.createOrFindHiveGrant(TlsPolicy.JVM_DEFAULT, ranger.url(), "admin", "pw", HIVE,
+                DEFAULT_POLICY, "kdps-trino-hive-read", EVERYTHING, "trino-ns", rw, 5_000);
+
+        JsonObject after = ranger.policies.get(defaultId);
+        assertEquals(3, items, "one item for the accesses the account lacked");
+        assertEquals(items, after.getAsJsonArray("policyItems").size(), "a second run adds nothing");
+        for (String a : List.of("create", "alter", "drop")) assertEquals(List.of(List.of("trino-ns")), grantees(after, a));
+        assertTrue(grantees(after, "all").stream().noneMatch(g -> g.contains("trino-ns")), "never all");
+    }
+
+    @Test
+    void theWarehouseLocationsGetAPolicyOfTheirOwnNeverTheDefaultUrlOne() throws Exception {
+        long allUrls = ranger.add(HIVE, "all - url", Map.of("url", List.of("*")), item(List.of("hive"), "all"));
+        Map<String, List<String>> warehouse = Map.of("url", List.of("hdfs://ns1/warehouse/tablespace/managed/hive",
+                "hdfs://ns1/warehouse/tablespace/managed/hive/*"));
+
+        long id = OmAtlasProvisioning.createOrFindHiveGrant(TlsPolicy.JVM_DEFAULT, ranger.url(), "admin", "pw", HIVE,
+                null, "kdps-trino-hive-url", warehouse, "trino-ns", List.of("read", "write"), 5_000);
+
+        assertNotEquals(allUrls, id);
+        JsonObject own = ranger.byName(HIVE, "kdps-trino-hive-url");
+        assertEquals(warehouse.get("url"), values(own, "url"));
+        assertEquals(List.of(List.of("trino-ns")), grantees(own, "write"));
+        assertTrue(grantees(ranger.policies.get(allUrls), "write").isEmpty(), "every location is not given");
     }
 }

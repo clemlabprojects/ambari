@@ -745,6 +745,14 @@ public class CommandPlanFactory {
                 "-ranger-hive-grant-");
     }
 
+    /** Plans a single {@code RANGER_POLICY_REVOKE_HIVE} child command (see {@link CommandType#RANGER_POLICY_REVOKE_HIVE}). */
+    public void createRangerPolicyRevokeHive(CommandEntity rootCommand, Map<String, Object> params) {
+        queueAtlasFederationStep(rootCommand, params,
+                CommandType.RANGER_POLICY_REVOKE_HIVE,
+                "Ranger: take back the service identity's Hive access",
+                "-ranger-hive-revoke-");
+    }
+
     /**
      * Plans a single {@code RANGER_POLICY_GRANT_TRINO_IMPERSONATE} child command — grants the
      * deploying service's Trino auth principal {@code impersonate} on the Trino Ranger service repo

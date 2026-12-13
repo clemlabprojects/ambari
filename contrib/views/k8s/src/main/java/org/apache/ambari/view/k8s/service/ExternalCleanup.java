@@ -237,12 +237,9 @@ public final class ExternalCleanup {
             return new Report(List.of(), List.of(), cleanup.kept);
         }
         l.oidcClients().forEach(c -> cleanup.removed.add(describe(c)));
-        for (ProvisioningLedger.RangerGrant g : l.rangerGrants()) {
-            String sharedWith = cleanup.grantSharedWith(g);
-            if (sharedWith != null) {
-                cleanup.kept.add(new Leftover(describe(g), cleanup.sharedReason(sharedWith, "uses it"), null));
-                continue;
-            }
+        for (ProvisioningLedger.RangerGrant recorded : l.rangerGrants()) {
+            ProvisioningLedger.RangerGrant g = cleanup.revocablePart(recorded);
+            if (g == null) continue;
             String unrecorded = g.exclusive() ? cleanup.unrecordedReleaseSharing(g.perNamespace()) : null;
             if (unrecorded != null) {
                 cleanup.removed.add(describe(g) + " (from that policy only)");
@@ -484,12 +481,9 @@ public final class ExternalCleanup {
 
     // ---------- Ranger ----------
 
-    private void revokeRangerGrant(ProvisioningLedger.RangerGrant grant) {
-        String sharedWith = grantSharedWith(grant);
-        if (sharedWith != null) {
-            kept.add(new Leftover(describe(grant), sharedReason(sharedWith, "was given the same access"), null));
-            return;
-        }
+    private void revokeRangerGrant(ProvisioningLedger.RangerGrant recorded) {
+        ProvisioningLedger.RangerGrant grant = revocablePart(recorded);
+        if (grant == null) return;
         // A release deployed before KDPS kept ledgers may sign in with the same account and hold the same access in a
         // policy of its own or a default one: only the policy named for this release is then changed.
         String unrecorded = grant.exclusive() ? unrecordedReleaseSharing(grant.perNamespace()) : null;
@@ -511,27 +505,43 @@ public final class ExternalCleanup {
         }
     }
 
+    /**
+     * The part of a recorded grant the uninstall takes back, or null for none (what stays is listed as kept): only the
+     * accesses KDPS added (not those the account already held), and among them only those no other release records
+     * for the same account and service, whose record holds them as its own. Nothing when the other releases cannot be
+     * read.
+     */
+    private ProvisioningLedger.RangerGrant revocablePart(ProvisioningLedger.RangerGrant grant) {
+        if (otherReleases == null) {
+            kept.add(new Leftover(describe(grant), sharedReason("", "uses it"), null));
+            return null;
+        }
+        Map<String, java.util.Set<String>> needed = ProvisioningLedger.neededByOthers(grant, otherReleases,
+                ExternalCleanup::sameContext);
+        java.util.Set<String> revocable = grant.added();
+        needed.values().forEach(revocable::removeAll);
+        java.util.Set<String> found = ProvisioningLedger.accessSet(grant.access());
+        found.removeAll(grant.added());
+        if (!found.isEmpty()) {
+            kept.add(new Leftover(describe(grant.withAccess(String.join(",", found))), "the account held it before KDPS"
+                    + " gave the rest", null));
+        }
+        for (Map.Entry<String, java.util.Set<String>> e : needed.entrySet()) {
+            java.util.Set<String> held = new java.util.LinkedHashSet<>(e.getValue());
+            held.retainAll(grant.added());
+            if (!held.isEmpty()) {
+                kept.add(new Leftover(describe(grant.withAccess(String.join(",", held))), sharedReason(e.getKey(),
+                        "records the same access"), null));
+            }
+        }
+        if (revocable.isEmpty()) return null;
+        return grant.withAccess(String.join(",", revocable));
+    }
+
     /** Why something shared is kept: the release that shares it, or that the other releases could not be read. */
     private String sharedReason(String sharedWith, String what) {
         return sharedWith.isEmpty() ? "other releases may use it (they could not be read)"
                 : "release " + sharedWith + " " + what;
-    }
-
-    /**
-     * The release that holds the same Ranger account on the same service, or null; empty when the other releases
-     * could not be read.
-     */
-    private String grantSharedWith(ProvisioningLedger.RangerGrant grant) {
-        if (otherReleases == null) return "";
-        for (Map.Entry<String, ProvisioningLedger> other : otherReleases.entrySet()) {
-            for (ProvisioningLedger.RangerGrant g : other.getValue().rangerGrants()) {
-                if (Objects.equals(g.user(), grant.user()) && Objects.equals(g.service(), grant.service())
-                        && sameContext(g.contextId(), grant.contextId())) {
-                    return other.getKey();
-                }
-            }
-        }
-        return null;
     }
 
     /**
@@ -834,7 +844,7 @@ public final class ExternalCleanup {
         return "Ambari view instance " + v.view() + "/" + v.version() + "/" + v.instance();
     }
 
-    private static boolean sameContext(String a, String b) {
+    static boolean sameContext(String a, String b) {
         return contextKey(a).equals(contextKey(b));
     }
 

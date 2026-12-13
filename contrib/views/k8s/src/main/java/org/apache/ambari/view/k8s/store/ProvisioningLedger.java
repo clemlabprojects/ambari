@@ -65,13 +65,77 @@ public final class ProvisioningLedger {
      *                     releases of every namespace
      */
     public record RangerGrant(String contextId, String service, String user, String access, String resources,
-                              String policy, boolean exclusive, boolean perNamespace) {
+                              String policy, boolean exclusive, boolean perNamespace, String found) {
 
         /** A grant to an account that is not known to be minted for one namespace. */
         public RangerGrant(String contextId, String service, String user, String access, String resources,
                            String policy, boolean exclusive) {
-            this(contextId, service, user, access, resources, policy, exclusive, false);
+            this(contextId, service, user, access, resources, policy, exclusive, false, null);
         }
+
+        /** A grant whose every access KDPS added. */
+        public RangerGrant(String contextId, String service, String user, String access, String resources,
+                           String policy, boolean exclusive, boolean perNamespace) {
+            this(contextId, service, user, access, resources, policy, exclusive, perNamespace, null);
+        }
+
+        /**
+         * The accesses KDPS may take back for the release: those of {@code access} it added, not those {@code found}
+         * (comma-separated: the account already held them, given by hand, when KDPS granted, and no other release
+         * recorded them then). {@code found} null or blank: all.
+         */
+        public java.util.Set<String> added() {
+            java.util.Set<String> out = accessSet(access);
+            out.removeAll(accessSet(found));
+            return out;
+        }
+
+        /** This grant with other accesses (and no longer any found among those taken out). */
+        public RangerGrant withAccess(String newAccess) {
+            java.util.Set<String> f = accessSet(found);
+            f.retainAll(accessSet(newAccess));
+            return new RangerGrant(contextId, service, user, newAccess, resources, policy, exclusive, perNamespace,
+                    f.isEmpty() ? null : String.join(",", f));
+        }
+    }
+
+    /** A comma-separated list of accesses as a set, blanks left out. */
+    public static java.util.Set<String> accessSet(String csv) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        if (csv == null) return out;
+        for (String a : csv.split(",")) {
+            if (!a.isBlank()) out.add(a.trim());
+        }
+        return out;
+    }
+
+    /**
+     * What other releases need of a grant: by release, the accesses each records for the same account and Ranger
+     * service (in a context {@code sameContext} accepts), whatever their resources or policy. An access some other
+     * release records is never taken back for this one: that release's record holds it as its own, and its own
+     * uninstall or untick takes it back once nobody else records it.
+     *
+     * @return null when the other releases are not known (everything is then kept)
+     */
+    public static Map<String, java.util.Set<String>> neededByOthers(RangerGrant grant,
+                                                                    Map<String, ProvisioningLedger> others,
+                                                                    java.util.function.BiPredicate<String, String>
+                                                                            sameContext) {
+        if (others == null) return null;
+        Map<String, java.util.Set<String>> out = new LinkedHashMap<>();
+        for (Map.Entry<String, ProvisioningLedger> other : others.entrySet()) {
+            if (other.getValue() == null) continue;
+            for (RangerGrant g : other.getValue().rangerGrants()) {
+                if (Objects.equals(g.user(), grant.user()) && Objects.equals(g.service(), grant.service())
+                        && (sameContext == null || sameContext.test(g.contextId(), grant.contextId()))) {
+                    java.util.Set<String> needed = accessSet(g.access());
+                    needed.retainAll(accessSet(grant.access()));
+                    if (!needed.isEmpty()) out.computeIfAbsent(other.getKey(), k -> new java.util.LinkedHashSet<>())
+                            .addAll(needed);
+                }
+            }
+        }
+        return out;
     }
 
     /** A Ranger repository KDPS created for the release. */
@@ -224,6 +288,13 @@ public final class ProvisioningLedger {
         rangerGrants.add(grant);
     }
 
+    /** Forgets a grant taken back before the uninstall (same service, user, policy and context as recorded). */
+    public void removeRangerGrant(RangerGrant grant) {
+        if (grant == null) return;
+        rangerGrants.removeIf(g -> Objects.equals(g.service(), grant.service()) && Objects.equals(g.user(), grant.user())
+                && Objects.equals(g.policy(), grant.policy()) && Objects.equals(g.contextId(), grant.contextId()));
+    }
+
     public void addRangerRepository(RangerRepository repository) { addOnce(rangerRepositories, repository); }
 
     /**
@@ -337,7 +408,7 @@ public final class ProvisioningLedger {
                     if (policy != null && prefix != null) policy = prefix + policy;
                     ledger.addRangerGrant(new RangerGrant(context, text(group, "svc"), text(group, "user"),
                             text(n, "access"), resourcesOf(n.get("res")), policy, group.path("own").asBoolean(false),
-                            group.path("ns").asBoolean(false)));
+                            group.path("ns").asBoolean(false), text(n, "found")));
                 }
             }
             for (JsonNode n : root.path("repos")) {
@@ -413,6 +484,7 @@ public final class ProvisioningLedger {
                 ArrayNode items = group.putArray("items");
                 for (RangerGrant g : grants) {
                     ObjectNode n = put(items.addObject(), "access", g.access());
+                    put(n, "found", g.found());
                     putResources(n, g.resources());
                     if (g.policy() != null) n.put("policy", prefix == null ? g.policy() : g.policy().substring(prefix.length()));
                 }

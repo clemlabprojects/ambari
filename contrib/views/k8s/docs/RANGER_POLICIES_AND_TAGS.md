@@ -294,6 +294,58 @@ removes the two policies, so nobody but Trino's own accounts may run queries aga
 knows (Usersync): a name Ranger does not know is refused with a message naming it, never created. The groups are
 those Ranger knows, through Usersync, which is also where Trino takes a person's groups from (above).
 
+### Hive through Trino
+
+Trino's Hive catalog reaches the Hive metastore as the release's own account, `trino-<namespace>`: it does not act
+for the person (no metastore impersonation). The person's rights are decided once, by the policies of this Trino's own
+Ranger service; Hive's Ranger then sees only Trino's account. So, through Trino:
+
+- Hive's Ranger policies for people are not evaluated; Trino's are. A person allowed to read a table, or to create a
+  view or a table, in Trino's service does it, whatever Hive's service says about that person, and the other way round.
+- While the Hive catalog is on, KDPS gives `trino-<namespace>` `select` on `database=*`, `table=*`, `column=*` in Hive's
+  Ranger service (added to the service's `all - database, table, column` policy as an item of the account's own, or in
+  a policy `kdps-<release>-hive-read` when that one is gone): reading, as before.
+- Writing is an option of the Hive catalog section, off by default (KDPS is used without the Clemlab assistant too):
+  "Let Trino create and change tables in Hive". Ticked, the account also gets what the metastore's Ranger authorizer
+  checks for creating, changing and dropping schemas, tables and views:
+  - `create`, `alter` and `drop` on the same resources (Ranger's Hive mapping: CREATE SCHEMA/TABLE/VIEW are `create`;
+    ALTER, an insert's new partitions and table statistics are `alter`; DROP is `drop`), only the accesses the account
+    lacks being added;
+  - `read` and `write` on the warehouse locations the context names (`url` = each location and `<location>/*`, in a
+    policy of its own, never in the `all - url` policy, which covers
+    every location; named `kdps:<cluster>:<namespace>:<release>: hive-url`, `:` being a character no cluster id,
+    namespace or release name holds, and one Ranger accepts in the URL path the name is looked up in, where an encoded
+    `/` is refused): the metastore checks them when a schema, a table or a partition names its
+    location. When the context's warehouse locations change, the grant on the former ones is taken back first. A location
+    KDPS gives no storage rights on (the root or a directory right under it, a wildcard, a space, `..`, a path without
+    its file system) gets no url right, since Trino could not create tables there: with the box ticked, the wizard
+    shows it red at Next on the Chart Settings step, naming the location and why; a deploy that does not come from the
+    wizard (a redeploy without the form) skips that url right and says so in the step's log.
+
+  The option is recorded with the release: a redeploy without the service form (Resync / restart, Refresh security
+  profile, autoscaling, a GitOps catalog save) keeps it, and Upgrade/Config shows it as recorded. Only a deploy that
+  carries the form with the box unticked unticks it: the write rights are then taken back at that deploy (step
+  "Ranger: take back the service identity's Hive access", before the read grant) and `select` stays. On a platform
+  context whose Ranger administrator KDPS stores (KDPS then acts with that account), only a KDPS administrator (the
+  view's configuration right) may tick it: the box is greyed for the others, with the reason, and the server refuses it.
+  Nothing else is ever given: no `all`, no grant or administration rights, nothing outside Hive's service. Each grant
+  is recorded with the release and taken back at uninstall, at the first deploy with the Hive catalog off (its
+  `select` included), or when writing is unticked, as far as KDPS may:
+  - only the accesses KDPS added: an access the account already held when KDPS granted (given by hand), and that no
+    release recorded, is recorded as found and never taken back (known when KDPS reaches Ranger with a stored
+    administrator; through the Ambari server, whose grant does not say what was there, every access asked is taken as
+    added);
+  - none that another release records for the same account and service: that release's record holds it as its own,
+    and its own untick or uninstall takes it back once nobody else records it. An access no other release records is
+    taken back, so nothing is left behind without a record. The uninstall follows the same rule for every Ranger grant
+    of the release.
+- The metastore trusts the release account for reading Hive's metadata, and for writing it when the option is ticked:
+  whoever holds the release's keytab (anyone allowed to read its Secret) has those rights, and, with the storage rights
+  below, can read and write the files in the warehouses.
+- The files are read and written by the same account, with the storage rights below: the Hive warehouses only. A table
+  whose files lie elsewhere (an external table at its own location) needs an HDFS or Ozone policy for that account,
+  and a `url` grant for it, written by an administrator.
+
 ### Trino's storage rights
 
 Trino's Hive catalog opens table files itself, as `trino-<namespace>` (no impersonation), like the `hive` user. The

@@ -168,6 +168,13 @@ public class FormField {
     public boolean recordWithRelease;
 
     /**
+     * {@code "storedRangerAdmin"}: ticking the option makes KDPS act with the Ranger administrator a platform context
+     * stores, so on such a context only a user with the view's configuration right may tick it. The wizard greys it for
+     * the others, with the reason; the server refuses it from them.
+     */
+    public String configurationRightWhen;
+
+    /**
      * {@code "managedPolarisWithOneRealm"}: the option's platform change can only be made on the Polaris of the cluster
      * this Ambari manages, while it serves one realm, and when the catalog uses the context's Polaris. Elsewhere the
      * wizard greys it with the reason (and unticks it); a deploy on which it changes nothing records it unticked.

@@ -309,8 +309,12 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
         </Form.Item>
       );
     case 'boolean':
+      // An error the step's Next found (e.g. a Hive write option the context's warehouse cannot take) shows the field red;
+      // a warning (e.g. no warehouse location to give a right on) shows it in the warning colour, an error winning.
       return wrapLinked(
-        <Form.Item name={nameParts} valuePropName="checked" help={field.help} style={{ marginBottom: 8 }}>
+        <Form.Item name={nameParts} valuePropName="checked" style={{ marginBottom: 8 }}
+          validateStatus={(field as any).error ? 'error' : (field as any).warning ? 'warning' : undefined}
+          help={(field as any).error ?? (field as any).warning ?? field.help}>
           <Checkbox disabled={disabledProp}>{field.label}<MoreHelpIcon field={field as any} /></Checkbox>
         </Form.Item>
       );

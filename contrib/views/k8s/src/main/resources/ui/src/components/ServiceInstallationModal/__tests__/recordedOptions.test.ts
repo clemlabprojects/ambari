@@ -1,6 +1,41 @@
-import { applicabilityReason, withApplicabilityLocks, inapplicableOptions } from '../recordedOptions';
+import { recordedOptionFields, seedRecordedOptions, withConfigurationRightLocks, configurationRightReason,
+  applicabilityReason, withApplicabilityLocks, inapplicableOptions } from '../recordedOptions';
 
 const trino = require('../../../../../KDPS/services/TRINO/service.json');
+
+describe('options recorded with the release', () => {
+  it('lists the Trino options the server records', () => {
+    expect(recordedOptionFields(trino.form).sort()).toEqual(['hiveCatalog.allowWrites', 'icebergCatalog.polarisRealmHeaderOff']);
+  });
+
+  it('Upgrade/Config shows each option as recorded, and leaves one never recorded at its default', () => {
+    const form: any = { hiveCatalog: { enabled: true, allowWrites: false }, icebergCatalog: { enabled: true } };
+    seedRecordedOptions(trino.form, form, { 'hiveCatalog.allowWrites': true });
+    expect(form.hiveCatalog.allowWrites).toBe(true);
+    expect(form.icebergCatalog.polarisRealmHeaderOff).toBeUndefined();
+    seedRecordedOptions(trino.form, form, { 'hiveCatalog.allowWrites': false, 'icebergCatalog.polarisRealmHeaderOff': true });
+    expect(form.hiveCatalog.allowWrites).toBe(false);
+    expect(form.icebergCatalog.polarisRealmHeaderOff).toBe(true);
+  });
+});
+
+describe('the configuration right', () => {
+  const writes = () => trino.form.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.allowWrites');
+
+  it('greys Hive writes, with the reason, for a deploy-only user on a context whose Ranger administrator KDPS stores', () => {
+    const locked = withConfigurationRightLocks(trino.form, { canConfigure: false, rangerAdminStored: true })!;
+    const f = locked.flatMap((g: any) => g.fields || []).find((x: any) => x.name === 'hiveCatalog.allowWrites');
+    expect(f.disabled).toBe(true);
+    expect(f.help).toContain('Only a KDPS administrator');
+    expect(writes().disabled).toBeUndefined(); // the definition itself is not changed
+  });
+
+  it('leaves the form as it is for an administrator, or where the Ambari server acts', () => {
+    expect(withConfigurationRightLocks(trino.form, { canConfigure: true, rangerAdminStored: true })).toBe(trino.form);
+    expect(withConfigurationRightLocks(trino.form, { canConfigure: false, rangerAdminStored: false })).toBe(trino.form);
+    expect(configurationRightReason({ name: 'x' }, { canConfigure: false, rangerAdminStored: true })).toBeUndefined();
+  });
+});
 
 describe("the Polaris option where KDPS cannot turn the realm header requirement off", () => {
   const field = () => trino.form.flatMap((g: any) => g.fields || [])
