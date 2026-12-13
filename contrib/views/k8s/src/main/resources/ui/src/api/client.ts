@@ -986,13 +986,21 @@ export const saveSecurityConfig = async (cfg: SecurityProfiles): Promise<void> =
     body: JSON.stringify(cfg || {})
   });
   if (!res.ok) {
-    // The server names the profile it refused and why: too large to be saved, or still used by releases.
+    // The server names the profile it refused and why: too large to be saved, or still used by releases. A refusal of
+    // some of its fields also names them (`fields`, by path, with the reason) and the profile: the page turns them red.
     const txt = await res.text();
     let reason = txt;
+    let body: any;
     try {
-      reason = JSON.parse(txt)?.error || txt;
+      body = JSON.parse(txt);
+      reason = body?.error || txt;
     } catch { /* not JSON: shown as it is */ }
-    throw new Error(reason || 'Failed to save security config');
+    const error: any = new Error(reason || 'Failed to save security config');
+    if (body?.fields && typeof body.fields === 'object') {
+      error.fields = body.fields;
+      error.profile = body.profile;
+    }
+    throw error;
   }
 };
 

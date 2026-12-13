@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.ambari.view.DataStore;
 import org.apache.ambari.view.PersistenceException;
 import org.apache.ambari.view.ViewContext;
+import org.apache.ambari.view.k8s.dto.security.GroupDirectoryConfig;
 import org.apache.ambari.view.k8s.dto.security.LdapConfig;
 import org.apache.ambari.view.k8s.dto.security.SecurityConfigDTO;
 import org.apache.ambari.view.k8s.dto.security.SecurityProfilesDTO;
@@ -120,6 +121,29 @@ class ConfigurationResourceSecurityProfilesTest {
         SecurityProfilesDTO after = read();
         assertEquals(List.of("corp-ldap", "keycloak"), after.profiles.keySet().stream().sorted().toList());
         assertEquals("corp-ldap", after.defaultProfile);
+    }
+
+    @Test
+    void refusedFieldsAreNamedWithTheProfileForThePageToTurnThemRed() throws Exception {
+        SecurityConfigDTO cfg = ldap("ldaps://ldap.example.com");
+        cfg.groupDirectory = new GroupDirectoryConfig();
+        cfg.groupDirectory.url = "https://ipa.example.com";
+        cfg.groupDirectory.bindDn = "uid=reader,cn=users,dc=example,dc=com";
+        cfg.groupDirectory.bindPassword = "Groups-Pass-1";
+        cfg.groupDirectory.userBaseDn = "cn=users,dc=example,dc=com";
+        cfg.groupDirectory.userSearchFilter = "(objectClass=person)";
+        clearInvocations(store);
+
+        Response r = api().saveSecurityConfig(profiles("corp-ldap", Map.of("corp-ldap", cfg)));
+
+        assertEquals(400, r.getStatus());
+        Map<?, ?> body = (Map<?, ?>) r.getEntity();
+        assertEquals("corp-ldap", body.get("profile"));
+        Map<?, ?> fields = (Map<?, ?>) body.get("fields");
+        assertEquals(List.of("groupDirectory.url", "groupDirectory.userSearchFilter"), List.copyOf(fields.keySet()));
+        assertTrue(String.valueOf(fields.get("groupDirectory.userSearchFilter")).startsWith("Must contain {0}"));
+        assertTrue(error(r).contains("'corp-ldap' cannot be saved"), error(r));
+        verify(store, never()).store(any());
     }
 
     @Test

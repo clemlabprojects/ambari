@@ -16,13 +16,14 @@
  * limitations under the License.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Modal, Select, Space, Switch, Typography, message, Tooltip } from 'antd';
 import { DeleteOutlined, PlusOutlined, ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { getSecurityConfig, getSecurityProfileUsage, getSecuritySchema, saveSecurityConfig, deleteSecurityProfile } from '../api/client';
 import type { SecurityConfig, SecurityProfiles } from '../api/client';
 import { buildProfileFields, isSecretSet, SECRET_SET_PLACEHOLDER, withSecretFlags } from './globalSecurityFields';
 import { groupDirectoryProblem, groupDirectoryUrlWarning } from './groupDirectoryRules';
+import { fieldsInErrorLine, focusFirstFieldInError, type FieldInError } from '../utils/fieldsInError';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -38,6 +39,13 @@ const GlobalSecurityPage: React.FC = () => {
   // Until the profiles load, the page does not know what is stored: saving then would write over profiles it never
   // showed, so saving and deleting wait for a load that succeeds.
   const [loadFailed, setLoadFailed] = useState(false);
+  // Once Save was clicked with a field in error, the fields still in error, named beside the Save button.
+  const [saveTried, setSaveTried] = useState(false);
+  const [inError, setInError] = useState<FieldInError[]>([]);
+  // The fields the server refused at the last Save, with the value refused: the page's own rules cannot tell whether
+  // the server's reason still holds, so such a field stays red until its value is changed.
+  const serverRefused = useRef<Map<string, unknown>>(new Map());
+  const formArea = useRef<HTMLDivElement>(null);
 
   const defaultMode =
     schema?.properties?.find((p: any) => p.name === 'mode')?.default ||
@@ -143,7 +151,7 @@ const GlobalSecurityPage: React.FC = () => {
     const isBoolean = prop?.type === 'boolean';
     const isPassword = prop?.type === 'password';
     const isSelect = prop?.type === 'select';
-    const required = prop?.required ? [{ required: true, message: `${label} is required` }] : [];
+    const required = prop?.required ? [{ required: true, message: 'Required' }] : [];
     // The directory for groups is checked at Save, field by field: the field turns red with its reason.
     const groupField = String(prop?.name || '').startsWith('groupDirectory.')
       ? String(prop.name).slice('groupDirectory.'.length) : undefined;
@@ -202,6 +210,53 @@ const GlobalSecurityPage: React.FC = () => {
         schemaFieldMatchesMode(prop, modeValue)
     );
 
+  /** A field's name as the page shows it, for the line beside the Save button. */
+  const fieldLabel = (name: (string | number)[]) => {
+    if (name[0] === 'mode') return 'Mode';
+    if (name[0] === 'extraPropertiesList') return `Override ${Number(name[1]) + 1}`;
+    const prop = schemaProperties.find((p: any) => p.name === name.join('.'));
+    return String(prop?.displayName || prop?.name || name.join('.'));
+  };
+
+  /** The fields in error now, in the order of the page (antd names a field's input after its path). */
+  const fieldsInError = (): FieldInError[] => form.getFieldsError()
+    .filter((f) => f.errors.length > 0)
+    .map((f) => ({ f, el: document.getElementById(f.name.join('_')) }))
+    .sort((a, b) => (a.el && b.el && a.el !== b.el
+      ? (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1) : 0))
+    .map(({ f }) => ({ label: fieldLabel(f.name), reason: String(f.errors[0]) }));
+
+  /** Save found a field in error: the first one is brought into view and focused, and the line names them. */
+  const showFieldsInError = () => {
+    setSaveTried(true);
+    setInError(fieldsInError());
+    focusFirstFieldInError(formArea.current);
+  };
+
+  /**
+   * Once Save found fields in error, any change checks them again: antd checks a field again only when it is edited,
+   * and the group rules read other fields (the sign-in directory for "Same directory as sign-in", the part's other
+   * fields). A field corrected through another one leaves the line, and one whose reason changed is named anew.
+   */
+  const recheckFieldsInError = () => {
+    if (!saveTried) return;
+    const names = form.getFieldsError()
+      .filter((f) => f.errors.length > 0)
+      .map((f) => f.name)
+      .filter((name) => {
+        const key = name.join('.');
+        return !(serverRefused.current.has(key) && serverRefused.current.get(key) === form.getFieldValue(name as any));
+      });
+    if (names.length) form.validateFields(names).catch(() => undefined);
+  };
+
+  // A field in error taken off the page (by Mode, the tick, or a removed override row) leaves the line with it.
+  useEffect(() => {
+    if (!saveTried) return;
+    const now = fieldsInError();
+    if (fieldsInErrorLine(now) !== fieldsInErrorLine(inError)) setInError(now);
+  });
+
   const applyProfileToForm = (cfg?: SecurityConfig, fallbackMode?: string) => {
     // Load a profile into the form WITHOUT inheriting the previously selected one. Fields are
     // nested (e.g. ldap.adUrl -> ['ldap','adUrl']) and antd v5 setFieldsValue DEEP-MERGES, so it
@@ -211,6 +266,9 @@ const GlobalSecurityPage: React.FC = () => {
     // visibly the ldap.ad* fields for an AD profile, and dangerously a bind DN/password.
     // So: reset, then explicitly blank every schema field, then overlay the target profile.
     form.resetFields();
+    setSaveTried(false);
+    setInError([]);
+    serverRefused.current.clear();
     const fields = buildProfileFields(schemaProperties, cfg);
     const extraList = Object.entries(cfg?.extraProperties || {}).map(([key, value]) => ({
       key,
@@ -258,9 +316,10 @@ const GlobalSecurityPage: React.FC = () => {
       message.warning('The security profiles have not loaded. Refresh the page before saving.');
       return;
     }
+    const profileName = currentProfile || 'default';
+    serverRefused.current.clear();
     try {
       const values: any = await form.validateFields();
-      const profileName = currentProfile || 'default';
       const { extraPropertiesList, ...rest } = values;
       const extraProperties: Record<string, string> = {};
       (extraPropertiesList || []).forEach((row: any) => {
@@ -285,9 +344,25 @@ const GlobalSecurityPage: React.FC = () => {
       await saveSecurityConfig(payload);
       const secretFields = schemaProperties.filter((p: any) => p?.type === 'password').map((p: any) => String(p.name));
       setProfiles({ ...profiles, [profileName]: withSecretFlags(sent, profiles[profileName], secretFields) });
+      setSaveTried(false);
+      setInError([]);
       message.success('Security configuration saved');
     } catch (e: any) {
-      if (e?.errorFields) return;
+      if (e?.errorFields) {
+        showFieldsInError();
+        return;
+      }
+      // A refusal of the server naming fields of the profile shown: those fields turn red with its reason, as the
+      // page's own checks do. One the page does not show is said as before.
+      const refused: Record<string, string> = e?.fields && e?.profile === profileName ? e.fields : {};
+      const onPage = new Set(form.getFieldsError().map((f) => f.name.join('.')));
+      const shown = Object.entries(refused).filter(([name]) => onPage.has(name));
+      if (shown.length) {
+        form.setFields(shown.map(([name, reason]) => ({ name: name.split('.') as any, errors: [String(reason)] })));
+        shown.forEach(([name]) => serverRefused.current.set(name, form.getFieldValue(name.split('.') as any)));
+        showFieldsInError();
+        if (shown.length === Object.keys(refused).length) return;
+      }
       message.error(e?.message || 'Failed to save security config');
     }
   };
@@ -349,10 +424,21 @@ const GlobalSecurityPage: React.FC = () => {
 
   return (
     <div>
-      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
+      {/* Kept in view while the page scrolls (Save brings a field in error to the middle of the screen), so that Save
+          and the line naming the fields in error stay beside each other. */}
+      <div
+        className="page-header"
+        style={{
+          display: 'flex', justifyContent: 'space-between', marginBottom: 16,
+          position: 'sticky', top: 0, zIndex: 10, background: 'var(--void)',
+        }}
+      >
         <Title level={3}>Global Security</Title>
         <Space>
           <Button icon={<ReloadOutlined />} onClick={load}>Refresh</Button>
+          {saveTried && inError.length > 0 && (
+            <Text type="danger" role="status" style={{ fontSize: 12 }}>{fieldsInErrorLine(inError)}</Text>
+          )}
           <Button type="primary" icon={<SaveOutlined />} onClick={handleSave} loading={loading} disabled={loadFailed}>
             Save
           </Button>
@@ -385,7 +471,13 @@ const GlobalSecurityPage: React.FC = () => {
         />
       )}
 
-      <Form form={form} layout="vertical">
+      <div ref={formArea}>
+      <Form
+        form={form}
+        layout="vertical"
+        onFieldsChange={() => { if (saveTried) setInError(fieldsInError()); }}
+        onValuesChange={recheckFieldsInError}
+      >
           <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 12 }}>
             <Form.Item label="Profile">
               <Select
@@ -447,7 +539,7 @@ const GlobalSecurityPage: React.FC = () => {
             label="Mode"
             name="mode"
             initialValue="none"
-            rules={[{ required: true }]}
+            rules={[{ required: true, message: 'Required' }]}
             tooltip={helmTitle('mode')}
             extra={helmMeta('mode')}
           >
@@ -538,6 +630,7 @@ const GlobalSecurityPage: React.FC = () => {
             </Form.List>
           </div>
         </Form>
+      </div>
         <Modal
           title={usageModalTitle}
           open={usageModalVisible}

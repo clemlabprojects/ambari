@@ -146,6 +146,31 @@ public class SecurityProfileService {
     /**
      * Refusal to remove security profiles that releases still use: their next deploy would have no profile to apply.
      */
+    /**
+     * Fields of one profile that cannot be saved, by path ({@code groupDirectory.userSearchFilter}), with the reason:
+     * the Global Security page turns them red. The message says the same for any other reader.
+     */
+    public static final class FieldsRefusedException extends IllegalArgumentException {
+        private final String profile;
+        private final Map<String, String> fields;
+
+        FieldsRefusedException(String message, String profile, Map<String, String> fields) {
+            super(message);
+            this.profile = profile;
+            this.fields = Collections.unmodifiableMap(new LinkedHashMap<>(fields));
+        }
+
+        /** The profile refused. */
+        public String profile() {
+            return profile;
+        }
+
+        /** The fields refused, by path, with the reason, in the order of the part. */
+        public Map<String, String> fields() {
+            return fields;
+        }
+    }
+
     public static final class ProfilesInUseException extends RuntimeException {
         private final Map<String, List<String>> releasesByProfile;
 
@@ -251,7 +276,8 @@ public class SecurityProfileService {
      * platform context, which that context's reconcile owns (an explicit delete of that one profile still works).</p>
      *
      * @param profiles the DTO containing all profiles to keep, including the default profile name
-     * @throws IllegalArgumentException when a profile has no name, no content or is too large to be stored
+     * @throws IllegalArgumentException when a profile has no name, no content or is too large to be stored; a
+     *                                  {@link FieldsRefusedException} when fields of a profile cannot be saved
      * @throws ProfilesInUseException   when a profile the request leaves out is used by a release
      * @throws IllegalStateException    when the stored profiles cannot be read or a row cannot be written
      */
@@ -277,8 +303,8 @@ public class SecurityProfileService {
             if (!problems.isEmpty()) {
                 List<String> parts = new ArrayList<>();
                 problems.forEach((field, reason) -> parts.add(field + ": " + reason));
-                throw new IllegalArgumentException("The directory for groups of the security profile '" + id
-                        + "' cannot be saved. " + String.join(" ", parts));
+                throw new FieldsRefusedException("The directory for groups of the security profile '" + id
+                        + "' cannot be saved. " + String.join(" ", parts), id, problems);
             }
             jsonById.put(id, serializeForStore(id, withoutSecrets(entry.getValue())));
         }

@@ -40,6 +40,17 @@ describe('saveSecurityConfig', () => {
     await expect(saveSecurityConfig({ profiles: {} })).rejects.toThrow(new Error(reason));
   });
 
+  it('carries the fields refused, with the profile, for the page to turn them red', async () => {
+    const reason = "The directory for groups of the security profile 'ipa' cannot be saved.";
+    const fields = { 'groupDirectory.userSearchFilter': 'Must contain {0}, the user name.' };
+    answer(JSON.stringify({ error: reason, profile: 'ipa', fields }), 400);
+
+    const refusal: any = await saveSecurityConfig({ profiles: {} }).catch((e) => e);
+    expect(refusal.message).toBe(reason);
+    expect(refusal.profile).toBe('ipa');
+    expect(refusal.fields).toEqual(fields);
+  });
+
   it('keeps an answer that is not JSON', async () => {
     answer('Bad Gateway', 502);
 

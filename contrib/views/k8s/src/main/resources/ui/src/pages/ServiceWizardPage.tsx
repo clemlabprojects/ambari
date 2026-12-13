@@ -64,6 +64,7 @@ import BackgroundOperationsModal from '../components/common/BackgroundOperations
 import { useClusterStatus } from '../context/ClusterStatusContext';
 import { autoEnableFields, planContextAutoEnable } from '../utils/contextAutoEnable';
 import { useViewedCluster } from '../context/ViewedClusterContext';
+import { focusFirstFieldInError } from '../utils/fieldsInError';
 
 const { Text } = Typography;
 
@@ -73,6 +74,8 @@ const ServiceWizardPage: React.FC = () => {
   const navigate = useNavigate();
   const { token } = theme.useToken();
   const [current, setCurrent] = useState(0);
+  // The step shown: Next on a step with a field in error brings the first one into view and focuses it.
+  const stepArea = useRef<HTMLDivElement>(null);
   
   // Data
   const [def, setDef] = useState<any>(null);
@@ -1348,7 +1351,7 @@ const ServiceWizardPage: React.FC = () => {
               items={steps.map(s => ({ title: s.title }))}
             />
           </Card>
-          <div style={{ minHeight: 440, border: `1px solid ${token.colorBorderSecondary}`, padding: 16, borderRadius: 8, marginBottom: 76 }}>
+          <div ref={stepArea} style={{ minHeight: 440, border: `1px solid ${token.colorBorderSecondary}`, padding: 16, borderRadius: 8, marginBottom: 76 }}>
             {steps[current].content}
           </div>
           {/* Inline nav buttons removed: navigation lives in the single sticky
@@ -1549,7 +1552,10 @@ const ServiceWizardPage: React.FC = () => {
       {current < steps.length - 1 &&
        <Button type="primary" onClick={() => {
          // The Chart Settings step holds the service's own form: its required fields are checked on leaving it.
-         if (current === CHART_SETTINGS_STEP && !formRulesPass()) return;
+         if (current === CHART_SETTINGS_STEP && !formRulesPass()) {
+           focusFirstFieldInError(stepArea.current);
+           return;
+         }
          setCurrent(current + 1);
        }} disabled={(current === 3 && hasInvalidPasswords) || (current === 0 && (!contextChosen || !repoChosen))}
           title={current === 0 && !repoChosen ? 'Choose the repository the chart is deployed from' : undefined}>Next</Button>}

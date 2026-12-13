@@ -372,7 +372,8 @@ public class ConfigurationResource {
      * Saves the security profiles: each profile sent is stored, and the stored ones it no longer lists are removed,
      * only among those the sender read ({@code loadedProfiles}) and never one derived from a platform context.
      *
-     * @return 200; 400 naming a profile that cannot be stored (too large, no name, no settings); 409 when a profile
+     * @return 200; 400 naming a profile that cannot be stored (too large, no name, no settings), with {@code profile}
+     *         and {@code fields} (path to reason) when fields of it are refused; 409 when a profile
      *         left out is still used by releases. Nothing is changed on a 400 or a 409.
      */
     @POST
@@ -388,6 +389,11 @@ public class ConfigurationResource {
             if (toSave.profiles == null) toSave.profiles = new HashMap<>();
             new SecurityProfileService(viewContext).saveProfiles(toSave);
             return Response.ok().build();
+        } catch (SecurityProfileService.FieldsRefusedException e) {
+            // The page turns the fields named red, with their reason.
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of("error", e.getMessage(), "profile", e.profile(), "fields", e.fields()))
+                    .build();
         } catch (IllegalArgumentException e) {
             return badRequest(e.getMessage());
         } catch (SecurityProfileService.ProfilesInUseException e) {
