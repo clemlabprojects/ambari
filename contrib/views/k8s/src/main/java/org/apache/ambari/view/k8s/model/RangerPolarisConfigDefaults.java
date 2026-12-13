@@ -74,13 +74,15 @@ public final class RangerPolarisConfigDefaults {
     }
 
     /**
-     * Audit to the pod log only; Solr is switched on from the platform context's Ranger audit settings (see
-     * {@link org.apache.ambari.view.k8s.utils.RangerAuditDestinations}). Polaris does not bundle the HDFS audit writer.
+     * No audit destination by default: Polaris bundles Ranger's file, HDFS and Solr writers, not the log4j one. Solr is
+     * switched on from the platform context's Ranger audit settings (see
+     * {@link org.apache.ambari.view.k8s.utils.RangerAuditDestinations}).
      */
     public static Map<String, String> audit() {
         Map<String, String> properties = new LinkedHashMap<>();
         properties.put("xasecure.audit.is.enabled", "true");
-        properties.put("xasecure.audit.destination.log4j", "true");
+        // Polaris does not bundle Ranger's log4j audit writer: a log4j destination fails every authorization.
+        properties.put("xasecure.audit.destination.log4j", "false");
         properties.put("xasecure.audit.destination.solr", "false");
         properties.put("xasecure.audit.destination.solr.urls", "");
         properties.put("xasecure.audit.destination.solr.zookeepers", "");

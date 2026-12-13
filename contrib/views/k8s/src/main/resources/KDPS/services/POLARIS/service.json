@@ -2,8 +2,8 @@
   "label": "Polaris",
   "chart": "polaris",
   "secretName": "registry-credentials",
-  "version": "0.1.2",
-  "requiredChartVersion": ">=0.1.2",
+  "version": "0.1.3",
+  "requiredChartVersion": ">=0.1.3",
   "description": "Apache Polaris, the Iceberg REST catalog: one catalog service for Trino, Spark and Flink, with its Console and its MCP server. Authorization by Polaris roles or by the platform's Ranger.",
   "releaseNameValues": [
     "fullnameOverride"
@@ -456,7 +456,7 @@
     },
     {
       "name": "ranger-plugin",
-      "_description": "The Ranger Admin truststore KDPS writes is mounted when the Secret exists. Polaris does not bundle Ranger's HDFS audit writer, so that destination stays off whatever the platform context's Ranger does.",
+      "_description": "The Ranger Admin truststore KDPS writes is mounted when the Secret exists. Polaris bundles Ranger's file, HDFS and Solr audit writers only: the pod-log (log4j) writer is turned off, since a destination Polaris cannot load fails every authorization. HDFS audit stays off: it needs the cluster's Hadoop configuration in the pod.",
       "targets": [
         {
           "path": "ranger.admin.ssl.enabled",
@@ -467,6 +467,11 @@
           "path": "ranger.audit.hdfsMode",
           "op": "set",
           "value": "off"
+        },
+        {
+          "path": "ranger.audit.log4j",
+          "op": "set",
+          "value": false
         }
       ]
     },
@@ -1163,17 +1168,6 @@
           },
           "help": "ZooKeeper of a SolrCloud, with its chroot. Blank: the context's.",
           "helpMore": "Use it instead of Solr URLs. Replaces the context's Solr endpoint, URLs included."
-        },
-        {
-          "name": "ranger.audit.log4j",
-          "label": "Also write Ranger audit to the pod log",
-          "type": "boolean",
-          "defaultValue": true,
-          "condition": {
-            "field": "accessControl.type",
-            "value": "ranger"
-          },
-          "help": "Also write the audit events to the Trino pod log."
         },
         {
           "name": "ranger.adminUsers",

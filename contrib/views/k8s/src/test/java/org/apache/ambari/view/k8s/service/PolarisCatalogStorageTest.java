@@ -115,5 +115,7 @@ class PolarisCatalogStorageTest {
         assertTrue(provider.audit().get("xasecure.audit.destination.solr.batch.filespool.dir")
                 .startsWith("/var/lib/polaris/"));
         assertTrue(provider.policymgrSsl().get("xasecure.policymgr.clientssl.truststore").startsWith("/etc/polaris/"));
+        // Polaris has no log4j audit writer: a log4j destination would fail every authorization.
+        assertEquals("false", provider.audit().get("xasecure.audit.destination.log4j"));
     }
 }
