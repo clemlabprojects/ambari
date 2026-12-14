@@ -296,6 +296,13 @@ application_properties["polaris.authentication.credential-mode"] = polaris_crede
 if polaris_credential_mode == "external":
   # external principals are named by the token only: Polaris warns about an id claim
   application_properties.pop("polaris.oidc.principal-mapper.id-claim-path", None)
+else:
+  # Internal credentials activate only the token roles named PRINCIPAL_ROLE:<role>; any other mapped role is
+  # ignored and the signed-in user gets none. Enabling OIDC writes the external form ($1, a role name for Ranger).
+  polaris_role_replacement_key = "polaris.oidc.principal-roles-mapper.mappings[0].replacement"
+  polaris_role_replacement = str(application_properties.get(polaris_role_replacement_key, "") or "").strip()
+  if polaris_role_replacement and not polaris_role_replacement.startswith("PRINCIPAL_ROLE:"):
+    application_properties[polaris_role_replacement_key] = "PRINCIPAL_ROLE:" + polaris_role_replacement
 
 # Hive Metastore federation: Iceberg's HiveCatalog in Polaris reads the metastore client settings
 # from hive-site.xml on the Polaris classpath (the conf dir), written when federation is enabled
