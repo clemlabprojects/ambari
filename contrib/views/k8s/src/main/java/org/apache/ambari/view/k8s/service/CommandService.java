@@ -10355,6 +10355,8 @@ public class CommandService {
                 pp.put("s3SecretAccessKey", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.s3SecretKey")));
                 pp.put("s3CredentialSecret", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.s3CredentialSecret")));
                 pp.put("polarisRestUri", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.restUri")));
+                // A Polaris release KDPS installed (<namespace>/<release>), picked in the wizard instead of the context's.
+                pp.put("polarisRelease", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.polarisRelease")));
                 String polarisPcId = stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "platformContextId"));
                 if (!polarisPcId.isBlank()) pp.put("_platformContextId", polarisPcId);
                 if (params.get("_cluster") != null) pp.put("_cluster", params.get("_cluster"));
@@ -19564,6 +19566,72 @@ public class CommandService {
     }
 
     /**
+     * A Polaris release KDPS installed, as another release's Iceberg catalog reaches it: its address inside the
+     * cluster, its realm, the credentials of its bootstrap principal ({@code root}, from the release's own Secret) and,
+     * when it authorizes with Ranger, its Ranger service.
+     */
+    record KdpsPolaris(String restUri, String managementUri, String realm, String adminClientId,
+                       String adminClientSecret, String rangerServiceName) {}
+
+    /**
+     * Resolves {@code <namespace>/<release>}, or the release's Service name ({@code <release>.<namespace>.svc...}), to the
+     * Polaris release KDPS installed there.
+     *
+     * @throws IllegalStateException when the reference names no Polaris release KDPS deployed, or its bootstrap
+     *                               credentials cannot be read
+     */
+    @SuppressWarnings("unchecked")
+    KdpsPolaris kdpsPolaris(String reference) {
+        String ref = reference == null ? "" : reference.trim();
+        // The wizard's picker gives the release's Service as <service>.<namespace>.svc[.cluster.local]: the Service is
+        // named after the release.
+        java.util.regex.Matcher service = java.util.regex.Pattern.compile("^([^./]+)\\.([^./]+)\\.svc(\\..*)?$").matcher(ref);
+        if (service.matches()) ref = service.group(2) + "/" + service.group(1);
+        String[] parts = ref.split("/", 2);
+        String dns1123 = "[a-z0-9]([-a-z0-9]*[a-z0-9])?";
+        if (parts.length != 2 || !parts[0].matches(dns1123) || !parts[1].matches(dns1123)) {
+            throw new IllegalArgumentException("'" + ref + "' is not a Polaris release (<namespace>/<release>).");
+        }
+        String namespace = parts[0];
+        String release = parts[1];
+        org.apache.ambari.view.k8s.store.K8sReleaseEntity record = releases().find(namespace, release);
+        if (record == null || !"POLARIS".equalsIgnoreCase(String.valueOf(record.getServiceKey()))) {
+            throw new IllegalStateException("No Polaris release KDPS deployed is named " + ref
+                    + ": pick the Polaris release again, or use the platform context's Polaris.");
+        }
+        Map<String, Object> values = kubernetesService.getHelmReleaseValues(namespace, release);
+        if (values == null) values = Map.of();
+        boolean https = "true".equalsIgnoreCase(stringValue(ConfigResolutionService.getByDottedPath(values, "server.https.enabled")));
+        String port = stringValue(ConfigResolutionService.getByDottedPath(values,
+                https ? "server.https.port" : "server.service.port"));
+        if (port.isBlank()) port = https ? "8443" : "8181";
+        // The chart names its objects after the release (fullnameOverride, see the definition's releaseNameValues).
+        String fullname = firstNonBlank(stringValue(ConfigResolutionService.getByDottedPath(values, "fullnameOverride")), release);
+        String base = (https ? "https" : "http") + "://" + fullname + "." + namespace + ".svc.cluster.local:" + port;
+        String realm = "POLARIS";
+        Object realms = ConfigResolutionService.getByDottedPath(values, "realms");
+        if (realms instanceof List<?> list && !list.isEmpty() && !stringValue(list.get(0)).isBlank()) {
+            realm = stringValue(list.get(0));
+        }
+        String secret = firstNonBlank(stringValue(ConfigResolutionService.getByDottedPath(values, "bootstrap.existingSecret")),
+                fullname + "-root");
+        String clientId = kubernetesService.readOpaqueSecretKeyAsString(namespace, secret, "client-id").orElse(null);
+        String clientSecret = kubernetesService.readOpaqueSecretKeyAsString(namespace, secret, "client-secret").orElse(null);
+        if (clientId == null || clientId.isBlank() || clientSecret == null || clientSecret.isBlank()) {
+            throw new IllegalStateException("The Polaris release " + ref + " has no bootstrap credentials in Secret "
+                    + namespace + "/" + secret + " (keys client-id, client-secret): KDPS cannot give this release access"
+                    + " to it.");
+        }
+        String rangerService = null;
+        if ("ranger".equalsIgnoreCase(stringValue(ConfigResolutionService.getByDottedPath(values, "accessControl.type")))) {
+            rangerService = stringValue(ConfigResolutionService.getByDottedPath(values, "ranger.serviceName"));
+            if (rangerService.isBlank()) rangerService = release + "-" + namespace;
+        }
+        return new KdpsPolaris(base + "/api/catalog", base + "/api/management/v1", realm, clientId.trim(),
+                clientSecret.trim(), rangerService);
+    }
+
+    /**
      * Body of {@link CommandType#POLARIS_PROVISION_CATALOG}: gives this release its own identity
      * on the Apache Polaris catalog, optionally creates the catalog and its bucket, and writes the
      * credential into a Kubernetes Secret the chart mounts.
@@ -19618,6 +19686,23 @@ public class CommandService {
         // Ambari answers a password property with a reference to it, which is not a credential.
         if (isAmbariSecretReference(req.adminClientSecret)) {
             req.adminClientSecret = null;
+        }
+        // A Polaris release KDPS installed: its own address, realm and bootstrap principal, never the context's.
+        String polarisReleaseRef = stringValue(childParams.get("polarisRelease"));
+        KdpsPolaris kdpsPolaris = polarisReleaseRef.isBlank() ? null : kdpsPolaris(polarisReleaseRef);
+        if (kdpsPolaris != null) {
+            req.restUri = kdpsPolaris.restUri();
+            req.managementUri = kdpsPolaris.managementUri();
+            req.realm = kdpsPolaris.realm();
+            req.realmHeaderName = null;
+            req.realmHeaderRequired = false;
+            req.adminClientId = kdpsPolaris.adminClientId();
+            req.adminClientSecret = kdpsPolaris.adminClientSecret();
+            if (kdpsPolaris.rangerServiceName() != null) {
+                childParams.put("_polarisRangerServiceName", kdpsPolaris.rangerServiceName());
+            }
+            LOG.info("Polaris provisioning for release '{}': on the Polaris release {} ({}).", releaseName,
+                    polarisReleaseRef, req.restUri);
         }
         // A managed context has no operator-entered secret to read: its Polaris administrator lives in the cluster's
         // polaris-env, whose password the Ambari REST API never answers. The calls that need the administrator are
@@ -19764,6 +19849,7 @@ public class CommandService {
         if (req.realm != null) revokeAnnotations.put(POLARIS_ANN_REALM, req.realm);
         String polarisContextId = stringValue(childParams.get("_platformContextId"));
         if (!polarisContextId.isBlank()) revokeAnnotations.put(POLARIS_ANN_CONTEXT, polarisContextId);
+        if (kdpsPolaris != null) revokeAnnotations.put(POLARIS_ANN_RELEASE, polarisReleaseRef.trim());
 
         io.fabric8.kubernetes.api.model.Secret secret = new io.fabric8.kubernetes.api.model.SecretBuilder()
                 .withNewMetadata()
@@ -20354,6 +20440,26 @@ public class CommandService {
             }
             if (isAmbariSecretReference(req.adminClientSecret)) {
                 req.adminClientSecret = null;
+            }
+            // On a Polaris release KDPS installed, its own bootstrap principal takes the access back; that release may be
+            // gone already, and then there is nothing left to take back on it.
+            String polarisReleaseRef = ann.get(POLARIS_ANN_RELEASE);
+            if (polarisReleaseRef != null && !polarisReleaseRef.isBlank()) {
+                try {
+                    KdpsPolaris kdpsPolaris = kdpsPolaris(polarisReleaseRef);
+                    req.restUri = kdpsPolaris.restUri();
+                    req.managementUri = kdpsPolaris.managementUri();
+                    req.realm = kdpsPolaris.realm();
+                    req.realmHeaderName = null;
+                    req.realmHeaderRequired = false;
+                    req.adminClientId = kdpsPolaris.adminClientId();
+                    req.adminClientSecret = kdpsPolaris.adminClientSecret();
+                } catch (RuntimeException gone) {
+                    LOG.info("Polaris revoke for {}/{}: the Polaris release {} is not there any more ({}); nothing to"
+                            + " take back on it.", namespace, releaseName, polarisReleaseRef, gone.getMessage());
+                    return "The Polaris release " + polarisReleaseRef + " this release used is not there any more:"
+                            + " nothing to take back on it.";
+                }
             }
             // Same rule as provisioning: on a managed cluster the administrator lives in polaris-env, and the Ambari
             // server, which holds its password, removes the principal.
@@ -22295,6 +22401,8 @@ public class CommandService {
     static final String POLARIS_ANN_MANAGEMENT_URI = "kdps.clemlab.com/polaris-management-uri";
     static final String POLARIS_ANN_REALM          = "kdps.clemlab.com/polaris-realm";
     static final String POLARIS_ANN_CONTEXT        = "kdps.clemlab.com/polaris-context";
+    /** The Polaris release KDPS installed that the catalog access is on ({@code <namespace>/<release>}), if any. */
+    static final String POLARIS_ANN_RELEASE        = "kdps.clemlab.com/polaris-release";
 
     /**
      * The scope of a Polaris catalog, expressed the way Ranger's Polaris service definition

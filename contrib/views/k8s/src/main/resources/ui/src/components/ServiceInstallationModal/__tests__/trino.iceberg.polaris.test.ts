@@ -63,7 +63,14 @@ describe('TRINO service.json — Iceberg catalog on Polaris', () => {
       'iceberg-s3-credential-secret',
     ]);
     const rc = (def.requiresContext || []).find((r: any) => r.capability === 'polaris');
-    expect(rc).toEqual({ capability: 'polaris', fields: ['restUri', 'catalog'], when: 'icebergCatalog.enabled' });
+    // Not required once a Polaris release KDPS installed is picked instead of the context's.
+    expect(rc).toEqual({ capability: 'polaris', fields: ['restUri', 'catalog'], when: 'icebergCatalog.enabled',
+      unless: 'icebergCatalog.polarisRelease' });
+    const picker = def.form.find((g: any) => g.name === 'icebergIntegration').fields
+      .find((f: any) => f.name === 'icebergCatalog.polarisRelease');
+    expect(picker.type).toBe('k8s-discovery');
+    expect(picker.lookupLabel).toBe('app.kubernetes.io/name=polaris,app.kubernetes.io/component=server');
+    expect(picker.targetFields['icebergCatalog.restUri']).toBe('http://{host}:{port}/api/catalog');
     const toggle = def.form.find((g: any) => g.name === 'icebergIntegration').fields.find((f: any) => f.name === 'icebergCatalog.enabled');
     expect(toggle.autoEnableWhenContext).toBe('polaris');
   });

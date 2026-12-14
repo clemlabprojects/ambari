@@ -95,6 +95,13 @@ public class FormField {
     // empty, so the Superset→Trino datasource import was skipped).
     public String targetHost;
     public String targetPort;
+
+    /**
+     * Other form fields a {@code k8s-discovery} field fills from the Service picked, by template: {@code {host}} (its
+     * in-cluster name), {@code {port}}, {@code {service}} and {@code {namespace}}, e.g. a URL built from the Service.
+     * Read by the UI only.
+     */
+    public java.util.Map<String, String> targetFields;
     public String placeholder;
     public String tooltip;
 

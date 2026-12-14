@@ -17,6 +17,7 @@
  */
 
 import React from 'react';
+import { discoveredFieldValue } from './discoveredFieldValue';
 import { Card, Checkbox, Collapse, Form, Input, InputNumber, Select, Switch, Tag, Tooltip, Typography, message } from 'antd';
 import type { FormField, ExternalAuthTargetFormField } from '../../types/ServiceTypes';
 import ServiceSelect from './ServiceSelect';
@@ -145,7 +146,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
     case 'service-select':
     case 'hadoop-discovery': {
       const f = field as any;
-      if (f.targetHost || f.targetPort) {
+      if (f.targetHost || f.targetPort || f.targetFields) {
         return (
           <ServiceSelect
             field={f}
@@ -154,6 +155,14 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
               const port = typeof svcOrVal === 'object' ? pickServicePort(svcOrVal as any, f.preferPortName) : undefined;
               if (f.targetHost && host != null) form.setFieldValue(f.targetHost.split('.'), host);
               if (f.targetPort && port != null) form.setFieldValue(f.targetPort.split('.'), Number(port));
+              // `targetFields`: other fields filled from the picked Service, e.g. a URL built from its host and port
+              // (see discoveredFieldValue).
+              if (f.targetFields && host != null) {
+                for (const [target, template] of Object.entries(f.targetFields as Record<string, string>)) {
+                  const value = discoveredFieldValue(template, String(host), port);
+                  if (value != null) form.setFieldValue(target.split('.'), value);
+                }
+              }
               syncFields?.();
             }}
           />
@@ -260,7 +269,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
     case 'cluster-issuer-discovery':
     case 'secret-store-discovery': {
       const f = field as any;
-      if (f.targetHost || f.targetPort) {
+      if (f.targetHost || f.targetPort || f.targetFields) {
         return (
           <ServiceSelect
             field={f}
@@ -269,6 +278,14 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
               const port = typeof svcOrVal === 'object' ? pickServicePort(svcOrVal as any, f.preferPortName) : undefined;
               if (f.targetHost && host != null) form.setFieldValue(f.targetHost.split('.'), host);
               if (f.targetPort && port != null) form.setFieldValue(f.targetPort.split('.'), Number(port));
+              // `targetFields`: other fields filled from the picked Service, e.g. a URL built from its host and port
+              // (see discoveredFieldValue).
+              if (f.targetFields && host != null) {
+                for (const [target, template] of Object.entries(f.targetFields as Record<string, string>)) {
+                  const value = discoveredFieldValue(template, String(host), port);
+                  if (value != null) form.setFieldValue(target.split('.'), value);
+                }
+              }
               syncFields?.();
             }}
           />

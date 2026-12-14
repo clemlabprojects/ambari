@@ -3093,6 +3093,21 @@
           "help": "KDPS sets polaris.realm-context.require-header=false on the Polaris of the cluster this Ambari manages and proposes to restart Polaris; only possible while Polaris has a single realm. Unticked later (or the release uninstalled), KDPS puts back the value it found, unless another release still needs it or someone changed it since."
         },
         {
+          "name": "icebergCatalog.polarisRelease",
+          "label": "Polaris installed by KDPS",
+          "type": "k8s-discovery",
+          "lookupLabel": "app.kubernetes.io/name=polaris,app.kubernetes.io/component=server",
+          "preferPortName": "http",
+          "targetFields": {
+            "icebergCatalog.restUri": "http://{host}:{port}/api/catalog",
+            "icebergCatalog.warehouse": "lakehouse"
+          },
+          "condition": { "field": "icebergCatalog.enabled", "value": true },
+          "excludeFromValues": true,
+          "help": "Optional: use a Polaris release KDPS installed instead of the platform context's Polaris.",
+          "helpMore": "Picking one fills the REST catalog URI below with its address inside the cluster, and the catalog with its default one ('lakehouse'). KDPS then gives this release its own Polaris principal on it, with that release's own administrator, and, when that Polaris authorizes with Ranger, the Ranger policies on its Ranger service. Leave it empty to use the platform context's Polaris."
+        },
+        {
           "name": "icebergCatalog.restUri",
           "label": "Polaris REST catalog URI",
           "type": "context-resolved",
@@ -3381,7 +3396,8 @@
     {
       "capability": "polaris",
       "fields": ["restUri", "catalog"],
-      "when": "icebergCatalog.enabled"
+      "when": "icebergCatalog.enabled",
+      "unless": "icebergCatalog.polarisRelease"
     },
     {
       "capability": "atlasTags",

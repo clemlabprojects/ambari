@@ -44,8 +44,8 @@ describe('the shipped catalog', () => {
     expect(fs.existsSync(path.join(SERVICES, 'DBT'))).toBe(false);
   });
 
-  it('ships TRINO, SUPERSET and OPENMETADATA only', () => {
-    expect([...catalog].sort()).toEqual(['OPENMETADATA', 'SUPERSET', 'TRINO']);
+  it('ships TRINO, SUPERSET, OPENMETADATA and POLARIS only', () => {
+    expect([...catalog].sort()).toEqual(['OPENMETADATA', 'POLARIS', 'SUPERSET', 'TRINO']);
     // GitLab left the release: neither its catalog entry nor its definition directory may remain.
     expect(catalog).not.toContain('GITLAB');
     expect(fs.existsSync(path.join(SERVICES, 'GITLAB'))).toBe(false);

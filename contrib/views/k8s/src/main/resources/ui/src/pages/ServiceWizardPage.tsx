@@ -730,6 +730,9 @@ const ServiceWizardPage: React.FC = () => {
       // when the selected context's kind is one of them.
       if (r.appliesTo && !r.appliesTo.split(',').map((s: string) => s.trim().toUpperCase()).includes(String(resolvedSel.kind).toUpperCase())) continue;
       if (r.when && !dotGet(installValues, r.when)) continue;
+      // `unless`: a form field that, once filled, makes the requirement moot (e.g. a Polaris release picked instead of the
+      // context's Polaris).
+      if (r.unless && String(dotGet(installValues, r.unless) ?? '').trim() !== '') continue;
       for (const fn of (r.fields || [])) {
         const key = `${r.capability}.${fn}`;
         if (!(key in fields) && !secretsSet.includes(key)) missing.push(key);

@@ -2,8 +2,8 @@
   "label": "Polaris",
   "chart": "polaris",
   "secretName": "registry-credentials",
-  "version": "0.1.5",
-  "requiredChartVersion": ">=0.1.5",
+  "version": "0.1.6",
+  "requiredChartVersion": ">=0.1.6",
   "description": "Apache Polaris, the Iceberg REST catalog: one catalog service for Trino, Spark and Flink, with its Console and its MCP server. Authorization by Polaris roles or by the platform's Ranger.",
   "releaseNameValues": [
     "fullnameOverride"
