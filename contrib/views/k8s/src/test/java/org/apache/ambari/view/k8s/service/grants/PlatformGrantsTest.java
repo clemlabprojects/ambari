@@ -252,6 +252,27 @@ public class PlatformGrantsTest {
     }
 
     @Test
+    public void infraSolrTakesTheReleasesAccountAsAnAuditUserAndNothingElse() {
+        Map<String, Object> entry = Map.of("addEntry", "{{account}}", "separator", ",");
+        PlatformGrants.Plan plan = PlatformGrants.plan(
+                config("infra-solr-security-json", "infra_solr_ranger_audit_service_users", entry), release(form()));
+        assertNull(plan.refusal(), plan.refusal());
+        PlatformGrants.Want user = plan.settings.get("infra-solr-security-json")
+                .get("infra_solr_ranger_audit_service_users");
+        assertEquals("aigov-analytics", user.value());
+        assertEquals(",", user.separator());
+        assertFalse("taken back with the release", user.shared());
+        assertEquals(java.util.Set.of("INFRA_SOLR"), PlatformGrants.READERS.get("infra-solr-security-json"));
+
+        assertRefused(config("infra-solr-security-json", "infra_solr_ranger_audit_service_users",
+                Map.of("addEntry", "hive", "separator", ",")), "only the release's account");
+        assertRefused(config("infra-solr-security-json", "infra_solr_ranger_audit_service_users",
+                Map.of("addEntry", "{{account}}", "separator", "&")), "only the release's account");
+        assertRefused(config("infra-solr-security-json", "infra_solr_role_ranger_admin", "{{account}}"),
+                "does not let");
+    }
+
+    @Test
     public void aRoleRuleGivesTheAuditorRoleOnly() {
         Map<String, Object> entry = Map.of("addEntry", "ROLE_SYS_ADMIN:g:{{groups.auditors}}", "separator", "&");
         assertRefused(config("ranger-ugsync-site", "ranger.usersync.group.based.role.assignment.rules", entry),

@@ -94,7 +94,9 @@ public final class PlatformGrants {
             "ozone-httpfs-site", Set.of("OZONE_HTTPFS_GATEWAY"),
             // POLARIS (ODP 1.3 metainfo.xml): the type is a service-level configuration dependency, and every component's
             // configure writes it (configure_polaris); the server, MCP server and console run processes.
-            "polaris-application-properties", Set.of("POLARIS_SERVER", "POLARIS_MCP_SERVER", "POLARIS_CONSOLE"));
+            "polaris-application-properties", Set.of("POLARIS_SERVER", "POLARIS_MCP_SERVER", "POLARIS_CONSOLE"),
+            // AMBARI_INFRA_SOLR: Infra Solr writes its security.json from this type when it starts.
+            "infra-solr-security-json", Set.of("INFRA_SOLR"));
 
     /** Shared HDFS directories: nothing at or under them is named after the namespace for a release. */
     static final Set<String> SHARED_HDFS_DIRECTORIES = Set.of("/user", "/tmp", "/apps", "/warehouse", "/data",
@@ -148,13 +150,21 @@ public final class PlatformGrants {
         return null;
     }
 
+    /** The entry form of a list property that takes the release's own account ({@code {{account}}}). */
+    static final String ACCOUNT_ENTRY = "ACCOUNT";
+
     /**
      * List-valued settings a definition may add one entry to: separator, and the only entry form allowed, where
      * {@code GROUP} is one group the operator chose. KDPS adds the release's entry and keeps the others.
      */
     static final Map<String, String[]> LIST_PROPERTIES = Map.of(
             "ranger-ugsync-site/ranger.usersync.group.based.role.assignment.rules",
-            new String[]{"&", "ROLE_ADMIN_AUDITOR:g:GROUP"});
+            new String[]{"&", "ROLE_ADMIN_AUDITOR:g:GROUP"},
+            // Ambari Infra Solr accepts Ranger audit events only from the users listed here: the release's account,
+            // so that its Ranger plugin's audit reaches Ranger's audit page.
+            "infra-solr-security-json/infra_solr_ranger_audit_service_users",
+            new String[]{",", ACCOUNT_ENTRY});
+
 
     /** Ambari's own trusted-proxy category (Ambari reloads it when it changes: no restart). */
     public static final String TPROXY_CATEGORY = "tproxy-configuration";
@@ -777,6 +787,14 @@ public final class PlatformGrants {
             if (list != null && !keyTemplate.contains("{{") && rawValue instanceof Map<?, ?> entry) {
                 String add = str(((Map<String, Object>) entry).get("addEntry"));
                 String sep = str(((Map<String, Object>) entry).get("separator"));
+                if (ACCOUNT_ENTRY.equals(list[1])) {
+                    if (!list[0].equals(sep) || !"{{account}}".equals(add.trim())) {
+                        plan.refusals.add(where + ": KDPS adds to " + id + " only the release's account '{{account}}',"
+                                + " separated by '" + list[0] + "'.");
+                        return null;
+                    }
+                    return new Want(release.account, list[0], false);
+                }
                 String prefix = list[1].substring(0, list[1].indexOf("GROUP"));
                 String input = add.startsWith(prefix) ? onlyGroupInput(add.substring(prefix.length())) : null;
                 if (!list[0].equals(sep) || input == null) {

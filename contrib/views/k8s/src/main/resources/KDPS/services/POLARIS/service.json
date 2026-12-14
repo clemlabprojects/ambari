@@ -1170,6 +1170,19 @@
           "helpMore": "Use it instead of Solr URLs. Replaces the context's Solr endpoint, URLs included."
         },
         {
+          "name": "ranger.audit.solrUsersManaged",
+          "label": "Let KDPS add this release to Infra Solr's Ranger audit users",
+          "type": "boolean",
+          "defaultValue": false,
+          "excludeFromValues": true,
+          "condition": {
+            "field": "accessControl.type",
+            "value": "ranger"
+          },
+          "help": "Ambari Infra Solr takes Ranger audit events only from the users it lists: without this release's account there, its audit never reaches Ranger's audit page.",
+          "helpMore": "KDPS adds the release's Kerberos account to infra_solr_ranger_audit_service_users and restarts Infra Solr, and takes the account back when the release is uninstalled or this is unticked. Only on the cluster this Ambari manages; on another platform context add the account there yourself."
+        },
+        {
           "name": "ranger.adminUsers",
           "label": "Ranger admin users",
           "type": "string",
@@ -1330,5 +1343,28 @@
       "path": "/mcp",
       "label": "Polaris MCP server"
     }
-  ]
+  ],
+  "platformGrants": {
+    "account": "server",
+    "actions": [
+      {
+        "key": "solr-audit",
+        "kind": "ambariConfig",
+        "label": "Infra Solr accepts the Ranger audit of this release",
+        "when": [
+          "accessControl.type=ranger",
+          "ranger.audit.solrUsersManaged"
+        ],
+        "configs": {
+          "infra-solr-security-json": {
+            "infra_solr_ranger_audit_service_users": {
+              "addEntry": "{{account}}",
+              "separator": ","
+            }
+          }
+        }
+      }
+    ],
+    "_solrAudit": "Infra Solr's Ranger audit users (opt-in, 'Let KDPS add this release to Infra Solr's Ranger audit users'): Ambari Infra Solr accepts Ranger audit events only from the users of infra_solr_ranger_audit_service_users, which Ambari fills with the cluster's own services. KDPS adds the release's account there, restarts Infra Solr, and takes the account back on uninstall or untick."
+  }
 }

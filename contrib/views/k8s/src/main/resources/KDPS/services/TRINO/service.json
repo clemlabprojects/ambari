@@ -2826,6 +2826,16 @@
           "help": "Also write the audit events to the Trino pod log."
         },
         {
+          "name": "ranger.audit.solrUsersManaged",
+          "label": "Let KDPS add this release to Infra Solr's Ranger audit users",
+          "type": "boolean",
+          "defaultValue": false,
+          "excludeFromValues": true,
+          "condition": { "field": "accessControl.type", "value": "ranger" },
+          "help": "Ambari Infra Solr takes Ranger audit events only from the users it lists: without this release's account there, its audit never reaches Ranger's audit page.",
+          "helpMore": "KDPS adds the release's Kerberos account to infra_solr_ranger_audit_service_users and restarts Infra Solr, and takes the account back when the release is uninstalled or this is unticked. Only on the cluster this Ambari manages; on another platform context add the account there yourself."
+        },
+        {
           "name": "ranger.adminUsers",
           "label": "Ranger admin users",
           "type": "string",
@@ -3351,6 +3361,14 @@
         "when": "hiveCatalog.enabled",
         "locations": ["{{context.hive.warehouseDir}}", "{{context.hive.externalWarehouseDir}}"],
         "access": "readWrite"
+      },
+      {
+        "key": "solr-audit",
+        "_description": "Ambari Infra Solr accepts Ranger audit events only from the users of infra_solr_ranger_audit_service_users, which Ambari fills with the cluster's own services: the release's account is added there (and Infra Solr restarted) when the operator ticks 'Let KDPS add this release to Infra Solr's Ranger audit users', and taken back on untick or uninstall.",
+        "kind": "ambariConfig",
+        "label": "Infra Solr accepts the Ranger audit of this release",
+        "when": ["accessControl.type=ranger", "ranger.audit.solrUsersManaged"],
+        "configs": { "infra-solr-security-json": { "infra_solr_ranger_audit_service_users": { "addEntry": "{{account}}", "separator": "," } } }
       }
     ]
   },

@@ -305,8 +305,11 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
     the value KDPS wrote;
   - an entry added to a list property, `{"addEntry": ..., "separator": ...}`:
     `ranger-ugsync-site/ranger.usersync.group.based.role.assignment.rules`, separator `&`, entry
-    `ROLE_ADMIN_AUDITOR:g:{{groups.<single input>}}` only. The other entries stay as they are; an empty optional group
-    adds nothing.
+    `ROLE_ADMIN_AUDITOR:g:{{groups.<single input>}}` only; and
+    `infra-solr-security-json/infra_solr_ranger_audit_service_users`, separator `,`, entry `{{account}}` only (Ambari
+    Infra Solr accepts Ranger audit events only from the users listed there; Infra Solr is restarted). The other entries
+    stay as they are; an empty optional group adds nothing. An entry KDPS added is taken back on untick or uninstall; one
+    that was there already is left alone.
 
   Only for the cluster this Ambari manages: with another platform context the wizard says what to set there by hand.
 - `ambariTrustedProxy`: `groups` is exactly one `{{groups.<name>}}`. KDPS sets `ambari.tproxy.authentication.enabled`
