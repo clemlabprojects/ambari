@@ -299,6 +299,56 @@ public class AmbariActionClient {
         }
     }
 
+    /** What the failed tasks of the last Ambari request this thread waited for printed, see {@link #takeFailedRequestOutput}. */
+    private static final ThreadLocal<String> FAILED_REQUEST_OUTPUT = new ThreadLocal<>();
+    /** The most kept of one task's output: its end, where the error is. */
+    private static final int TASK_OUTPUT_TAIL = 6000;
+
+    /**
+     * What the failed tasks of the last Ambari request this thread waited for printed (stderr and the end of stdout,
+     * per host), and forgets it; null when none failed. An operation's log shows it, so that the operator does not
+     * have to open the request in Ambari to learn why a step failed.
+     */
+    public static String takeFailedRequestOutput() {
+        String output = FAILED_REQUEST_OUTPUT.get();
+        FAILED_REQUEST_OUTPUT.remove();
+        return output;
+    }
+
+    private String failedTaskOutput(int requestId, String requestStatus) {
+        try {
+            String url = ambariApiBase + "/clusters/" + encode(clusterName) + "/requests/" + requestId
+                    + "/tasks?fields=Tasks/status,Tasks/host_name,Tasks/command_detail,Tasks/stderr,Tasks/stdout";
+            try (InputStream is = stream.readFrom(url, "GET", (String) null, withStdHeaders(Map.of()))) {
+                JsonObject o = JsonParser.parseString(new String(is.readAllBytes(), StandardCharsets.UTF_8)).getAsJsonObject();
+                StringBuilder sb = new StringBuilder("Ambari request " + requestId + " ended " + requestStatus + ".");
+                for (JsonElement e : o.getAsJsonArray("items")) {
+                    JsonObject t = e.getAsJsonObject().getAsJsonObject("Tasks");
+                    String status = text(t, "status");
+                    if (!"FAILED".equals(status) && !"TIMEDOUT".equals(status) && !"ABORTED".equals(status)) continue;
+                    sb.append("\n--- task ").append(text(t, "command_detail")).append(" on ").append(text(t, "host_name"))
+                            .append(": ").append(status).append(" ---");
+                    String err = tail(text(t, "stderr"));
+                    String out = tail(text(t, "stdout"));
+                    if (!err.isEmpty()) sb.append("\nstderr:\n").append(err);
+                    if (!out.isEmpty()) sb.append("\nstdout:\n").append(out);
+                }
+                return sb.toString();
+            }
+        } catch (Exception e) {
+            LOG.debug("failedTaskOutput({}) unavailable: {}", requestId, e.toString());
+            return null;
+        }
+    }
+
+    private static String text(JsonObject task, String field) {
+        return task.has(field) && !task.get(field).isJsonNull() ? task.get(field).getAsString().trim() : "";
+    }
+
+    private static String tail(String output) {
+        return output.length() > TASK_OUTPUT_TAIL ? "[...]" + output.substring(output.length() - TASK_OUTPUT_TAIL) : output;
+    }
+
     public boolean waitUntilComplete(int requestId, long timeout, TimeUnit unit) throws Exception {
         long deadline = System.nanoTime() + unit.toNanos(timeout);
 
@@ -306,6 +356,7 @@ public class AmbariActionClient {
             String status = getRequestStatus(requestId);
             if ("COMPLETED".equalsIgnoreCase(status)) return true;
             if ("FAILED".equalsIgnoreCase(status) || "ABORTED".equalsIgnoreCase(status) || "TIMEDOUT".equalsIgnoreCase(status)) {
+                FAILED_REQUEST_OUTPUT.set(failedTaskOutput(requestId, status));
                 return false;
             }
             Thread.sleep(1000L);

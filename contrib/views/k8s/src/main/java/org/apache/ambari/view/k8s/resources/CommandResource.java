@@ -51,6 +51,7 @@ import javax.ws.rs.*;
 import javax.ws.rs.core.*;
 import java.net.URI;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.time.Instant;
 import java.util.Map;
 
@@ -379,7 +380,17 @@ public class CommandResource {
   @Path("/{id}/logs")
   public Response getLogs(@PathParam("id") String id,
                           @QueryParam("offset") @DefaultValue("0") long offset,
-                          @QueryParam("limit") @DefaultValue("65536") int limit) {
+                          @QueryParam("limit") @DefaultValue("65536") int limit,
+                          @QueryParam("step") String step) {
+    if (step != null && !step.isBlank()) {
+      // One step of the operation: its whole log at once, cut from the operation's.
+      if (!isStepOf(id, step)) {
+        return Response.status(Response.Status.BAD_REQUEST).entity(Map.of("error", "Not a step of this operation.")).build();
+      }
+      String content = commandLogService.readStep(id, step);
+      return Response.ok(Map.of("content", content, "nextOffset", (long) content.length(), "eof", true,
+              "size", (long) content.length())).build();
+    }
     CommandLogService.LogChunk chunk = commandLogService.read(id, offset, limit);
     return Response.ok(Map.of(
             "content", chunk.content,
@@ -387,6 +398,111 @@ public class CommandResource {
             "eof", chunk.eof,
             "size", chunk.size
     )).build();
+  }
+
+  /** Whether {@code step} names a step of operation {@code id}: step ids start with their operation's. */
+  static boolean isStepOf(String id, String step) {
+    return id != null && step != null && step.startsWith(id + "-") && step.matches("[A-Za-z0-9-]+");
+  }
+
+  /** A name for a downloaded log: letters, digits, dots and dashes only. */
+  static String fileName(String... parts) {
+    return String.join("-", parts).replaceAll("[^A-Za-z0-9.-]+", "-").replaceAll("-{2,}", "-").replaceAll("^-|-$", "");
+  }
+
+  /**
+   * The log of an operation, or of one of its steps ({@code step}), as a text file: the whole log, with each run of
+   * heartbeat lines reduced to one.
+   */
+  @GET
+  @Path("/{id}/logs/download")
+  @Produces(MediaType.TEXT_PLAIN)
+  public Response downloadLogs(@PathParam("id") String id, @QueryParam("step") String step) {
+    boolean ofStep = step != null && !step.isBlank();
+    if (ofStep && !isStepOf(id, step)) {
+      return Response.status(Response.Status.BAD_REQUEST).entity("Not a step of this operation.").build();
+    }
+    CommandStatus status = CommandService.get(viewContext).getStatus(id);
+    if (status == null) {
+      return Response.status(Response.Status.NOT_FOUND).build();
+    }
+    String log = CommandLogService.collapseHeartbeats(
+            ofStep ? commandLogService.readStep(id, step) : commandLogService.readAll(id));
+    String name = fileName("kdps", String.valueOf(status.type).toLowerCase(java.util.Locale.ROOT),
+            id.substring(0, Math.min(8, id.length())), ofStep ? "step-" + stepNumber(id, step) : "full") + ".log";
+    return Response.ok(log.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+            .header("Content-Disposition", "attachment; filename=\"" + name + "\"").build();
+  }
+
+  /** The position of a step in its operation, from 1; 0 when it is not found. */
+  private int stepNumber(String id, String step) {
+    List<CommandStatus> steps = CommandService.get(viewContext).listChildren(id);
+    for (int i = 0; i < steps.size(); i++) {
+      if (step.equals(steps.get(i).id)) return i + 1;
+    }
+    return 0;
+  }
+
+  /**
+   * Everything about an operation in one archive, to attach to a ticket: {@code operation.log} (the whole log),
+   * one log per step under {@code steps/}, and {@code summary.json} (the operation and its steps: type, state,
+   * message, error, times).
+   */
+  @GET
+  @Path("/{id}/logs/bundle")
+  @Produces("application/zip")
+  public Response downloadLogBundle(@PathParam("id") String id) {
+    CommandService commands = CommandService.get(viewContext);
+    CommandStatus status = commands.getStatus(id);
+    if (status == null) {
+      return Response.status(Response.Status.NOT_FOUND).build();
+    }
+    List<CommandStatus> steps = commands.listChildren(id);
+    try {
+      java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+      try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(bytes)) {
+        zipEntry(zip, "operation.log", CommandLogService.collapseHeartbeats(commandLogService.readAll(id)));
+        List<Map<String, Object>> stepSummaries = new java.util.ArrayList<>();
+        for (int i = 0; i < steps.size(); i++) {
+          CommandStatus step = steps.get(i);
+          String file = "steps/" + String.format("%02d", i + 1) + "-"
+                  + fileName(String.valueOf(step.type).toLowerCase(java.util.Locale.ROOT)) + ".log";
+          zipEntry(zip, file, CommandLogService.collapseHeartbeats(commandLogService.readStep(id, step.id)));
+          Map<String, Object> summary = summaryOf(step);
+          summary.put("log", file);
+          stepSummaries.add(summary);
+        }
+        Map<String, Object> summary = summaryOf(status);
+        summary.put("steps", stepSummaries);
+        zipEntry(zip, "summary.json", new com.google.gson.GsonBuilder().setPrettyPrinting().create().toJson(summary));
+      }
+      String name = fileName("kdps", String.valueOf(status.type).toLowerCase(java.util.Locale.ROOT),
+              id.substring(0, Math.min(8, id.length()))) + ".zip";
+      return Response.ok(bytes.toByteArray())
+              .header("Content-Disposition", "attachment; filename=\"" + name + "\"").build();
+    } catch (Exception ex) {
+      LOG.warn("Could not build the log archive of {}: {}", id, ex.toString());
+      return Response.serverError().entity(Map.of("error", String.valueOf(ex.getMessage()))).build();
+    }
+  }
+
+  private static void zipEntry(java.util.zip.ZipOutputStream zip, String name, String content) throws java.io.IOException {
+    zip.putNextEntry(new java.util.zip.ZipEntry(name));
+    zip.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    zip.closeEntry();
+  }
+
+  private static Map<String, Object> summaryOf(CommandStatus status) {
+    Map<String, Object> summary = new java.util.LinkedHashMap<>();
+    summary.put("id", status.id);
+    summary.put("type", String.valueOf(status.type));
+    summary.put("state", String.valueOf(status.state));
+    if (status.message != null) summary.put("message", status.message);
+    if (status.error != null) summary.put("error", status.error);
+    if (status.createdBy != null) summary.put("createdBy", status.createdBy);
+    if (status.createdAt != null) summary.put("createdAt", status.createdAt);
+    if (status.updatedAt != null) summary.put("updatedAt", status.updatedAt);
+    return summary;
   }
 
   /**

@@ -591,19 +591,23 @@ public class CommandService {
         }
     }
 
+    /** The operation the running step belongs to, beside {@link #activeStepLogId}. */
+    private final ThreadLocal<String> activeOperationLogId = new ThreadLocal<>();
+
     private void appendCommandLog(String commandId, String message) {
-        try {
-            commandLogService.append(commandId, message);
-        } catch (Exception ex) {
-            LOG.debug("Failed to append command log for {}: {}", commandId, ex.toString());
-        }
+        // The operation's log is the one complete record: what a step writes under its own id goes there too, between
+        // the step's markers (CommandLogService.markStep), which is where a step's log is read from. Written to the
+        // step's own file as well it would only be stored twice.
+        String target = commandId;
         String stepId = activeStepLogId.get();
-        if (stepId != null && !stepId.equals(commandId)) {
-            try {
-                commandLogService.append(stepId, message);
-            } catch (Exception ex) {
-                LOG.debug("Failed to tee command log to step {}: {}", stepId, ex.toString());
-            }
+        String operationId = activeOperationLogId.get();
+        if (stepId != null && operationId != null && stepId.equals(commandId)) {
+            target = operationId;
+        }
+        try {
+            commandLogService.append(target, message);
+        } catch (Exception ex) {
+            LOG.debug("Failed to append command log for {}: {}", target, ex.toString());
         }
     }
 
@@ -11760,6 +11764,7 @@ public class CommandService {
             failRootPersistently(id, t, 1);
             if (t instanceof VirtualMachineError) throw (VirtualMachineError) t;
         } finally {
+            activeOperationLogId.remove();
             activeStepLogId.remove();
             org.slf4j.MDC.remove(CommandLogAppender.COMMAND_MDC_KEY);
         }
@@ -11958,6 +11963,9 @@ public class CommandService {
         rootSt.setUpdatedAt(Instant.now().toString());
         store(rootSt);
 
+        // From here to the end marker (the finally below), the operation's log is this step's log.
+        commandLogService.markStep(id, child.getId(), true);
+        AmbariActionClient.takeFailedRequestOutput();
         // If the child was PENDING, mark it RUNNING
         if (CommandState.PENDING.name().equals(childSt.getState())) {
             childSt.setState(CommandState.RUNNING.name());
@@ -11979,6 +11987,7 @@ public class CommandService {
         // 7) Execute the selected child step
         // Tee everything logged during this step into the step's own log (see appendCommandLog).
         activeStepLogId.set(child.getId());
+        activeOperationLogId.set(id);
         // Tag this worker thread with the root command id so ALL of the view's INFO+ logging during
         // the step is streamed into the operation's aggregate log in the UI (see CommandLogAppender).
         org.slf4j.MDC.put(CommandLogAppender.COMMAND_MDC_KEY, id);
@@ -14071,11 +14080,18 @@ public class CommandService {
             store(childSt);
             LOG.error("Step execution failed: {}", ex.toString(), ex);
             appendCommandLog(id, "Step failed: " + trim(ex.getMessage()));
+            // What the Ambari request the step ran printed: the reason is there, not in "request N ended FAILED".
+            String ambariOutput = AmbariActionClient.takeFailedRequestOutput();
+            if (ambariOutput != null && !ambariOutput.isBlank()) {
+                appendCommandLog(id, ambariOutput);
+            }
             // Before the root fails: a failed deploy can be resumed, which must find the account as it is.
             takeBackTagSyncAccountNow(id, rootParams);
             fail(rootSt, "Failed at step '" + stepTitle + "': " + trim(ex.getMessage()));
             refreshCurrentStepSnapshot(root);
         } finally {
+            commandLogService.markStep(id, child.getId(), false);
+            activeOperationLogId.remove();
             activeStepLogId.remove();
             org.slf4j.MDC.remove(CommandLogAppender.COMMAND_MDC_KEY);
         }

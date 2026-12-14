@@ -17,9 +17,10 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { Modal, Alert, Collapse, Progress, Typography, Space, Button, Spin, Tree, Tag, message } from 'antd';
+import { Modal, Alert, Collapse, Dropdown, Progress, Typography, Space, Button, Spin, Tree, Tag, message } from 'antd';
 import { LoadingOutlined, CheckCircleTwoTone, CloseCircleTwoTone, ClockCircleOutlined, StopTwoTone } from '@ant-design/icons';
-import { cancelCommand, resumeCommand, getCommandStatus, listCommands, listChildCommands, refreshDependencies, getCommandLogs, type CommandStatus } from '../../api/client';
+import { cancelCommand, resumeCommand, getCommandStatus, listCommands, listChildCommands, refreshDependencies, getCommandLogs, downloadCommandLogs, type CommandStatus } from '../../api/client';
+import { collapseHeartbeats } from './logText';
 import { describeGitOps, gitOpsResult, operationNotices, waitingForMerge } from './operationOutcome';
 
 type BackgroundOperationsModalProps = {
@@ -134,6 +135,10 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
   useEffect(() => { selectedStepIdRef.current = selectedStepId; }, [selectedStepId]);
 
   const [logState, setLogState] = useState<Record<string, { content: string; offset: number; eof: boolean; loading: boolean }>>({});
+  // The log of the selected step, by step id: what the operation logged while that step ran, read whole each time.
+  const [stepLogs, setStepLogs] = useState<Record<string, { content: string; loading: boolean }>>({});
+  // Operations whose step was already chosen (by the operator, or once for them on a failure): never chosen for them again.
+  const stepPickedRef = React.useRef<Record<string, boolean>>({});
   const logStateRef = React.useRef(logState);
   useEffect(() => { logStateRef.current = logState; }, [logState]);
   const [polling, setPolling] = useState<NodeJS.Timeout | null>(null);
@@ -368,6 +373,9 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
               inFlightRef.current.add('logs:' + openId);
               void loadLogs(openId, false, true, running).finally(() => inFlightRef.current.delete('logs:' + openId));
             }
+            // The selected step's log follows too while the operation runs.
+            const stepId = selectedStepIdRef.current;
+            if (stepId && running) void loadStepLog(openId, stepId, true);
             // Refresh steps in the background (fire-and-forget) so it can't block the log stream: while the
             // operation runs, and once more after it ended, never twice at the same time.
             if ((running || !stepsFinalRef.current.has(openId)) && !inFlightRef.current.has('steps:' + openId)) {
@@ -486,8 +494,6 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
     }
   }, [open, watchCommandId, commands]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // (The Logs panel shows the operation's aggregate root log directly — no per-step auto-selection.)
-
   const loadLogs = async (id: string, reset = false, quiet = false, force = false) => {
     setLogState(prev => ({
       ...prev,
@@ -511,6 +517,52 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
         ...prev,
         [id]: { ...(prev[id] || { content: '', offset: 0, eof: false }), loading: false }
       }));
+    }
+  };
+
+  const loadStepLog = async (opId: string, stepId: string, quiet = false) => {
+    if (inFlightRef.current.has('step:' + stepId)) return;
+    inFlightRef.current.add('step:' + stepId);
+    if (!quiet) setStepLogs(prev => ({ ...prev, [stepId]: { content: prev[stepId]?.content || '', loading: true } }));
+    try {
+      const res = await getCommandLogs(opId, 0, 65536, stepId);
+      setStepLogs(prev => ({ ...prev, [stepId]: { content: res.content, loading: false } }));
+    } catch (err: any) {
+      if (!quiet) message.error(err?.message || 'Failed to load the step log');
+      setStepLogs(prev => ({ ...prev, [stepId]: { content: prev[stepId]?.content || '', loading: false } }));
+    } finally {
+      inFlightRef.current.delete('step:' + stepId);
+    }
+  };
+
+  // Show one step's log, or (null) the whole operation's again.
+  const selectStep = (opId: string, stepId: string | null) => {
+    stepPickedRef.current[opId] = true;
+    setSelectedStepId(stepId);
+    selectedStepIdRef.current = stepId;
+    if (stepId) void loadStepLog(opId, stepId);
+  };
+
+  // A failed operation opens on the step that failed, once: the reason is in that step's log.
+  useEffect(() => {
+    if (!selectedId || stepPickedRef.current[selectedId]) return;
+    const op = commands.find(c => c.id === selectedId);
+    const steps = stepMap[selectedId] || [];
+    if (!op || op.state !== 'FAILED' || steps.length === 0) return;
+    const failed = flattenLeaves(steps).find(n => n.state === 'FAILED');
+    stepPickedRef.current[selectedId] = true;
+    if (failed) {
+      setSelectedStepId(failed.key);
+      selectedStepIdRef.current = failed.key;
+      void loadStepLog(selectedId, failed.key);
+    }
+  }, [selectedId, stepMap, commands]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const download = async (opId: string, options: { step?: string; bundle?: boolean }) => {
+    try {
+      await downloadCommandLogs(opId, options);
+    } catch (err: any) {
+      message.error(err?.message || 'Failed to download the log');
     }
   };
 
@@ -569,11 +621,15 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
     const status = (selectedStatus?.id === op.id ? selectedStatus : null) || op;
     const steps = stepMap[op.id] || [];
     const running = status.state === 'RUNNING' || status.state === 'PENDING';
-    // Logs panel shows the operation's AGGREGATE log (the root command id): every step tees its
-    // output into the root as it runs, so this is the full, in-order operation log — no per-step
-    // clicking needed. The steps tree beside it is a progress display only.
+    // The Logs panel shows the whole operation (its log holds every step's output, in order) until a step is
+    // clicked in the tree: then that step's part of it, until "Full operation" is clicked.
     const logId = op.id;
     const logs = logState[logId];
+    const shownStep = selectedId === op.id && selectedStepId
+      ? flattenAll(steps).find(n => n.key === selectedStepId) || null : null;
+    const stepLog = shownStep ? stepLogs[shownStep.key] : undefined;
+    const shownContent = shownStep ? stepLog?.content : logs?.content;
+    const shownLoading = shownStep ? stepLog?.loading : logs?.loading;
     // From the row the poller keeps current: the status fetched when the operation was opened may predate its end.
     const pendingMerge = op.state === 'SUCCEEDED' ? waitingForMerge(op) : null;
     const notices = op.state === 'SUCCEEDED' ? operationNotices(op) : [];
@@ -638,7 +694,8 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
               <Tree
                 className="bgops-steps"
                 defaultExpandAll
-                selectable={false}
+                selectedKeys={shownStep ? [shownStep.key] : []}
+                onSelect={(keys) => selectStep(op.id, keys.length ? String(keys[0]) : null)}
                 treeData={stepToTreeData(steps, isCancelledState(op.state))}
               />
             ) : (
@@ -650,13 +707,41 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 8 }}>
               <Space size={6} style={{ minWidth: 0 }}>
                 <Typography.Text strong>Logs</Typography.Text>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>— full operation</Typography.Text>
+                <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, maxWidth: 360 }}
+                  title={shownStep ? shownStep.message : undefined}>
+                  — {shownStep ? `step: ${shownStep.message}` : 'full operation'}
+                </Typography.Text>
+                {shownStep && (
+                  <Button size="small" type="link" style={{ padding: 0 }} onClick={() => selectStep(op.id, null)}>
+                    Full operation
+                  </Button>
+                )}
               </Space>
               <Space>
-                <Button size="small" onClick={() => { logPinnedRef.current[logId] = true; loadLogs(logId, true); }}>Refresh</Button>
-                <Button size="small" onClick={() => loadLogs(logId, false)} disabled={logs?.eof} loading={logs?.loading}>
-                  {logs?.eof ? 'End' : 'Load more'}
-                </Button>
+                {shownStep ? (
+                  <Button size="small" loading={stepLog?.loading} onClick={() => loadStepLog(op.id, shownStep.key)}>Refresh</Button>
+                ) : (
+                  <>
+                    <Button size="small" onClick={() => { logPinnedRef.current[logId] = true; loadLogs(logId, true); }}>Refresh</Button>
+                    <Button size="small" onClick={() => loadLogs(logId, false)} disabled={logs?.eof} loading={logs?.loading}>
+                      {logs?.eof ? 'End' : 'Load more'}
+                    </Button>
+                  </>
+                )}
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      ...(shownStep ? [{ key: 'step', label: 'This step (.log)' }] : []),
+                      { key: 'full', label: 'Full operation (.log)' },
+                      { key: 'bundle', label: 'Everything: one log per step and a summary (.zip)' },
+                    ],
+                    onClick: ({ key }) => void download(op.id, key === 'bundle' ? { bundle: true }
+                      : key === 'step' && shownStep ? { step: shownStep.key } : {}),
+                  }}
+                >
+                  <Button size="small">Download</Button>
+                </Dropdown>
               </Space>
             </div>
             <div
@@ -664,7 +749,10 @@ const BackgroundOperationsModal: React.FC<BackgroundOperationsModalProps> = ({ o
               onScroll={handleLogScroll(logId)}
               style={{ background: '#0d1117', color: '#c9d1d9', padding: 10, borderRadius: 6, flex: 1, minHeight: 200, maxHeight: '50vh', overflow: 'auto', fontFamily: 'var(--mono)', whiteSpace: 'pre-wrap', fontSize: 12 }}
             >
-              {logs?.content ? formatLogContent(logs.content) : (logs?.loading ? 'Loading…' : (running ? 'Waiting for output…' : 'No logs yet.'))}
+              {shownContent ? formatLogContent(collapseHeartbeats(shownContent))
+                : (shownLoading ? 'Loading…' : (shownStep
+                  ? (shownStep.state === 'PENDING' ? 'This step has not run yet.' : 'This step logged nothing.')
+                  : (running ? 'Waiting for output…' : 'No logs yet.')))}
             </div>
           </div>
         </div>

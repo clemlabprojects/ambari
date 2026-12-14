@@ -474,10 +474,15 @@ class CommandServiceTrinoRangerRepositoryStepTest {
     }
 
     /** The command log is written asynchronously; waits for a line to show up. */
+    /**
+     * Waits for a line in the log of a step as the operations window shows it: what its operation ({@code <id>} of
+     * {@code <id>-step}) logged while the step ran.
+     */
     private String awaitLog(String commandId, String expected) throws InterruptedException {
         String content = "";
+        String operation = commandId.endsWith("-step") ? commandId.substring(0, commandId.length() - 5) : commandId;
         for (int i = 0; i < 200; i++) {
-            content = CommandLogService.get(view.context).read(commandId, 0, 1 << 16).content;
+            content = CommandLogService.get(view.context).readStep(operation, commandId);
             if (content.contains(expected)) return content;
             Thread.sleep(25);
         }

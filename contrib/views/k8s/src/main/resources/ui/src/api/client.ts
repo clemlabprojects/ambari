@@ -1157,14 +1157,45 @@ export async function listCommands(limit = 10, offset = 0) {
   return response.json() as Promise<CommandStatus[]>;
 }
 
-export async function getCommandLogs(id: string, offset = 0, limit = 65536) {
+/**
+ * A part of an operation's log, from `offset`; or, with `step`, the whole log of that step of the operation (what the
+ * operation logged while the step ran).
+ */
+export async function getCommandLogs(id: string, offset = 0, limit = 65536, step?: string) {
   const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+  if (step) params.set('step', step);
   const response = await apiFetch(`${API_BASE_URL}/commands/${id}/logs?${params.toString()}`, {
     credentials: 'include',
     cache: 'no-store'
   });
   if (!response.ok) throw new Error(`Logs failed: ${response.status}`);
   return response.json() as Promise<{ content: string; nextOffset: number; eof: boolean; size: number }>;
+}
+
+/**
+ * Saves the log of an operation as a file: the whole operation, one of its steps (`step`), or with `bundle` an archive
+ * holding the operation's log, one log per step and a summary of the steps. The server names the file.
+ */
+export async function downloadCommandLogs(id: string, options: { step?: string; bundle?: boolean } = {}): Promise<void> {
+  const path = options.bundle ? 'logs/bundle' : 'logs/download';
+  const params = new URLSearchParams();
+  if (options.step && !options.bundle) params.set('step', options.step);
+  const query = params.toString();
+  const response = await apiFetch(`${API_BASE_URL}/commands/${id}/${path}${query ? `?${query}` : ''}`, {
+    credentials: 'include',
+    cache: 'no-store'
+  });
+  if (!response.ok) throw new Error(`Download failed: ${response.status}`);
+  const named = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '');
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = named ? named[1] : (options.bundle ? 'kdps-operation.zip' : 'kdps-operation.log');
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
 }
 
 export async function listChildCommands(id: string) {
