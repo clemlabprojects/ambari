@@ -360,6 +360,12 @@ public class StackServiceDef {
     public Map<String, Object> ldapGroupProvider;
 
     /**
+     * Ranger UserSync reads users and groups from the security profile's directory (see
+     * {@code RangerUserSyncDirectory}): {@code enabledValue}, the chart value that switches UserSync on.
+     */
+    public Map<String, Object> rangerUserSync;
+
+    /**
      * Post-deploy steps the operator can run again from the release's row on the Releases page,
      * e.g. {@code {"key":"om-ranger-tagsync","label":"Re-register Ranger TagSync source",
      * "endpoint":"actions/om-ranger-tagsync"}}. An entry may ask the operator to confirm first with

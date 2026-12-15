@@ -9126,6 +9126,7 @@ public class CommandService {
         }
         applySecurityOverrides(securityCfg, params);
         checkGroupDirectory(request, securityCfg, resolvedSecurityProfile, params);
+        checkRangerUserSync(request, securityCfg, resolvedSecurityProfile, params);
 
         // External-service credential routing — when the operator declared external
         // service targets in service.json#externalServiceTargets, for each entry
@@ -12691,6 +12692,7 @@ public class CommandService {
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
                     // What the install will add for the groups, without writing its Secret: refusals come here first.
                     applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, false);
+                    applyRangerUserSync(childParams, namespace, releaseName, valuesMap, overrideProperties, id, false);
 
                     appendCommandLog(id, "Dry-run main release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeat = startHeartbeat(id, () -> {
@@ -12733,6 +12735,7 @@ public class CommandService {
                     addReleaseImageOverrides(childParams, repoId, valuesMap, overrideProperties, child.getType());
 
                     applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
+                    applyRangerUserSync(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
                     applyCoordinatorHttpGuard(childParams, namespace, releaseName, valuesMap, overrideProperties, id);
                     appendCommandLog(id, "Installing release: " + releaseName + " chart=" + chartName + " version=" + version + " repoId=" + repoId);
                     ScheduledFuture<?> heartbeatDeploy = startHeartbeat(id, () -> {
@@ -12853,6 +12856,7 @@ public class CommandService {
                     // A GitOps release is recorded by its commit: before it, KDPS lists no release to uninstall.
                     boolean firstGitOpsRelease = releases().find(namespace, releaseName) == null;
                     applyGroupDirectory(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
+                    applyRangerUserSync(childParams, namespace, releaseName, valuesMap, overrideProperties, id, true);
                     FluxGitOpsBackend.CommitResult commit;
                     // From the write of the Secret of the directory for groups to the commit: a first release whose
                     // step fails in between leaves nothing in Git and no release to uninstall, so that Secret (bind
@@ -23510,6 +23514,22 @@ public class CommandService {
                 values, overrides, groupProviderStore(request.getNamespace()), false);
     }
 
+    /**
+     * Before anything changes on the platform: a Ranger release with UserSync on whose security profile gives no
+     * directory to read users from is refused now ({@link RangerUserSyncDirectory#apply} as a dry run), rather than
+     * after its database, keytab and certificate steps. The install step checks again, with the profile as it is then.
+     */
+    private void checkRangerUserSync(HelmDeployRequest request, SecurityConfigDTO cfg, String profileName,
+                                     Map<String, Object> params) {
+        StackServiceDef def = definitionOrNull(request.getServiceKey());
+        if (def == null || def.rangerUserSync == null) return;
+        Map<String, Object> values = new LinkedHashMap<>(request.getValues() == null ? Map.of() : request.getValues());
+        Map<String, String> overrides = plannedReleaseOverrides(params);
+        RangerUserSyncDirectory.apply(def.rangerUserSync, GroupDirectoryProvider.select(cfg, profileName), profileName,
+                request.getNamespace(), request.getReleaseName(), values, overrides,
+                groupProviderStore(request.getNamespace()), false);
+    }
+
     private StackServiceDef definitionOrNull(String serviceKey) {
         if (serviceKey == null || serviceKey.isBlank()) return null;
         try {
@@ -23543,6 +23563,32 @@ public class CommandService {
                 kubernetesService.deleteSecret(namespace, name);
             }
         };
+    }
+
+    /**
+     * Before the chart is installed or committed: the directory Ranger UserSync reads users and groups from, as the
+     * release's security profile now gives it (see {@link RangerUserSyncDirectory}), read from the profile at this
+     * moment so the bind password is never kept with the operation. The Secret is written only when {@code write}.
+     */
+    void applyRangerUserSync(Map<String, Object> childParams, String namespace, String releaseName,
+                             Map<String, Object> values, Map<String, String> overrides, String stepId, boolean write) {
+        StackServiceDef def = definitionOrNull(stringValue(childParams.get("serviceKey")));
+        if (def == null || def.rangerUserSync == null) return;
+        if (!RangerUserSyncDirectory.enabled(def.rangerUserSync, values, overrides)) return;
+        String profileName = stringValue(childParams.get("securityProfile"));
+        SecurityConfigDTO cfg = profileName.isBlank() ? null : loadSecurityConfig(profileName);
+        if (!profileName.isBlank() && cfg == null) {
+            throw new IllegalStateException("The security profile '" + profileName + "' of this deploy no longer"
+                    + " exists (step: " + (write ? "install or commit" : "dry run") + " of the release). Restore it"
+                    + " and resume the operation, or deploy again with another profile.");
+        }
+        RangerUserSyncDirectory.Outcome outcome = RangerUserSyncDirectory.apply(def.rangerUserSync,
+                GroupDirectoryProvider.select(cfg, profileName), profileName, namespace, releaseName, values, overrides,
+                groupProviderStore(namespace), write);
+        if (write && outcome.note() != null) {
+            appendCommandLog(stepId, outcome.note());
+            LOG.info("{}/{}: Ranger UserSync: {}", namespace, releaseName, outcome.note());
+        }
     }
 
     /** The plain sentence the release page and the step log show for a release without a source of groups. */
