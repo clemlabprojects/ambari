@@ -676,21 +676,26 @@ public class CommandUtils {
      * {@code rdns}). Inside Kubernetes the pod resolver rewrites external service
      * hostnames to {@code *.svc.cluster.local} names, which would otherwise produce a
      * bogus Kerberos SPN realm and break SPNEGO against backends like HiveServer2.
-     * Keys already present in {@code [libdefaults]} are forced to {@code false}; missing
-     * keys are inserted; a missing section is prepended.
+     * It also forces Kerberos over TCP ({@code udp_preference_limit = 1}): a KDC's answer that
+     * carries a ticket is often larger than one packet, and container networks (the user-mode
+     * network of OpenShift Local among them) drop the fragments of a UDP reply, so a login from a
+     * pod times out ("Receive timed out") while the same login on a host works. Every KDC serves
+     * TCP on port 88. Keys already present in {@code [libdefaults]} are forced to these values;
+     * missing keys are inserted; a missing section is prepended.
      */
     static String hardenKrb5ForInCluster(String content) {
         if (content == null || content.isBlank()) {
-            return "[libdefaults]\n    dns_canonicalize_hostname = false\n    rdns = false\n";
+            return "[libdefaults]\n    dns_canonicalize_hostname = false\n    rdns = false\n    udp_preference_limit = 1\n";
         }
         List<String> out = new ArrayList<>();
-        boolean inLib = false, sawLib = false, canonSet = false, rdnsSet = false;
+        boolean inLib = false, sawLib = false, canonSet = false, rdnsSet = false, udpSet = false;
         for (String line : content.split("\n", -1)) {
             String t = line.trim();
             boolean header = t.startsWith("[") && t.endsWith("]");
             if (inLib && header) {
                 if (!canonSet) out.add("    dns_canonicalize_hostname = false");
                 if (!rdnsSet)  out.add("    rdns = false");
+                if (!udpSet)   out.add("    udp_preference_limit = 1");
                 inLib = false;
             }
             if (header && t.equalsIgnoreCase("[libdefaults]")) {
@@ -703,16 +708,19 @@ public class CommandUtils {
                 String key = t.substring(0, t.indexOf('=')).trim().toLowerCase();
                 if (key.equals("dns_canonicalize_hostname")) { out.add("    dns_canonicalize_hostname = false"); canonSet = true; continue; }
                 if (key.equals("rdns"))                       { out.add("    rdns = false");                       rdnsSet = true;  continue; }
+                if (key.equals("udp_preference_limit"))       { out.add("    udp_preference_limit = 1");           udpSet = true;   continue; }
             }
             out.add(line);
         }
         if (inLib) {
             if (!canonSet) out.add("    dns_canonicalize_hostname = false");
             if (!rdnsSet)  out.add("    rdns = false");
+            if (!udpSet)   out.add("    udp_preference_limit = 1");
         }
         if (!sawLib) {
             List<String> pre = new ArrayList<>(Arrays.asList(
-                    "[libdefaults]", "    dns_canonicalize_hostname = false", "    rdns = false"));
+                    "[libdefaults]", "    dns_canonicalize_hostname = false", "    rdns = false",
+                    "    udp_preference_limit = 1"));
             pre.addAll(out);
             out = pre;
         }

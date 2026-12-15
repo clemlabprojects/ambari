@@ -126,4 +126,21 @@ class CommandUtilsKrb5Test {
         assertEquals(1, count(twice, "dns_canonicalize_hostname"));
         assertEquals(1, count(twice, "rdns ="));
     }
+
+    @Test
+    void kerberosIsForcedOverTcp() {
+        // A pod's UDP login timed out on OpenShift Local: the KDC's answer carrying the ticket came in fragments the
+        // container network dropped. Ambari's krb5.conf said udp_preference_limit = 0 (UDP first).
+        String in = "[libdefaults]\n   default_realm = X\n   udp_preference_limit = 0\n[realms]\n  X = { kdc = k }\n";
+        String out = CommandUtils.hardenKrb5ForInCluster(in);
+        assertTrue(out.contains("udp_preference_limit = 1"), out);
+        assertFalse(out.contains("udp_preference_limit = 0"), out);
+        assertEquals(1, count(out, "udp_preference_limit"), "not duplicated");
+        assertTrue(out.indexOf("udp_preference_limit") < out.indexOf("[realms]"), "stays in [libdefaults]");
+
+        String without = CommandUtils.hardenKrb5ForInCluster("[libdefaults]\n   default_realm = X\n");
+        assertTrue(without.contains("udp_preference_limit = 1"), without);
+        assertTrue(CommandUtils.hardenKrb5ForInCluster("").contains("udp_preference_limit = 1"));
+        assertTrue(CommandUtils.hardenKrb5ForInCluster("[realms]\n  X = { kdc = k }\n").contains("udp_preference_limit = 1"));
+    }
 }
