@@ -10348,7 +10348,10 @@ public class CommandService {
                 // The same toggle governs creation: provisioning without creation attaches the
                 // release to a catalog the operator already owns.
                 pp.put("_createCatalog", "true");
-                pp.put("catalogName", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.warehouse")));
+                // No catalog name: the step is planned only when KDPS creates the catalog, which is then named after the
+                // release and namespace, as the chart's warehouse is. The warehouse field is for creation off, and the
+                // "Polaris installed by KDPS" picker fills it with that Polaris's own catalog ('lakehouse'): taken
+                // here, it attached the release to that catalog while Trino looked for its own.
                 pp.put("s3Endpoint", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.s3Endpoint")));
                 pp.put("s3Region", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.s3Region")));
                 pp.put("s3AccessKeyId", stringValue(ConfigResolutionService.getByDottedPath(fvPolaris, "icebergCatalog.s3AccessKey")));
