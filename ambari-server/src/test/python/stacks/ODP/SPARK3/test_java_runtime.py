@@ -195,8 +195,12 @@ class TestSparkJavaRuntime(unittest.TestCase):
         self.assertLess(names.index("SPARK3_JAVA_CONFIG"), names.index("SPARK3"))
         group = groups[names.index("SPARK3_JAVA_CONFIG")]
         self.assertEqual("UPGRADE", group.findtext("direction"))
-        for stage in group.findall("execute-stage"):
-          task_id = stage.find("task").get("id")
+        # The express pack also runs the other SPARK3_CLIENT configure tasks here (an express upgrade skips client
+        # pre-upgrade tasks): only the two Java home defaults are checked, and both must be there.
+        task_ids = [stage.find("task").get("id") for stage in group.findall("execute-stage")]
+        java_home_defaults = [t for t in task_ids if t.endswith("_yarn_java_home_defaults")]
+        self.assertEqual(["spark3_yarn_java_home_defaults", "spark3_thrift_yarn_java_home_defaults"], java_home_defaults)
+        for task_id in java_home_defaults:
           definition = definitions.find(".//service[@name='SPARK3']/component[@name='SPARK3_CLIENT']/changes/definition[@id='" + task_id + "']")
           self.assertIsNotNone(definition)
           self.assertEqual(2, len(definition.findall("set")))
