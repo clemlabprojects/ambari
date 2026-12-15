@@ -19568,10 +19568,59 @@ public class CommandService {
     /**
      * A Polaris release KDPS installed, as another release's Iceberg catalog reaches it: its address inside the
      * cluster, its realm, the credentials of its bootstrap principal ({@code root}, from the release's own Secret) and,
-     * when it authorizes with Ranger, its Ranger service.
+     * when it authorizes with Ranger, its Ranger service. Its namespace and Service name find the address the Ambari
+     * server calls it at when the Ambari server runs outside the cluster.
      */
     record KdpsPolaris(String restUri, String managementUri, String realm, String adminClientId,
-                       String adminClientSecret, String rangerServiceName) {}
+                       String adminClientSecret, String rangerServiceName, String namespace, String serviceName) {}
+
+    /** A call on the Polaris administrator API, made with the client {@link #callKdpsPolaris} prepared. */
+    @FunctionalInterface
+    interface PolarisCall<T> {
+        T apply(PolarisProvisioningService polaris) throws Exception;
+    }
+
+    /**
+     * Makes the Ambari server's administrator calls to a Polaris release KDPS installed. From inside the cluster (Ambari
+     * itself deployed on it) they go to the release's Service. From outside, where the Service name does not resolve,
+     * they go to the address the release is published at, its OpenShift Route or Ingress, trusting the CAs every KDPS
+     * release trusts (the Ambari Internal CA that signs KDPS ingress certificates among them). The in-cluster address
+     * stays the one the request records and the release is configured with.
+     *
+     * @throws IllegalStateException when the Ambari server runs outside the cluster and nothing publishes the release
+     */
+    private <T> T callKdpsPolaris(KdpsPolaris polaris, PolarisProvisioningService.Request req, PolarisCall<T> call)
+            throws Exception {
+        java.net.http.HttpClient.Builder http = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(java.time.Duration.ofSeconds(15));
+        if (!kubernetesService.isAmbariInsideCluster()) {
+            String base = kubernetesService.externalBaseUrlOfService(polaris.namespace(), polaris.serviceName());
+            if (base == null) {
+                throw new IllegalStateException(PolarisProvisioningService.notPublishedMessage(polaris.namespace(),
+                        polaris.serviceName()));
+            }
+            String unresolvable = PolarisProvisioningService.unresolvableMessage(polaris.namespace(),
+                    polaris.serviceName(), base);
+            if (unresolvable != null) {
+                throw new IllegalStateException(unresolvable);
+            }
+            if (base.regionMatches(true, 0, "https:", 0, 6)) {
+                TlsPolicy tls = TlsPolicy.verifying(newTrustBundleService().assemble(List.of()).certs(),
+                        "Polaris release " + polaris.namespace() + "/" + polaris.serviceName());
+                http.sslContext(tls.sslContext(java.net.URI.create(base).getHost()));
+            }
+            req.callRestUri = base + "/api/catalog";
+            req.callManagementUri = base + "/api/management/v1";
+            LOG.info("Polaris release {}/{}: the Ambari server runs outside the cluster and calls it at {}.",
+                    polaris.namespace(), polaris.serviceName(), base);
+        }
+        try {
+            return call.apply(new PolarisProvisioningService(http.build()));
+        } finally {
+            req.callRestUri = null;
+            req.callManagementUri = null;
+        }
+    }
 
     /**
      * Resolves {@code <namespace>/<release>}, or the release's Service name ({@code <release>.<namespace>.svc...}), to the
@@ -19628,7 +19677,7 @@ public class CommandService {
             if (rangerService.isBlank()) rangerService = release + "-" + namespace;
         }
         return new KdpsPolaris(base + "/api/catalog", base + "/api/management/v1", realm, clientId.trim(),
-                clientSecret.trim(), rangerService);
+                clientSecret.trim(), rangerService, namespace, fullname);
     }
 
     /**
@@ -19827,6 +19876,8 @@ public class CommandService {
                     AmbariActionClient.toAuthHeaders(childParams.get("_callerHeaders")));
             res = polarisAccessThroughAmbari(ambari, req, releaseName, held.get("client_secret"));
             res.bucketCreated = bucketCreated;
+        } else if (kdpsPolaris != null) {
+            res = callKdpsPolaris(kdpsPolaris, req, polaris -> polaris.ensure(req));
         } else {
             res = svc.ensure(req);
         }
@@ -20444,9 +20495,10 @@ public class CommandService {
             // On a Polaris release KDPS installed, its own bootstrap principal takes the access back; that release may be
             // gone already, and then there is nothing left to take back on it.
             String polarisReleaseRef = ann.get(POLARIS_ANN_RELEASE);
+            KdpsPolaris kdpsPolaris = null;
             if (polarisReleaseRef != null && !polarisReleaseRef.isBlank()) {
                 try {
-                    KdpsPolaris kdpsPolaris = kdpsPolaris(polarisReleaseRef);
+                    kdpsPolaris = kdpsPolaris(polarisReleaseRef);
                     req.restUri = kdpsPolaris.restUri();
                     req.managementUri = kdpsPolaris.managementUri();
                     req.realm = kdpsPolaris.realm();
@@ -20490,7 +20542,10 @@ public class CommandService {
                 java.net.http.HttpClient httpClient = java.net.http.HttpClient.newBuilder()
                         .connectTimeout(java.time.Duration.ofSeconds(15))
                         .build();
-                res = new PolarisProvisioningService(httpClient).revoke(req, "catalog".equals(cleanupMode));
+                boolean dropCatalog = "catalog".equals(cleanupMode);
+                res = kdpsPolaris != null
+                        ? callKdpsPolaris(kdpsPolaris, req, polaris -> polaris.revoke(req, dropCatalog))
+                        : new PolarisProvisioningService(httpClient).revoke(req, dropCatalog);
             }
             deleteSecretQuietly(namespace, secretName);
 

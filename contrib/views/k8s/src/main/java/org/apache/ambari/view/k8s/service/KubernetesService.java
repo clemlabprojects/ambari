@@ -5300,6 +5300,46 @@ public class KubernetesService {
         }
     }
 
+    /** Whether the Ambari server runs in a pod of a Kubernetes cluster, where in-cluster Service names resolve. */
+    public boolean isAmbariInsideCluster() {
+        return isRunningInsideKubernetes();
+    }
+
+    /**
+     * The address a Service is published at outside the cluster: an admitted OpenShift Route to it, else an Ingress rule
+     * whose backend is it. Scheme and host only ({@code https://polaris.example.com}): a Route or rule with a path
+     * prefix still routes the paths under it.
+     *
+     * @return the address, or {@code null} when no Route or Ingress publishes the Service
+     */
+    public String externalBaseUrlOfService(String namespace, String serviceName) {
+        Objects.requireNonNull(namespace, "namespace");
+        Objects.requireNonNull(serviceName, "serviceName");
+        for (Map<String, Object> route : listRoutes(namespace)) {
+            String host = str(route.get("host"));
+            if (serviceName.equals(route.get("service")) && Boolean.TRUE.equals(route.get("admitted"))
+                    && host != null && !host.isBlank()) {
+                String tls = str(route.get("tls"));
+                return (tls != null && !tls.isBlank() ? "https://" : "http://") + host;
+            }
+        }
+        checkConfiguration();
+        for (var ingress : client.network().v1().ingresses().inNamespace(namespace).list().getItems()) {
+            if (ingress.getSpec() == null || ingress.getSpec().getRules() == null) continue;
+            for (var rule : ingress.getSpec().getRules()) {
+                if (rule.getHost() == null || rule.getHost().isBlank() || rule.getHttp() == null
+                        || rule.getHttp().getPaths() == null) continue;
+                boolean toService = rule.getHttp().getPaths().stream().anyMatch(p -> p.getBackend() != null
+                        && p.getBackend().getService() != null && serviceName.equals(p.getBackend().getService().getName()));
+                if (!toService) continue;
+                boolean tls = ingress.getSpec().getTls() != null && ingress.getSpec().getTls().stream()
+                        .anyMatch(t -> t.getHosts() == null || t.getHosts().isEmpty() || t.getHosts().contains(rule.getHost()));
+                return (tls ? "https://" : "http://") + rule.getHost();
+            }
+        }
+        return null;
+    }
+
     private static final io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext ROUTE_RDC =
             new io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext.Builder()
                     .withGroup("route.openshift.io").withVersion("v1")

@@ -79,6 +79,8 @@ public class PolarisProvisioningService {
     public static class Request {
         public String restUri;            // <base>/api/catalog
         public String managementUri;      // <base>/api/management/v1
+        public String callRestUri;        // where the calls go when restUri does not resolve from here (the Route or
+        public String callManagementUri;  // Ingress of an in-cluster Polaris); null: restUri and managementUri themselves
         public String realm;
         public String realmHeaderName;    // only sent when the server requires it
         public boolean realmHeaderRequired;
@@ -256,7 +258,7 @@ public class PolarisProvisioningService {
                 + "&client_id=" + enc(req.adminClientId)
                 + "&client_secret=" + enc(req.adminClientSecret)
                 + "&scope=PRINCIPAL_ROLE:ALL";
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(req.restUri + "/v1/oauth/tokens"))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(restBase(req) + "/v1/oauth/tokens"))
                 .timeout(TIMEOUT)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(body));
@@ -323,7 +325,7 @@ public class PolarisProvisioningService {
                     + "&client_id=" + enc(req.currentClientId)
                     + "&client_secret=" + enc(req.currentClientSecret)
                     + "&scope=PRINCIPAL_ROLE:ALL";
-            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(req.restUri + "/v1/oauth/tokens"))
+            HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(restBase(req) + "/v1/oauth/tokens"))
                     .timeout(TIMEOUT)
                     .header("Content-Type", "application/x-www-form-urlencoded")
                     .POST(HttpRequest.BodyPublishers.ofString(body));
@@ -512,7 +514,7 @@ public class PolarisProvisioningService {
 
     private HttpResponse<String> send(Request req, String token, String method, String path, String body)
             throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(req.managementUri + path))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(managementBase(req) + path))
                 .timeout(TIMEOUT)
                 .header("Authorization", "Bearer " + token)
                 .header("Content-Type", "application/json")
@@ -575,6 +577,40 @@ public class PolarisProvisioningService {
         StringBuilder sb = new StringBuilder();
         for (byte x : b) sb.append(String.format("%02x", x));
         return sb.toString();
+    }
+
+    private static String restBase(Request req) {
+        return req.callRestUri != null && !req.callRestUri.isBlank() ? req.callRestUri : req.restUri;
+    }
+
+    private static String managementBase(Request req) {
+        return req.callManagementUri != null && !req.callManagementUri.isBlank() ? req.callManagementUri : req.managementUri;
+    }
+
+    /**
+     * What an operator is told when the Ambari server runs outside the cluster and nothing publishes a Polaris release
+     * KDPS installed: the install wizard says it on Chart Settings, the deploy step if it gets that far.
+     */
+    public static String notPublishedMessage(String namespace, String serviceName) {
+        return "The Ambari server runs outside the Kubernetes cluster and the Polaris release " + namespace + "/"
+                + serviceName + " has no Ingress or Route to reach it through. Turn on the ingress of that Polaris"
+                + " release, or pick another one.";
+    }
+
+    /**
+     * Why the Ambari server cannot call a Polaris release at the address it is published at ({@code https://host}), or
+     * {@code null} when that address resolves from here.
+     */
+    public static String unresolvableMessage(String namespace, String serviceName, String publishedUrl) {
+        String host = URI.create(publishedUrl).getHost();
+        try {
+            java.net.InetAddress.getByName(host);
+            return null;
+        } catch (java.net.UnknownHostException e) {
+            return "The Polaris release " + namespace + "/" + serviceName + " is published at " + publishedUrl
+                    + ", but " + host + " does not resolve from the Ambari server. Add it to the DNS the Ambari server"
+                    + " uses (or to its /etc/hosts), pointing at the cluster's ingress or router.";
+        }
     }
 
     /** Credential payload for the Kubernetes Secret the chart mounts. */

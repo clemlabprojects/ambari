@@ -104,4 +104,42 @@ class PolarisProvisioningServiceTest {
         assertEquals("AK", withS3.get("access_key"));
         assertEquals("csec", withS3.get("client_secret"));
     }
+
+    @Test
+    void callsGoToThePublishedAddressWhileTheRecordedOneStaysInsideTheCluster() throws Exception {
+        // An Ambari server outside the cluster reaches a Polaris release KDPS installed at its Route or Ingress: the
+        // Service name the release is configured with does not resolve there.
+        java.util.List<String> paths = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            paths.add(exchange.getRequestURI().getPath());
+            exchange.sendResponseHeaders(401, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            PolarisProvisioningService.Request req = new PolarisProvisioningService.Request();
+            req.restUri = "http://polaris.polaris-ns.svc.cluster.local:8181/api/catalog";
+            req.managementUri = "http://polaris.polaris-ns.svc.cluster.local:8181/api/management/v1";
+            String local = "http://127.0.0.1:" + server.getAddress().getPort();
+            req.callRestUri = local + "/api/catalog";
+            req.callManagementUri = local + "/api/management/v1";
+            req.realm = "POLARIS";
+            req.adminClientId = "root";
+            req.adminClientSecret = "not-a-real-secret";
+            req.principalName = "trino-pt-trino-pt";
+            req.principalRoleName = "trino-pt-trino-pt-role";
+            req.catalogName = "trino-pt-trino-pt";
+            req.catalogRoleName = "content-admin";
+            PolarisProvisioningService svc = new PolarisProvisioningService(java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(5)).build());
+            Exception refused = assertThrows(Exception.class, () -> svc.ensure(req));
+            assertFalse(refused instanceof java.net.ConnectException, "went to the in-cluster address: " + refused);
+            assertTrue(paths.contains("/api/catalog/v1/oauth/tokens"), "no token call on the published address: " + paths);
+            assertEquals("http://polaris.polaris-ns.svc.cluster.local:8181/api/catalog", req.restUri);
+        } finally {
+            server.stop(0);
+        }
+    }
 }
