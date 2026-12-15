@@ -921,6 +921,18 @@ export const getKedaDiscovery = async (cluster?: string): Promise<{ present: boo
   return handleApiResponse(response);
 };
 
+/**
+ * Whether the Ambari server can reach a Polaris release KDPS installed, as the "Polaris installed by KDPS" picker names
+ * it: from outside the cluster only through its Route or Ingress. `message` says why not.
+ */
+export const getPolarisReachability = async (ref: string, cluster?: string): Promise<{
+  ambariInCluster: boolean; reachable: boolean; url?: string; message?: string;
+}> => {
+  const path = `/discovery/polaris-reachability?ref=${encodeURIComponent(ref)}`;
+  const response = await apiFetch(`${API_BASE_URL}${onCluster(path, cluster)}`, { credentials: 'include' });
+  return handleApiResponse(response);
+};
+
 export const getViewSettings = async (): Promise<any> => {
   const response = await apiFetch(`${API_BASE_URL}/configurations/settings`, { credentials: 'include' });
   if (!response.ok) {

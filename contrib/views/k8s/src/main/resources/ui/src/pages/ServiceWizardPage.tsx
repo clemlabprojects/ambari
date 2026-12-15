@@ -26,7 +26,7 @@ import { serverMessage } from '../utils/serverMessage';
 import { GITOPS_LAYOUT, submittedDeployment, wizardMode } from '../utils/deploymentModes';
 import yaml from 'yaml';
 
-import { previewGitOpsProfile, previewPlatformGrants, getPlatformGrantsGroups, getRecordedOptions, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster } from '../api/client';
+import { previewGitOpsProfile, previewPlatformGrants, getPlatformGrantsGroups, getRecordedOptions, type GitOpsPreview, getStackService, getStackConfigs, submitHelmDeploy, getHelmRepos, getSecurityConfig, type SecurityProfiles, getReleaseValues, getReleaseTlsState, getContexts, getResolvedContext, getContextAdvice, type PlatformContext, type ResolvedContext, listTruststores, type TruststoreSummary, listKubernetesClusters, type KubernetesCluster, getPolarisReachability } from '../api/client';
 import { TargetClusterContext } from '../context/TargetClusterContext';
 import { CANCELLED, confirmingProtectedCluster } from '../components/common/protectedCluster';
 import type { HelmRepo } from '../types';
@@ -65,6 +65,9 @@ import { useClusterStatus } from '../context/ClusterStatusContext';
 import { autoEnableFields, planContextAutoEnable } from '../utils/contextAutoEnable';
 import { useViewedCluster } from '../context/ViewedClusterContext';
 import { focusFirstFieldInError } from '../utils/fieldsInError';
+
+/** The Trino form field that picks a Polaris release KDPS installed for the Iceberg catalog. */
+const POLARIS_RELEASE_FIELD = 'icebergCatalog.polarisRelease';
 
 const { Text } = Typography;
 
@@ -889,11 +892,30 @@ const ServiceWizardPage: React.FC = () => {
   // The form's own rules only show once a field is touched, and the steps do not validate the form: a field that must
   // be filled in unless another one is (JupyterHub's allowed groups, without which nobody can sign in) is checked
   // here, on what the wizard holds. True when the deploy may go ahead; otherwise each error is shown.
+  // A Polaris release KDPS installed, picked for the Iceberg catalog, that the Ambari server cannot reach (it runs outside
+  // the cluster and nothing publishes that Polaris): the field is refused on Chart Settings, with the reason, before any
+  // operation starts. Unknown (the check failed) is not refused: the deploy step checks again.
+  const pickedPolarisRaw = getAtStr(installValues, POLARIS_RELEASE_FIELD);
+  const pickedPolaris = String((pickedPolarisRaw && typeof pickedPolarisRaw === 'object'
+    ? (pickedPolarisRaw as any).value : pickedPolarisRaw) ?? '').trim();
+  const icebergOn = getAtStr(installValues, 'icebergCatalog.enabled') === true;
+  const [polarisErrors, setPolarisErrors] = useState<Record<string, string>>({});
+  React.useEffect(() => {
+    if (!pickedPolaris || !icebergOn) { setPolarisErrors({}); return; }
+    let cancelled = false;
+    getPolarisReachability(pickedPolaris, targetCluster)
+      .then((r) => { if (!cancelled) setPolarisErrors(r.reachable ? {} : {
+        [POLARIS_RELEASE_FIELD]: r.message || `The Ambari server cannot reach the Polaris release ${pickedPolaris}.` }); })
+      .catch(() => { if (!cancelled) setPolarisErrors({}); });
+    return () => { cancelled = true; };
+  }, [pickedPolaris, icebergOn, targetCluster]);
+
   const formRulesPass = (): boolean => {
     const form = Array.isArray(def?.form) ? def.form : undefined;
     // Checks that turn a Chart Settings field red once Next was clicked there (see chartStepDefinition).
     setChartNextTried(true);
-    const fieldErrors = Object.values(hiveWriteErrors(def, resolvedSel as any, installValues));
+    const fieldErrors = [...Object.values(hiveWriteErrors(def, resolvedSel as any, installValues)),
+      ...Object.values(polarisErrors)];
     const errors = [...requiredFieldErrors(form, installValues, platform),
       ...requiredUnlessAnyErrors(form, installValues, platform), ...fieldErrors];
     errors.forEach(error => message.error(error, 10));
@@ -1229,7 +1251,8 @@ const ServiceWizardPage: React.FC = () => {
   // once Next was clicked on the step, a field its checks refuse is red with the reason.
   const typedPolarisUri = getAtStr(installValues, 'icebergCatalog.restUri');
   const hiveErrors = hiveWriteErrors(def, resolvedSel as any, installValues);
-  const hiveErrorKey = JSON.stringify(chartNextTried ? hiveErrors : {});
+  const chartErrors = { ...hiveErrors, ...polarisErrors };
+  const hiveErrorKey = JSON.stringify(chartNextTried ? chartErrors : {});
   // Said under the box as soon as it is ticked: no warehouse location named, so no location right will be given.
   const hiveWarnings = hiveWriteWarnings(def, resolvedSel as any, installValues);
   const hiveWarningKey = JSON.stringify(hiveWarnings);
@@ -1243,7 +1266,7 @@ const ServiceWizardPage: React.FC = () => {
     const locked = withFieldWarnings(withFieldErrors(withLockedOnLocks(withApplicabilityLocks(
       withConfigurationRightLocks(base?.form, {
         canConfigure: !!permissions?.canConfigure, rangerAdminStored: !!resolvedSel?.rangerAdminStored }),
-      resolvedSel as any, installValues), chosenProfileName, chosenProfile), chartNextTried ? hiveErrors : {}),
+      resolvedSel as any, installValues), chosenProfileName, chosenProfile), chartNextTried ? chartErrors : {}),
       hiveWarnings);
     return locked === base?.form ? base : { ...base, form: locked };
     // eslint-disable-next-line react-hooks/exhaustive-deps

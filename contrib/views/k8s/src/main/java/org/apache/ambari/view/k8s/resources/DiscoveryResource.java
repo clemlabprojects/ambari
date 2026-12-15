@@ -341,6 +341,49 @@ public class DiscoveryResource {
     }
 
     /**
+     * Whether the Ambari server can reach a Polaris release KDPS installed, named as the install wizard's picker gives it
+     * ({@code <service>.<namespace>.svc[.cluster.local]}) or as {@code <namespace>/<release>}: always from inside the
+     * cluster; from outside only through a Route or Ingress that publishes its Service. The wizard asks when leaving
+     * Chart Settings, so a deploy that would stop at the Polaris step is not started.
+     */
+    @GET
+    @Path("/polaris-reachability")
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response polarisReachability(@QueryParam("ref") String ref) {
+        String[] service = polarisServiceOf(ref);
+        if (service == null) {
+            return Response.status(Response.Status.BAD_REQUEST).entity(Collections.singletonMap("error",
+                    "'" + ref + "' names no Polaris Service (<service>.<namespace>.svc or <namespace>/<release>).")).build();
+        }
+        try {
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            boolean inCluster = kubernetesService.isAmbariInsideCluster();
+            out.put("ambariInCluster", inCluster);
+            String url = inCluster ? null : kubernetesService.externalBaseUrlOfService(service[0], service[1]);
+            String refusal = inCluster ? null : url == null
+                    ? org.apache.ambari.view.k8s.service.PolarisProvisioningService.notPublishedMessage(service[0], service[1])
+                    : org.apache.ambari.view.k8s.service.PolarisProvisioningService.unresolvableMessage(service[0], service[1], url);
+            out.put("reachable", refusal == null);
+            if (url != null) out.put("url", url);
+            if (refusal != null) out.put("message", refusal);
+            return Response.ok(out).build();
+        } catch (Exception e) {
+            LOG.error("Failed to check how the Ambari server reaches Polaris {}", ref, e);
+            return Response.serverError().entity(Collections.singletonMap("error", e.getMessage())).build();
+        }
+    }
+
+    /** {@code [namespace, service]} of a Polaris reference, or {@code null} when it is not one. */
+    static String[] polarisServiceOf(String ref) {
+        String r = ref == null ? "" : ref.trim();
+        java.util.regex.Matcher host = java.util.regex.Pattern.compile("^([^./]+)\\.([^./]+)\\.svc(\\..*)?(:\\d+)?$").matcher(r);
+        if (host.matches()) return new String[] { host.group(2), host.group(1) };
+        String[] parts = r.split("/", 2);
+        String dns1123 = "[a-z0-9]([-a-z0-9]*[a-z0-9])?";
+        return parts.length == 2 && parts[0].matches(dns1123) && parts[1].matches(dns1123) ? parts : null;
+    }
+
+    /**
      * Discover cert-manager.io ClusterIssuer / Issuer resources. Returns ready issuers
      * (status.conditions[type=Ready,status=True]) by default; pass {@code ?includeNotReady=true}
      * to surface all of them with their status. Form fields of type
