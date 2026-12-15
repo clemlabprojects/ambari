@@ -271,6 +271,94 @@ class CommandServiceOidcAudiencePlanTest {
         assertEquals(List.of(), paramsOf(step(rootId, CommandType.OIDC_REGISTER_CLIENT)).get("oidcAudiences"));
     }
 
+    // A release calling a KDPS Trino with the person's own token, named by its form only (no token sidecar).
+    // Resync and Refresh security profile send the release's values and no form: they cannot tell whether it calls
+    // one, so the client keeps the audiences an earlier deploy set.
+
+    /** What the wizard sends for such a release: the Trino it calls, in "OIDC" authentication. */
+    private static final Map<String, Object> NAMES_TRINO = Map.of("ui_trino_host", TRINO_HOST, "ui_trino_auth_mode", "oidc");
+
+    /** The deployed values of such a release: the Trino it calls, under a key of its own chart. */
+    private static final Map<String, Object> DEPLOYED_TRINO_USER = Map.of("app", Map.of("trinoHost", TRINO_HOST));
+
+    private void trinoRequiring(String audience) {
+        trinoRelease("bi-trino");
+        when(k8s.getHelmReleaseValues(NS, "bi-trino"))
+                .thenReturn(Map.of("global", Map.of("security", Map.of("auth", Map.of("oidc",
+                        Map.of("jwt", Map.of("requiredAudience", audience)))))));
+    }
+
+    private Map<String, Object> registration(String rootId) {
+        return paramsOf(step(rootId, CommandType.OIDC_REGISTER_CLIENT));
+    }
+
+    @Test
+    void aWizardDeployNamingAKdpsTrinoInOidcModeSetsThatTrinosAudience() {
+        profile("sso", oidc("internal", null));
+        trinoRequiring("bi-trino-analytics");
+
+        String rootId = plan("ZZTESTTRINOUSER", "sso", NAMES_TRINO);
+
+        assertEquals(List.of("bi-trino-analytics"), registration(rootId).get("oidcAudiences"));
+    }
+
+    @Test
+    void aResyncOrSecurityRefreshWithoutTheFormKeepsTheTrinoAudienceTheClientHas() throws InterruptedException {
+        profile("sso", oidc("internal", null));
+        trinoRequiring("bi-trino-analytics");
+
+        String rootId = plan("ZZTESTTRINOUSER", "sso", Map.of(), DEPLOYED_TRINO_USER);
+
+        assertFalse(registration(rootId).containsKey("oidcAudiences"),
+                "no audience list: an empty one would remove the Trino audience and Trino would refuse every call");
+        String log = awaitLog(rootId, "keeps the token audiences it has");
+        assertTrue(log.contains("does not say which Trino, if any, the release calls"), log);
+    }
+
+    @Test
+    void aDeployWhoseFormNoLongerNamesATrinoKeepsTheAudienceTheClientHas() {
+        profile("sso", oidc("internal", null));
+
+        String rootId = plan("ZZTESTTRINOUSER", "sso", Map.of("ui_trino_host", " ", "ui_trino_auth_mode", "oidc"));
+
+        assertFalse(registration(rootId).containsKey("oidcAudiences"));
+    }
+
+    @Test
+    void aDeployNamingTheTrinoWithAnotherAuthenticationRemovesTheTrinoAudience() {
+        profile("sso", oidc("internal", null));
+
+        String rootId = plan("ZZTESTTRINOUSER", "sso", Map.of("ui_trino_host", TRINO_HOST, "ui_trino_auth_mode", "ldap"));
+
+        assertEquals(List.of(), registration(rootId).get("oidcAudiences"),
+                "the form says the release calls that Trino without a token: the list is known");
+    }
+
+    @Test
+    void aServiceCheckingTheAudienceThatCallsATrinoKeepsBothAudiencesOnResync() {
+        profile("sso", oidc("internal", null));
+        trinoRequiring("bi-trino-analytics");
+        String clientId = rel + "-" + NS;
+
+        String wizard = plan("ZZTESTJWTAUDIENCETRINOUSER", "sso", NAMES_TRINO);
+        assertEquals(List.of(clientId, "bi-trino-analytics"), registration(wizard).get("oidcAudiences"));
+
+        String resync = plan("ZZTESTJWTAUDIENCETRINOUSER", "sso", Map.of(), DEPLOYED_TRINO_USER);
+        assertFalse(registration(resync).containsKey("oidcAudiences"),
+                "[" + clientId + "] alone would replace the list and drop the Trino audience");
+        assertEquals(clientId, overrides(resync).get(AUDIENCE_PATH), "the service still requires its own audience");
+    }
+
+    @Test
+    void aServiceCheckingTheAudienceWhoseFormCannotNameATrinoGetsExactlyItsOwnOnResync() {
+        profile("sso", oidc("internal", null));
+
+        String rootId = plan("ZZTESTJWTAUDIENCE", "sso", Map.of(), Map.of("app", Map.of("replicas", 2)));
+
+        assertEquals(List.of(rel + "-" + NS), registration(rootId).get("oidcAudiences"),
+                "no deploy of it can name a Trino, and its values run no sidecar: the list is complete");
+    }
+
     @Test
     void theTrinoConnectionIsReadFromTheDatasourceFileTheWizardWrites() {
         assertArrayEquals(new String[] {TRINO_HOST, "kdps_file_jwt"},

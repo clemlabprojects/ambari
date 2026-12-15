@@ -1,0 +1,21 @@
+{
+  "label": "ZZ Test JWT audience and Trino user (checks the audience of the JWTs it accepts, and its form names a KDPS Trino it calls, NOT in catalog.json)",
+  "chart": "example/zz-test-jwt-audience-trino-user",
+  "version": "0.0.1",
+  "form": [
+    { "name": "ui_trino_host", "label": "Trino Coordinator", "type": "string" },
+    { "name": "ui_trino_auth_mode", "label": "Trino authentication", "type": "string" }
+  ],
+  "oidc": [
+    {
+      "key": "query",
+      "clientIdTemplate": "{{releaseName}}-{{namespace}}",
+      "secretNameTemplate": "{{releaseName}}-oidc-client",
+      "redirectUriTemplate": "https://query.example.org/oauth2/callback",
+      "jwtAudiencePath": "global.security.auth.oidc.jwt.requiredAudience",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "enabled": true
+    }
+  ]
+}

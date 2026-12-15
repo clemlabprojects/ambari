@@ -36,7 +36,6 @@ OIDC_REGISTER_CLIENT
     publicClient = false
     standardFlowEnabled = true
     implicitFlowEnabled = false
-    oidcAudiences = []
 OIDC_CREATE_SECRET
     oidcClientId = superset-analytics
     oidcSecretName = superset-oidc-client

@@ -1,0 +1,20 @@
+{
+  "label": "ZZ Test Trino user (its form names the KDPS Trino it calls with a user's own OIDC token, no token sidecar, NOT in catalog.json)",
+  "chart": "example/zz-test-trino-user",
+  "version": "0.0.1",
+  "form": [
+    { "name": "ui_trino_host", "label": "Trino Coordinator", "type": "string" },
+    { "name": "ui_trino_auth_mode", "label": "Trino authentication", "type": "string" }
+  ],
+  "oidc": [
+    {
+      "key": "user",
+      "clientIdTemplate": "{{releaseName}}-{{namespace}}",
+      "secretNameTemplate": "{{releaseName}}-oidc-client",
+      "redirectUriTemplate": "https://user.example.org/oauth/callback",
+      "publicClient": false,
+      "standardFlowEnabled": true,
+      "enabled": true
+    }
+  ]
+}

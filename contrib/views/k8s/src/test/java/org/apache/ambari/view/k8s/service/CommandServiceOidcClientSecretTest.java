@@ -399,6 +399,21 @@ class CommandServiceOidcClientSecretTest {
     }
 
     @Test
+    void aRegistrationPlanningAnEmptyListRemovesTheAudiencesTheClientHas() throws Exception {
+        keycloakContext();
+        clientExists = true;
+        currentMappers = "[{\"id\":\"m1\",\"name\":\"audience trino-analytics\",\"protocol\":\"openid-connect\","
+                + "\"protocolMapper\":\"oidc-audience-mapper\",\"config\":{\"included.custom.audience\":\"trino-analytics\"}}]";
+
+        String step = runRegistrationStep(Map.of("oidcAudiences", List.of()));
+
+        CommandStatusEntity st = view.dataStore.find(CommandStatusEntity.class, step + "-status");
+        assertEquals(CommandState.SUCCEEDED.name(), st.getState(), st.getMessage());
+        assertTrue(keycloakRequests.stream().anyMatch(r -> r.startsWith("DELETE ") && r.endsWith("/m1")),
+                "an empty list is a decision, so only a deploy that knows the audiences plans one: " + keycloakRequests);
+    }
+
+    @Test
     void aSecretAnEarlierVersionEncryptedWithoutTheMasterKeyIsEncryptedAgainOnStartWithoutBeingRead()
             throws Exception {
         PerUserViewContext upgraded = new PerUserViewContext("oidc-legacy", workDir.resolve("upgraded"));

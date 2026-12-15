@@ -2350,6 +2350,7 @@ public class CommandService {
      * @param securityProfile the name of that profile; may be null
      * @param logId           the operation whose log says what was planned
      * @param deploy          the deploy request the audiences are planned from; null for a re-registration
+     * @param serviceDef      the service's definition, whose form tells whether the deploy can name a Trino
      * @return what the chart wiring needs, or null when the entry is disabled
      * @throws IllegalArgumentException when the redirect URI keeps a variable no value was found for: registered
      *                                  as it is, it would replace the working redirect URI of the client in Keycloak
@@ -2366,7 +2367,8 @@ public class CommandService {
                                                 SecurityConfigDTO securityCfg,
                                                 String securityProfile,
                                                 String logId,
-                                                HelmDeployRequest deploy) {
+                                                HelmDeployRequest deploy,
+                                                StackServiceDef serviceDef) {
         if (!isEntryEnabled(entry.get("enabled"))) {
             LOG.info("Skipping disabled OIDC entry {}", entry.getOrDefault("key", index));
             return null;
@@ -2432,14 +2434,14 @@ public class CommandService {
                 // The audiences the client's access tokens carry (see oidcTokenAudiences); null keeps the
                 // ones the client already has.
                 List<String> audiences = oidcTokenAudiences(entry, clientId, deploy.getFormValues(),
-                        deploy.getValues());
+                        deploy.getValues(), serviceDef);
                 if (audiences != null) {
                     extraOidcParams.put("oidcAudiences", audiences);
                 } else {
-                    appendCommandLog(logId, "KDPS cannot tell which audience the Trino this release connects to"
-                            + " with its OIDC service token requires (it is not a KDPS release, or the deploy"
-                            + " does not name it): the OIDC client " + clientId + " keeps the token audiences"
-                            + " it has. That Trino must accept them, or its JWT authenticator refuses the token.");
+                    appendCommandLog(logId, "The OIDC client " + clientId + " keeps the token audiences it has:"
+                            + " this deploy does not say which Trino, if any, the release calls with an OIDC token,"
+                            + " or that Trino is not a KDPS release, so KDPS cannot tell which audience it requires."
+                            + " That Trino must accept them, or its JWT authenticator refuses the token.");
                 }
                 // The releases already calling this service with their own token (Superset's Trino
                 // connection) were registered before it checked this audience: their clients get it before
@@ -2732,7 +2734,7 @@ public class CommandService {
             idx++;
             if (planOidcEntrySteps(rootCommand, childCommandIds, rootParams, entry, idx, releaseName, namespace,
                     oidcRealm, templateVars, securityCfg, releaseMetadata.getSecurityProfile(), commandId,
-                    null) != null) {
+                    null, serviceDefinition) != null) {
                 stepsAdded = true;
             }
         }
@@ -10217,7 +10219,7 @@ public class CommandService {
                     oidcIdx++;
                     PlannedOidcEntry planned = planOidcEntrySteps(rootCommand, childCommands, params, entry, oidcIdx,
                             request.getReleaseName(), request.getNamespace(), oidcRealm, oidcTemplateVars,
-                            securityCfg, resolvedSecurityProfile, id, request);
+                            securityCfg, resolvedSecurityProfile, id, request, oidcServiceDef);
                     if (planned == null) {
                         continue;
                     }
@@ -17708,6 +17710,8 @@ public class CommandService {
 
     /** The clemlab-trino chart value naming the audience its JWT authenticator requires. */
     static final String TRINO_JWT_AUDIENCE_PATH = "global.security.auth.oidc.jwt.requiredAudience";
+    /** The form-only field naming the KDPS Trino a release calls (its coordinator's host:port). */
+    static final String TRINO_HOST_FIELD = "ui_trino_host";
     /** The Superset chart value that runs the sidecar refreshing its OIDC service token for Trino. */
     static final String TRINO_JWT_SIDECAR_PATH = "trinoJwt.enabled";
     /** The Superset chart file (under {@code extraConfigs}) holding the Trino database connection. */
@@ -17767,22 +17771,31 @@ public class CommandService {
      *       values still hold while they run the token sidecar. Null when the Trino is not a KDPS release, or
      *       the values run the sidecar but do not say for which Trino: KDPS cannot tell what it requires, and
      *       dropping an audience the client has would break the connection.</li>
+     *   <li>Null as well when the deploy names no Trino and the values run no sidecar, for a service whose form has
+     *       a Trino field ({@link #TRINO_HOST_FIELD}): that field is form-only, so a deploy without the form (Resync,
+     *       Refresh security profile) does not say whether the release calls one with a user's token.</li>
      * </ul>
+     * A list replaces the client's audiences, an empty one removes them all; null keeps them.
+     *
+     * @param serviceDef the definition of the deployed service, whose form tells whether it can name a Trino
      */
     List<String> oidcTokenAudiences(Map<String, Object> entry, String clientId, Map<String, Object> formValues,
-                                    Map<String, Object> values) {
+                                    Map<String, Object> values, StackServiceDef serviceDef) {
         List<String> audiences = new ArrayList<>();
         if (jwtAudiencePath(entry) != null && clientId != null && !clientId.isBlank()) {
             audiences.add(clientId);
         }
         Map<String, Object> fv = formValues == null ? Collections.emptyMap() : formValues;
-        String trinoHost = stringValue(ConfigResolutionService.getByDottedPath(fv, "ui_trino_host"));
+        String trinoHost = stringValue(ConfigResolutionService.getByDottedPath(fv, TRINO_HOST_FIELD));
         if (!trinoHost.isBlank()) {
             String trinoAuthMode = stringValue(ConfigResolutionService.getByDottedPath(fv, "ui_trino_auth_mode"));
             if (!"oidc".equalsIgnoreCase(trinoAuthMode.trim())) return audiences;
         } else {
             Map<String, Object> v = values == null ? Collections.emptyMap() : values;
-            if (!asBoolean(ConfigResolutionService.getByDottedPath(v, TRINO_JWT_SIDECAR_PATH), false)) return audiences;
+            if (!asBoolean(ConfigResolutionService.getByDottedPath(v, TRINO_JWT_SIDECAR_PATH), false)) {
+                boolean formCanNameTrino = serviceDef == null || findFormField(serviceDef.form, TRINO_HOST_FIELD) != null;
+                return formCanNameTrino ? null : audiences;
+            }
             String[] connection = trinoJwtConnection(v);
             if (connection == null) return null;
             if (!"kdps_file_jwt".equals(connection[1])) return audiences;
