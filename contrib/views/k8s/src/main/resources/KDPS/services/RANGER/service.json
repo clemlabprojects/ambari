@@ -2,8 +2,8 @@
   "label": "Ranger",
   "chart": "ranger",
   "secretName": "registry-credentials",
-  "version": "0.1.4",
-  "requiredChartVersion": ">=0.1.4",
+  "version": "0.1.5",
+  "requiredChartVersion": ">=0.1.5",
   "description": "Apache Ranger for KDPS services: Admin (policies, UI, REST), UserSync, TagSync and KMS. KDPS services authenticate to it with two-way SSL; its policies can be synced with the platform context's Ranger.",
   "releaseNameValues": [
     "fullnameOverride"
