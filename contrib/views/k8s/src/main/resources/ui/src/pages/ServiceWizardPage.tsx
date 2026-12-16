@@ -35,7 +35,7 @@ import ConfigurationStep from '../components/wizard/ConfigurationStep';
 import ReviewStep from '../components/wizard/ReviewStep';
 import { deepMerge, getAtStr, setAtStr } from '../components/ServiceInstallationModal/bindings';
 import { hiveWriteErrors, hiveWriteWarnings, withFieldErrors, withFieldWarnings } from '../components/ServiceInstallationModal/hiveWarehouse';
-import { lockedOnFields, withLockedOnLocks } from '../components/ServiceInstallationModal/groupsFromDirectory';
+import { lockedOnFields, userSyncDirectoryErrors, withLockedOnLocks } from '../components/ServiceInstallationModal/groupsFromDirectory';
 import { seedFieldsFromRelease } from '../components/ServiceInstallationModal/seedFromRelease';
 import { inapplicableOptions, recordedOptionFields, seedRecordedOptions, withApplicabilityLocks, withConfigurationRightLocks } from '../components/ServiceInstallationModal/recordedOptions';
 import { PermissionsContext } from '../context/PermissionsContext';
@@ -914,7 +914,10 @@ const ServiceWizardPage: React.FC = () => {
     const form = Array.isArray(def?.form) ? def.form : undefined;
     // Checks that turn a Chart Settings field red once Next was clicked there (see chartStepDefinition).
     setChartNextTried(true);
+    const profileNameNow: string | undefined = (installValues as any)?.securityProfile || undefined;
+    const profileNow = profileNameNow ? (securityProfiles?.profiles as any)?.[profileNameNow] : undefined;
     const fieldErrors = [...Object.values(hiveWriteErrors(def, resolvedSel as any, installValues)),
+      ...Object.values(userSyncDirectoryErrors(def, installValues, profileNameNow, profileNow)),
       ...Object.values(polarisErrors)];
     const errors = [...requiredFieldErrors(form, installValues, platform),
       ...requiredUnlessAnyErrors(form, installValues, platform), ...fieldErrors];
@@ -1251,7 +1254,9 @@ const ServiceWizardPage: React.FC = () => {
   // once Next was clicked on the step, a field its checks refuse is red with the reason.
   const typedPolarisUri = getAtStr(installValues, 'icebergCatalog.restUri');
   const hiveErrors = hiveWriteErrors(def, resolvedSel as any, installValues);
-  const chartErrors = { ...hiveErrors, ...polarisErrors };
+  const chartErrors = { ...hiveErrors, ...polarisErrors,
+    ...userSyncDirectoryErrors(def, installValues, (installValues as any)?.securityProfile || undefined,
+      (installValues as any)?.securityProfile ? (securityProfiles?.profiles as any)?.[(installValues as any).securityProfile] : undefined) };
   const hiveErrorKey = JSON.stringify(chartNextTried ? chartErrors : {});
   // Said under the box as soon as it is ticked: no warehouse location named, so no location right will be given.
   const hiveWarnings = hiveWriteWarnings(def, resolvedSel as any, installValues);

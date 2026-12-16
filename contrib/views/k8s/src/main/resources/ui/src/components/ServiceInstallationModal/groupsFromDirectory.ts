@@ -103,3 +103,25 @@ export function lockedOnFields(fields: any[] | undefined, profileName: string | 
   walk(fields || []);
   return out;
 }
+
+/**
+ * Ranger UserSync reads users and groups from the same directory (`rangerUserSync` in service.json, RangerUserSyncDirectory
+ * on the server): with UserSync on and a security profile that gives none, the server refuses the deploy. Said on the
+ * UserSync field when leaving Chart Settings, with the server's words, before any operation starts.
+ */
+export function userSyncDirectoryErrors(def: any, values: any, profileName: string | undefined,
+  profile: ProfileForGroups | null | undefined): Record<string, string> {
+  const spec = def?.rangerUserSync;
+  if (!spec) return {};
+  const field = String(spec.enabledValue || 'usersync.enabled');
+  const nested = field.split('.').reduce((o: any, k: string) => (o == null ? undefined : o[k]), values);
+  const on = nested !== undefined ? nested : values?.[field];
+  if (on !== true && String(on).toLowerCase() !== 'true') return {};
+  if (groupDirectoryOf(profile)) return {};
+  return {
+    [field]: `UserSync is on, but the security profile${profileName ? ` '${profileName}'` : ''} gives no directory to`
+      + " read users and groups from: fill its 'Directory for groups', or tick 'Same directory as sign-in' on an LDAP"
+      + " profile (General Info step, or 'Upgrade – General' in Upgrade / Config, Security Profile), or turn UserSync"
+      + ' off.',
+  };
+}
