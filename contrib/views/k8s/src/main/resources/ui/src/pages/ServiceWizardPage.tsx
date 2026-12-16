@@ -313,7 +313,9 @@ const ServiceWizardPage: React.FC = () => {
                   serviceName: k.serviceName || '',
                   secretName,
                   keyNameInSecret: k.keyNameInSecret || 'service.keytab',
-                  mountPath: k.mountPath || '/etc/security/keytabs'
+                  mountPath: k.mountPath || '/etc/security/keytabs',
+                  // the chart value that pins the principal the keytab is issued for (e.g. Ranger's audit login)
+                  ...(k.principalValuePath ? { principalValuePath: k.principalValuePath } : {})
                 };
               });
               initial.kerberos = kerberosObj;

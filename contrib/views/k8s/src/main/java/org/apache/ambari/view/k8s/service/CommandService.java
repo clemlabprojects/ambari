@@ -1372,9 +1372,36 @@ public class CommandService {
                     secretName,
                     keyNameInSecret,
                     resolveStringValue(kerberosEntry.get("mountPath"), "/etc/security/keytabs"),
-                    resolveStringValue(kerberosEntry.get("principalValuePath"), "")));
+                    principalValuePath(kerberosEntry, request.getServiceKey())));
         }
         return planned;
+    }
+
+    /**
+     * The chart value that pins an entry's principal: the entry's own {@code principalValuePath}, else the one of the
+     * service definition's entry of the same key. The wizard sends the entries from its form, which did not carry it,
+     * so the principal was never pinned (a chart that requires it, Ranger's audit login, then refused to render).
+     */
+    String principalValuePath(Map<String, Object> kerberosEntry, String serviceKey) {
+        Object given = kerberosEntry.get("principalValuePath");
+        if (given != null && !String.valueOf(given).isBlank()) return String.valueOf(given).trim();
+        StackServiceDef def = definitionOrNull(serviceKey);
+        return principalValuePathFrom(kerberosEntry, def == null ? null : def.kerberos);
+    }
+
+    /** {@link #principalValuePath(Map, String)} against the definition's entries. */
+    static String principalValuePathFrom(Map<String, Object> kerberosEntry, List<Map<String, Object>> definitionEntries) {
+        Object given = kerberosEntry.get("principalValuePath");
+        if (given != null && !String.valueOf(given).isBlank()) return String.valueOf(given).trim();
+        Object key = kerberosEntry.get("key");
+        if (key == null || definitionEntries == null) return "";
+        for (Map<String, Object> entry : definitionEntries) {
+            if (entry != null && String.valueOf(key).equals(String.valueOf(entry.get("key")))) {
+                Object path = entry.get("principalValuePath");
+                return path == null ? "" : String.valueOf(path).trim();
+            }
+        }
+        return "";
     }
 
     /**
