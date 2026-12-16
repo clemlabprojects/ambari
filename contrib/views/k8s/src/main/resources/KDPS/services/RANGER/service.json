@@ -890,59 +890,63 @@
           "help": "Copies Atlas classifications to Ranger's tag service, for tag-based policies."
         },
         {
-          "name": "tagsync.atlasRest.enabled",
-          "label": "From Atlas (REST)",
-          "type": "boolean",
-          "defaultValue": true,
+          "name": "tagsyncSource",
+          "label": "TagSync source",
+          "type": "group",
           "condition": {
             "field": "tagsync.enabled",
-            "value": true
-          }
-        },
-        {
-          "name": "tagsync.atlasRest.endpoint",
-          "label": "Atlas URL",
-          "type": "string",
-          "defaultValue": "",
-          "placeholder": "https://atlas.example.com:21443",
-          "condition": {
-            "field": "tagsync.atlasRest.enabled",
             "value": true
           },
-          "required": true
-        },
-        {
-          "name": "tagsync.atlasRest.username",
-          "label": "Atlas user",
-          "type": "string",
-          "defaultValue": "",
-          "condition": {
-            "field": "tagsync.atlasRest.enabled",
-            "value": true
-          }
-        },
-        {
-          "name": "tagsync.atlasRest.password",
-          "label": "Atlas password",
-          "type": "password",
-          "sensitive": true,
-          "omitWhenBlank": true,
-          "condition": {
-            "field": "tagsync.atlasRest.enabled",
-            "value": true
-          }
-        },
-        {
-          "name": "tagsync.serviceMapping",
-          "label": "Atlas cluster to Ranger service mapping",
-          "type": "string",
-          "defaultValue": "",
-          "omitWhenBlank": true,
-          "placeholder": "clemlabtest,hive,clemlabtest_hive",
-          "condition": {
-            "field": "tagsync.enabled",
-            "value": true
-          }
+          "_comment": "A group, so the Atlas fields (the URL is required) are checked only while TagSync is on: the wizard skips the fields of a group whose condition is not met.",
+          "fields": [
+            {
+              "name": "tagsync.atlasRest.enabled",
+              "label": "From Atlas (REST)",
+              "type": "boolean",
+              "defaultValue": true
+            },
+            {
+              "name": "tagsync.atlasRest.endpoint",
+              "label": "Atlas URL",
+              "type": "string",
+              "defaultValue": "",
+              "placeholder": "https://atlas.example.com:21443",
+              "condition": {
+                "field": "tagsync.atlasRest.enabled",
+                "value": true
+              },
+              "required": true
+            },
+            {
+              "name": "tagsync.atlasRest.username",
+              "label": "Atlas user",
+              "type": "string",
+              "defaultValue": "",
+              "condition": {
+                "field": "tagsync.atlasRest.enabled",
+                "value": true
+              }
+            },
+            {
+              "name": "tagsync.atlasRest.password",
+              "label": "Atlas password",
+              "type": "password",
+              "sensitive": true,
+              "omitWhenBlank": true,
+              "condition": {
+                "field": "tagsync.atlasRest.enabled",
+                "value": true
+              }
+            },
+            {
+              "name": "tagsync.serviceMapping",
+              "label": "Atlas cluster to Ranger service mapping",
+              "type": "string",
+              "defaultValue": "",
+              "omitWhenBlank": true,
+              "placeholder": "mycluster,hive,mycluster_hive"
+            }
+          ]
         },
         {
           "name": "kms.enabled",
