@@ -1284,7 +1284,7 @@ public class Configuration {
       examples = { "jupyterhub,trino,superset-dashboard,oma-ing",
           "jupyterhub,trino,superset-dashboard,oma-ing,trino-coordinator,trino-worker" })
   public static final ConfigurationProperty<String> KERBEROS_ADHOC_KEYTAB_HEADLESS_SERVICE_NAMES = new ConfigurationProperty<>(
-      "kerberos.adhoc.keytab.headless.service.names", "jupyterhub,trino,superset-dashboard,oma-ing,polaris");
+      "kerberos.adhoc.keytab.headless.service.names", "jupyterhub,trino,superset-dashboard,oma-ing,polaris,ranger");
 
   /**
    * The directory of the KDPS add-ons whose definitions name further services of
