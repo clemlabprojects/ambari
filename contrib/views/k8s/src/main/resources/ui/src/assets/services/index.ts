@@ -4,6 +4,8 @@ import sqlAssistantIcon from './sql-assistant.svg';
 import openmetadataIcon from './openmetadata.svg';
 // Apache Polaris brandmark, from the Polaris site (apache/polaris site/static/favicons/favicon.svg, Apache-2.0).
 import polarisIcon from './polaris.svg';
+// Apache Ranger mark, from the Ranger Admin webapp of the ODP packages (apidocs/ranger-logo.svg, Apache-2.0), lettering removed.
+import rangerIcon from './ranger.svg';
 import genericIcon from './generic.svg';
 import { API_BASE_URL } from '../../api/client';
 
@@ -13,6 +15,7 @@ export const SERVICE_ICONS: Record<string, string> = {
   'SQL-ASSISTANT': sqlAssistantIcon,
   OPENMETADATA: openmetadataIcon,
   POLARIS: polarisIcon,
+  RANGER: rangerIcon,
 };
 
 /** Generic logo for any service the catalog knows nothing about (e.g. a custom drop-in chart). */

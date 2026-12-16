@@ -21,6 +21,7 @@ jest.mock('../superset.svg', () => 'superset.svg');
 jest.mock('../sql-assistant.svg', () => 'sql-assistant.svg');
 jest.mock('../openmetadata.svg', () => 'openmetadata.svg');
 jest.mock('../polaris.svg', () => 'polaris.svg');
+jest.mock('../ranger.svg', () => 'ranger.svg');
 jest.mock('../generic.svg', () => 'generic.svg');
 
 import { serviceIcon, SERVICE_ICONS, DEFAULT_SERVICE_ICON } from '../index';
@@ -34,6 +35,8 @@ describe('serviceIcon', () => {
   it('gives Polaris its own logo', () => {
     expect(serviceIcon('POLARIS')).toBe(SERVICE_ICONS.POLARIS);
     expect(SERVICE_ICONS.POLARIS).not.toBe(DEFAULT_SERVICE_ICON);
+    expect(serviceIcon('RANGER')).toBe(SERVICE_ICONS.RANGER);
+    expect(SERVICE_ICONS.RANGER).not.toBe(DEFAULT_SERVICE_ICON);
   });
 
   it('asks the backend for the icon of an add-on that ships one', () => {
