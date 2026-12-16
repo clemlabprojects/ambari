@@ -276,6 +276,16 @@ TARBALL_MAP = {
     "dirs": (f"/tmp/spark3/spark3-{STACK_NAME_PATTERN}-hive-archive.tar.gz",
              f"/{STACK_NAME_PATTERN}/apps/{STACK_VERSION_PATTERN}/spark3/spark3-{STACK_NAME_PATTERN}-hive-archive.tar.gz"),
     "service": "SPARK3"
+  },
+  "spark4": {
+    "dirs": (f"/tmp/spark4/spark4-{STACK_NAME_PATTERN}-yarn-archive.tar.gz",
+             f"/{STACK_NAME_PATTERN}/apps/{STACK_VERSION_PATTERN}/spark4/spark4-{STACK_NAME_PATTERN}-yarn-archive.tar.gz"),
+    "service": "SPARK4"
+  },
+  "spark4hive": {
+    "dirs": (f"/tmp/spark4/spark4-{STACK_NAME_PATTERN}-hive-archive.tar.gz",
+             f"/{STACK_NAME_PATTERN}/apps/{STACK_VERSION_PATTERN}/spark4/spark4-{STACK_NAME_PATTERN}-hive-archive.tar.gz"),
+    "service": "SPARK4"
   }
 }
 
@@ -293,7 +303,9 @@ SERVICE_TO_CONFIG_MAP = {
   "spark2": "spark2-env",
   "spark2hive": "spark2-env",
   "spark3": "spark3-env",
-  "spark3hive": "spark3-env"
+  "spark3hive": "spark3-env",
+  "spark4": "spark4-env",
+  "spark4hive": "spark4-env"
 }
 
 def get_sysprep_skip_copy_tarballs_hdfs():

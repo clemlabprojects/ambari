@@ -944,6 +944,22 @@ class YARNRecommender(service_advisor.ServiceAdvisor):
         auxNames.remove('spark3_shuffle')
         putYarnProperty('yarn.nodemanager.aux-services', ",".join(auxNames))
 
+    # Spark 4 has its own shuffle service in the NodeManagers, next to the ones of Spark 2 and Spark 3
+    if 'yarn.nodemanager.aux-services' in services["configurations"]["yarn-site"]["properties"]:
+      auxServices = configurations.get("yarn-site", {}).get("properties", {}).get('yarn.nodemanager.aux-services',
+          services["configurations"]["yarn-site"]["properties"]["yarn.nodemanager.aux-services"])
+      auxNames = [name.strip() for name in auxServices.split(",") if name.strip()]
+      spark4ShuffleWanted = 'SPARK4' in servicesList
+      if spark4ShuffleWanted and 'spark4_shuffle' not in auxNames:
+        # before the templated entries, which may render empty
+        position = next((index for index, name in enumerate(auxNames) if name.startswith("{{")), len(auxNames))
+        auxNames.insert(position, 'spark4_shuffle')
+        self.logger.info("ServiceAdvisor Spark4 is installed - spark4_shuffle is added")
+        putYarnProperty('yarn.nodemanager.aux-services', ",".join(auxNames))
+      elif not spark4ShuffleWanted and 'spark4_shuffle' in auxNames:
+        auxNames.remove('spark4_shuffle')
+        putYarnProperty('yarn.nodemanager.aux-services', ",".join(auxNames))
+
     # Tez View requires ATS v1.5 entity-group plugin wiring for vertex/dag detail lookups.
     if 'TEZ' in servicesList:
       yarn_site = services["configurations"].get("yarn-site", {})

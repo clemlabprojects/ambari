@@ -1,0 +1,35 @@
+{
+  "name": "default",
+  "description": "default quick links configuration",
+  "configuration": {
+    "protocol":
+    {
+      "type":"https",
+      "checks":[
+        {
+          "property":"spark.ssl.enabled",
+          "desired":"true",
+          "site": "spark4-defaults"
+        }
+      ]
+    },
+
+    "links": [
+      {
+        "name": "spark4_history_server_ui",
+        "label": "Spark4 History Server UI",
+        "component_name": "SPARK4_JOBHISTORYSERVER",
+        "requires_user_name": "false",
+        "url": "%@://%@:%@",
+        "port":{
+          "http_property": "spark.history.ui.port",
+          "http_default_port": "18083",
+          "https_property": "spark.ssl.historyServer.port",
+          "https_default_port": "18483",
+          "regex": "^(\\d+)$",
+          "site": "spark4-defaults"
+        }
+      }
+    ]
+  }
+}

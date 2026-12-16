@@ -699,6 +699,10 @@ else:
 spark3_shuffle_enabled = "spark3_shuffle" in [service.strip() for service in str(default("/configurations/yarn-site/yarn.nodemanager.aux-services", "")).split(',')]
 spark3_shuffle_port = default("/configurations/spark3-defaults/spark.shuffle.service.port", 7338)
 
+# Spark 4 shuffle service of the NodeManagers: its port comes from the Spark 4 configuration the clients use
+spark4_shuffle_enabled = "spark4_shuffle" in [service.strip() for service in str(default("/configurations/yarn-site/yarn.nodemanager.aux-services", "")).split(',')]
+spark4_shuffle_port = default("/configurations/spark4-defaults/spark.shuffle.service.port", 7339)
+
 timeline_collector = ""
 yarn_timeline_service_version = config['configurations']['yarn-site']['yarn.timeline-service.version']
 yarn_timeline_service_versions = config['configurations']['yarn-site']['yarn.timeline-service.versions']

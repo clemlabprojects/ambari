@@ -820,6 +820,44 @@
           ]
         }
       },
+      "SPARK4": {
+        "SPARK4_CLIENT": {
+          "STACK-SELECT-PACKAGE": "spark4-client",
+          "INSTALL": [
+            "spark4-client"
+          ],
+          "PATCH": [
+            "spark4-client"
+          ],
+          "STANDARD": [
+            "spark4-client"
+          ]
+        },
+        "SPARK4_JOBHISTORYSERVER": {
+          "STACK-SELECT-PACKAGE": "spark4-historyserver",
+          "INSTALL": [
+            "spark4-historyserver"
+          ],
+          "PATCH": [
+            "spark4-historyserver"
+          ],
+          "STANDARD": [
+            "spark4-historyserver"
+          ]
+        },
+        "SPARK4_THRIFTSERVER": {
+          "STACK-SELECT-PACKAGE": "spark4-thriftserver",
+          "INSTALL": [
+            "spark4-thriftserver"
+          ],
+          "PATCH": [
+            "spark4-thriftserver"
+          ],
+          "STANDARD": [
+            "spark4-thriftserver"
+          ]
+        }
+      },
       "SPARK2": {
         "SPARK2_LIVY2_CLIENT": {
           "STACK-SELECT-PACKAGE": "spark2-livy2-client",
@@ -1184,6 +1222,12 @@
           "current_dir": "{0}/current/spark3-client/conf"
         }
       ],
+      "spark4": [
+        {
+          "conf_dir": "/etc/spark4/conf",
+          "current_dir": "{0}/current/spark4-client/conf"
+        }
+      ],
       "dbt": [
         {
           "conf_dir": "/etc/dbt/conf",
@@ -1266,6 +1310,9 @@
       },
       "SPARK3": {
         "packages": ["spark3", "livy2"]
+      },
+      "SPARK4": {
+        "packages": ["spark4"]
       },
       "SQOOP": {
         "packages": ["sqoop"]

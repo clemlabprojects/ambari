@@ -1,0 +1,62 @@
+{
+  "SPARK4": {
+    "service": [],
+    "SPARK4_JOBHISTORYSERVER": [
+      {
+        "name": "SPARK4_JOBHISTORYSERVER_PROCESS",
+        "label": "Spark4 History Server",
+        "description": "This host-level alert is triggered if the Spark4 History Server cannot be determined to be up.",
+        "interval": 1,
+        "scope": "ANY",
+        "source": {
+          "type": "WEB",
+          "uri": {
+            "http": "{{spark4-defaults/spark.history.ui.port}}",
+            "https": "{{spark4-defaults/spark.ssl.historyServer.port}}",
+            "https_property": "{{spark4-defaults/spark.ssl.enabled}}",
+            "https_property_value": "true",
+            "kerberos_keytab": "{{cluster-env/smokeuser_keytab}}",
+            "kerberos_principal": "{{cluster-env/smokeuser_principal_name}}",
+            "connection_timeout": 5.0,
+            "default_port": 18083
+          },
+          "reporting": {
+            "ok": {
+              "text": "HTTP {0} response in {2:.3f}s"
+            },
+            "warning": {
+              "text": "HTTP {0} response from {1} in {2:.3f}s ({3})"
+            },
+            "critical": {
+              "text": "Connection failed to {1} ({3})"
+            }
+          }
+        }
+      }
+    ],
+    "SPARK4_THRIFTSERVER": [
+      {
+        "name": "spark4_thriftserver_status",
+        "label": "Spark4 Thrift Server",
+        "description": "This host-level alert is triggered if the Spark4 Thrift Server cannot be determined to be up.",
+        "interval": 1,
+        "scope": "ANY",
+        "source": {
+          "type": "SCRIPT",
+          "path": "ODP/1.3/services/SPARK4/package/scripts/alerts/alert_spark4_thrift_port.py",
+          "parameters": [
+            {
+              "name": "check.command.timeout",
+              "display_name": "Command Timeout",
+              "value": 60.0,
+              "type": "NUMERIC",
+              "description": "The maximum time before check command will be killed by timeout",
+              "units": "seconds",
+              "threshold": "CRITICAL"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

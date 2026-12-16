@@ -182,6 +182,26 @@ def yarn(name=None, config_dir=None):
               mode=0o644
     )
 
+  if params.spark4_shuffle_enabled:
+    # The Spark 4 shuffle service runs in the NodeManager next to the ones of Spark 2 and Spark 3: this file, on its
+    # classpath only, gives it its own port and metrics name (see yarn.nodemanager.aux-services.spark4_shuffle.classpath)
+    Directory(os.path.join(config_dir, "spark4-shuffle"),
+              owner=params.yarn_user,
+              group=params.user_group,
+              mode=0o755
+    )
+    XmlConfig("spark-shuffle-site.xml",
+              conf_dir=os.path.join(config_dir, "spark4-shuffle"),
+              configurations={
+                "spark.shuffle.service.port": str(params.spark4_shuffle_port),
+                "spark.yarn.shuffle.service.metrics.namespace": "spark4ShuffleService"
+              },
+              configuration_attributes={},
+              owner=params.yarn_user,
+              group=params.user_group,
+              mode=0o644
+    )
+
   XmlConfig("capacity-scheduler.xml",
             conf_dir=config_dir,
             configurations=params.config['configurations']['capacity-scheduler'],
