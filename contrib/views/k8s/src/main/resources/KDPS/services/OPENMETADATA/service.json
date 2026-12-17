@@ -104,6 +104,7 @@
     {
       "comment": "Grant anyuid ONLY to the SAs whose images pin a UID/GID or run as root: the bundled OpenSearch (uses the namespace 'default' SA, hardcodes fsGroup:1000/runAsUser) and every Airflow component/job (uid 50000) — INCLUDING the migrate-database-job and create-user-job SAs (their pods run the airflow image as uid 50000 and are what apply/seed the metadata DB; miss them and the DB never migrates -> app pods hang on wait-for-airflow-migrations). The OpenMetadata server SA ('{{releaseName}}') and both postgres SAs are intentionally EXCLUDED so they keep restricted-v2 — the server pods set runAsNonRoot with no UID and need the platform to inject one, which anyuid would suppress. Airflow SA names are {{releaseName}}-airflow-<component> and need not exist yet (RBAC binds by name).",
       "scc": "anyuid",
+      "unlessFormField": "runAsUser",
       "serviceAccounts": [
         "default",
         "{{releaseName}}-airflow-scheduler",
@@ -554,8 +555,23 @@
           "path": "runAsUser",
           "skipIfVarEmpty": "runAsUserOverride",
           "from": { "type": "var", "name": "runAsUserOverride" }
+        },
+        { "path": "dependencies.airflow.uid", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "dependencies.airflow.securityContexts.pod.runAsUser", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "dependencies.airflow.securityContexts.pod.fsGroup", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "dependencies.airflow.statsd.uid", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "dependencies.airflow.statsd.securityContexts.pod.runAsUser", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "dependencies.airflow.statsd.securityContexts.pod.fsGroup", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "opensearch.podSecurityContext.runAsUser", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "opensearch.podSecurityContext.fsGroup", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        { "path": "opensearch.securityContext.runAsUser", "skipIfVarEmpty": "runAsUserOverride", "from": { "type": "var", "name": "runAsUserOverride" } },
+        {
+          "path": "opensearch.persistence.enableInitChown",
+          "value": false,
+          "skipIfVarEmpty": "runAsUserOverride"
         }
-      ]
+      ],
+      "_description": "The UID given for OpenShift runs every pod the release installs, not OpenMetadata's alone: the bundled Airflow (each component, its jobs and the pods of its Kubernetes executor), its statsd exporter and the bundled OpenSearch, which otherwise pin a UID of their own (50000, 65534, 1000) that only the anyuid SCC admits. The same number is the pods' fsGroup, which restricted-v2 also wants in the project's range; OpenSearch's init container that changes the owner of its volume as root goes, the fsGroup doing it. The two PostgreSQL charts already take the UID OpenShift assigns."
     },
     {
       "name": "external-opensearch",
@@ -1322,7 +1338,8 @@
           "name": "runAsUser",
           "label": "Run pods as a specific UID (optional)",
           "type": "number",
-          "help": "Leave blank: OpenShift picks a UID from the project's range.", "helpMore": "Set a UID only if you must pin one. It must fall inside the namespace's openshift.io/sa.scc.uid-range annotation, or admission rejects the pods."
+          "help": "Runs every pod of the release with this UID: OpenMetadata, the bundled Airflow and OpenSearch. No anyuid grant is then needed.",
+          "helpMore": "It must fall inside the project's range (annotation openshift.io/sa.scc.uid-range of the namespace), or admission rejects the pods.\nLeft blank, OpenShift picks OpenMetadata's UID from that range, but the bundled Airflow and OpenSearch keep UIDs of their own, which need the anyuid SCC: KDPS grants it when its account may, else it stops the deploy and says what the platform team can do."
         }
       ]
     },

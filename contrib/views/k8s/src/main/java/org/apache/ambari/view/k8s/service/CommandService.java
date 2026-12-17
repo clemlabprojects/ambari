@@ -7039,6 +7039,39 @@ public class CommandService {
     static final String PENDING_CREDENTIALS_PARAM = "_pendingCredentials";
 
     /**
+     * The SCC grants of a service definition ({@code openshiftScc}) a deploy needs. One that names
+     * {@code unlessFormField} is not needed when the operator filled that field in: the UID given for OpenShift
+     * ({@code runAsUser}) then runs every pod of the release, the bundled charts' included, inside the project's
+     * range, which the SCC every project has (restricted-v2) admits.
+     *
+     * @param declared   the definition's grants; may be null
+     * @param formValues the wizard's form; may be null (a redeploy without the wizard)
+     * @param values     the release's values, where a redeploy without the wizard finds what the form set under the
+     *                   same name; may be null
+     */
+    static List<Map<String, Object>> sccGrantsNeeded(List<Map<String, Object>> declared, Map<String, Object> formValues,
+                                                     Map<String, Object> values) {
+        if (declared == null || declared.isEmpty()) return List.of();
+        List<Map<String, Object>> needed = new ArrayList<>();
+        for (Map<String, Object> grant : declared) {
+            if (grant == null) continue;
+            Object field = grant.get("unlessFormField");
+            if (field != null && (filledIn(formValues, String.valueOf(field)) || filledIn(values, String.valueOf(field)))) {
+                continue;
+            }
+            needed.add(grant);
+        }
+        return needed;
+    }
+
+    private static boolean filledIn(Map<String, Object> source, String name) {
+        if (source == null) return false;
+        Object given = ConfigResolutionService.getByDottedPath(source, name);
+        if (given == null) given = source.get(name);
+        return given != null && !String.valueOf(given).isBlank();
+    }
+
+    /**
      * The Configuration step's values without those of the configurations that hold account passwords
      * ({@code "credentials": true}), which only {@link #applyGeneratedSecrets} reads.
      */
@@ -10169,10 +10202,12 @@ public class CommandService {
         if (this.kubernetesService.isOpenShiftCluster() && request.getServiceKey() != null && !request.getServiceKey().isBlank()) {
             try {
                 StackServiceDef sccDef = new StackDefinitionService(this.ctx).getServiceDefinition(request.getServiceKey());
-                if (sccDef != null && sccDef.openshiftScc != null && !sccDef.openshiftScc.isEmpty()) {
+                List<Map<String, Object>> sccNeeded = sccDef == null ? List.of()
+                        : sccGrantsNeeded(sccDef.openshiftScc, request.getFormValues(), request.getValues());
+                if (!sccNeeded.isEmpty()) {
                     List<String> sccWarnings = new ArrayList<>();
                     String sccProblem = this.kubernetesService.ensureSccGrants(request.getNamespace(),
-                            request.getReleaseName(), sccDef.openshiftScc, sccWarnings);
+                            request.getReleaseName(), sccNeeded, sccWarnings);
                     if (sccProblem != null) {
                         throw new IllegalStateException("Cannot deploy " + request.getReleaseName()
                                 + " on OpenShift — required Security Context Constraints are not granted.\n" + sccProblem);
@@ -10180,7 +10215,7 @@ public class CommandService {
                     // Admitted, but through a grant made for another release: the operator reads it in the deploy log.
                     sccWarnings.forEach(w -> appendCommandLog(id, "WARNING: " + w));
                     LOG.info("OpenShift SCC(s) {} ensured for release {} in namespace {}",
-                            sccDef.openshiftScc, request.getReleaseName(), request.getNamespace());
+                            sccNeeded, request.getReleaseName(), request.getNamespace());
                 }
             } catch (IllegalStateException ise) {
                 throw ise;
