@@ -23,7 +23,7 @@ import type { FormField, ExternalAuthTargetFormField } from '../../types/Service
 import ServiceSelect from './ServiceSelect';
 import TrinoCatalogSelect from './TrinoCatalogSelect';
 import ExternalAuthTargetField from './ExternalAuthTargetField';
-import { useIsContextLinked, useResolvedContextValue } from './ExternalAuthTargetsContext';
+import { ResolvedContextValuesContext, useIsContextLinked, useResolvedContextValue } from './ExternalAuthTargetsContext';
 import { fieldCapabilityAvailable, useCapabilities } from './capabilities';
 import { FieldSyncContext, UpgradeModeContext } from './fieldSync';
 import { monitoringFieldsFromDiscovery, parseDiscoveryChoice } from './discovery';
@@ -59,6 +59,21 @@ export function requiredByContextOf(
   return !(rule.unlessContext && unless.resolved && String(unless.value).toLowerCase() === 'true');
 }
 
+/** Whether a group holds, at any depth, a field its `requiredWhenContext` makes mandatory on the selected context. */
+export function groupHoldsRequiredByContext(
+  fields: any[] | undefined,
+  context: { resolvedFields?: Record<string, any>; kind?: string } | null | undefined,
+): boolean {
+  const resolvedOf = (key?: string) => {
+    const value = key ? context?.resolvedFields?.[key] : undefined;
+    return { value, kind: context?.kind, resolved: value != null && value !== '' };
+  };
+  return (fields || []).some((f: any) => !!f && (
+    requiredByContextOf(f.requiredWhenContext, resolvedOf(f.requiredWhenContext?.field),
+      resolvedOf(f.requiredWhenContext?.unlessContext))
+    || groupHoldsRequiredByContext(f.fields, context)));
+}
+
 const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = ({ field, upgradeMode }) => {
   const form = Form.useFormInstance();
   // antd setFieldValue/setFieldsValue do NOT fire the Form's onValuesChange, so any programmatic
@@ -72,6 +87,7 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
   const reqCtx = useResolvedContextValue(reqWhen?.field);
   const unlessCtx = useResolvedContextValue(reqWhen?.unlessContext);
   const requiredByContext = requiredByContextOf(reqWhen, reqCtx, unlessCtx);
+  const contextInfo = React.useContext(ResolvedContextValuesContext);
   const rules = [{
     required: (field as any).required || requiredByContext,
     message: requiredByContext
@@ -135,6 +151,9 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
       // instead of a Card. Used for "Advanced — usually leave blank" sections like
       // `ingressTuning` so they don't clutter the wizard but stay accessible.
       const isCollapsible = Boolean((field as any).collapsed);
+      // A field of the group the selected context makes mandatory (a keytab KDPS cannot issue) must be seen: the
+      // group then starts open.
+      const holdsRequired = isCollapsible && groupHoldsRequiredByContext((field as any).fields, contextInfo);
       const children = (field as any).fields.map((subField: FormField) => (
         <DynamicFormField key={subField.name} field={subField} />
       ));
@@ -143,6 +162,8 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
           <Collapse
             size="small"
             style={{ marginBottom: 16 }}
+            key={holdsRequired ? `${field.name}-open` : field.name}
+            defaultActiveKey={holdsRequired ? [field.name] : undefined}
             items={[{
               key: field.name,
               label: (

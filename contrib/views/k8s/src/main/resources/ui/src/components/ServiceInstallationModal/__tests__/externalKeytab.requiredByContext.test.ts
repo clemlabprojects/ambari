@@ -19,7 +19,7 @@
 // managed cluster, and holds no KDC account. With a KDC account KDPS creates the principal and its keytab, as on the
 // managed cluster.
 /* eslint-disable @typescript-eslint/no-var-requires */
-import { requiredByContextOf } from '../DynamicFormField';
+import { groupHoldsRequiredByContext, requiredByContextOf } from '../DynamicFormField';
 import { needsOneOfErrors } from '../requiredUnless';
 
 const rule = { field: 'kerberos.enabled', equals: 'true', unlessContext: 'kerberos.kdcAccount' };
@@ -50,6 +50,24 @@ describe('external keytab Secret', () => {
     const rules = text.match(/"requiredWhenContext":\{[^}]*\}/g) || [];
     expect(rules.length).toBe(1);
     expect(JSON.parse(`{${rules[0]}}`).requiredWhenContext.unlessContext).toBe('kerberos.kdcAccount');
+  });
+});
+
+describe('a collapsed group', () => {
+  const om = require('../../../../../KDPS/services/OPENMETADATA/service.json');
+  const hiveAdvanced = om.form.find((f: any) => f.name === 'baseIngestion').fields
+    .find((f: any) => f.name === 'baseIngestionHiveAdvanced');
+  const kerberized = { 'hive.authMode': 'kerberos' };
+
+  it('starts open when it holds a keytab field the context makes mandatory', () => {
+    expect(groupHoldsRequiredByContext(hiveAdvanced.fields, { kind: 'EXTERNAL', resolvedFields: kerberized })).toBe(true);
+  });
+
+  it('stays closed when KDPS issues the keytab, on the managed cluster, or without a context', () => {
+    expect(groupHoldsRequiredByContext(hiveAdvanced.fields,
+      { kind: 'EXTERNAL', resolvedFields: { ...kerberized, 'kerberos.kdcAccount': 'true' } })).toBe(false);
+    expect(groupHoldsRequiredByContext(hiveAdvanced.fields, { kind: 'MANAGED', resolvedFields: kerberized })).toBe(false);
+    expect(groupHoldsRequiredByContext(hiveAdvanced.fields, undefined)).toBe(false);
   });
 });
 
