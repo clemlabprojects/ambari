@@ -43,6 +43,15 @@ interface PropertyRendererProps {
   onPasswordValidityChange?: (configName: string, propName: string, valid: boolean) => void;
 }
 
+/** Whether a value matches a property's pattern; a pattern that is not a regular expression rules nothing out. */
+export function matchesPattern(pattern: string, value: string): boolean {
+  try {
+    return new RegExp(pattern).test(value);
+  } catch {
+    return true;
+  }
+}
+
 const PropertyRenderer: React.FC<PropertyRendererProps> = ({ configName, property, currentValue, onChange, onPasswordValidityChange }) => {
   const val = currentValue !== undefined ? currentValue : property.value;
   const isModified = currentValue !== undefined && currentValue !== property.value;
@@ -50,11 +59,17 @@ const PropertyRenderer: React.FC<PropertyRendererProps> = ({ configName, propert
   const [confirm, setConfirm] = React.useState('');
   const passwordEmpty = isPassword && (!val || val === "");
   const mismatch = isPassword && !passwordEmpty && confirm !== "" && confirm !== val;
-  const confirmEmpty = isPassword && property.required && confirm === "" && !passwordEmpty;
+  // An account password the operator may leave to KDPS (it has a rule): once typed, it is confirmed like a required one.
+  const confirmEmpty = isPassword && (property.required || !!property.pattern) && confirm === "" && !passwordEmpty;
+  // The rule the service puts on the password (StackProperty.pattern), checked here so a password the service would
+  // refuse stops the wizard at this step, not the deploy.
+  const breaksRule = isPassword && !passwordEmpty && !!property.pattern && !matchesPattern(property.pattern, String(val));
   let error: string | null = null;
   if (isPassword) {
     if (property.required && passwordEmpty) {
       error = "Password is required";
+    } else if (breaksRule) {
+      error = property.patternMessage || "This password does not follow the service's password rule";
     } else if (confirmEmpty) {
       error = "Please confirm the password";
     } else if (mismatch) {
@@ -68,7 +83,8 @@ const PropertyRenderer: React.FC<PropertyRendererProps> = ({ configName, propert
   const isValid = !isPassword
       || (!error
           && !(property.required && passwordEmpty)
-          && !(property.required && confirmEmpty)
+          && !confirmEmpty
+          && !breaksRule
           && !mismatch);
   const lastReportedRef = React.useRef<boolean | undefined>(undefined);
   React.useEffect(() => {
@@ -118,8 +134,8 @@ const PropertyRenderer: React.FC<PropertyRendererProps> = ({ configName, propert
           value={val}
           onChange={e => handleChange(e.target.value)}
           prefix={<LockOutlined />}
-          placeholder="Enter secret..."
-          status={passwordEmpty && property.required ? 'error' : undefined}
+          placeholder={property.placeholder || "Enter secret..."}
+          status={(passwordEmpty && property.required) || breaksRule ? 'error' : undefined}
           style={{ marginBottom: 8 }}
         />
         <Input.Password

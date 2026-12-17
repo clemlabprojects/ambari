@@ -38,4 +38,13 @@ public class StackProperty {
 
     public boolean required = false;
     public String language;
+
+    /** Regular expression a password must match (the service's password rule); the wizard and the deploy check it. */
+    public String pattern;
+
+    /** What the operator is told when the value does not match {@link #pattern}. */
+    public String patternMessage;
+
+    /** Placeholder of the field in the wizard, e.g. what leaving it empty does. */
+    public String placeholder;
 }

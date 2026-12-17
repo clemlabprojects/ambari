@@ -6809,7 +6809,7 @@ public class CommandService {
         // The credentials Secrets of the current definition, as for a deploy: a release installed before keeps the
         // passwords its databases run with, and the target chart gets the Secrets' names when it can read them.
         applyGeneratedSecrets(commandId, rootParams, releaseMetadata.getServiceKey(), namespace, releaseName,
-                targetVersion, deployedValues, null);
+                targetVersion, deployedValues, null, null);
 
         // Create the single HELM_UPGRADE child step.
         String subId = UUID.randomUUID().toString();
@@ -7039,6 +7039,27 @@ public class CommandService {
     static final String PENDING_CREDENTIALS_PARAM = "_pendingCredentials";
 
     /**
+     * The Configuration step's values without those of the configurations that hold account passwords
+     * ({@code "credentials": true}), which only {@link #applyGeneratedSecrets} reads.
+     */
+    Map<String, Object> withoutAccountPasswords(String serviceKey, Map<String, Object> overrides) {
+        if (overrides == null || overrides.isEmpty() || serviceKey == null || serviceKey.isBlank()) return overrides;
+        List<StackConfig> configs;
+        try {
+            configs = new StackDefinitionService(this.ctx).getServiceConfigurations(serviceKey);
+        } catch (Exception ex) {
+            LOG.warn("Could not read the configurations of {}: {}", serviceKey, ex.toString());
+            return overrides;
+        }
+        Map<String, Object> kept = new LinkedHashMap<>(overrides);
+        for (StackConfig config : configs) {
+            if (config == null || !config.credentials || config.name == null) continue;
+            kept.keySet().removeIf(property -> property != null && property.startsWith(config.name + "/"));
+        }
+        return kept;
+    }
+
+    /**
      * Creates the Secrets of credentials the release's service definition declares ({@code generatedSecrets}, see
      * {@link GeneratedSecretService}) and points the chart at them: only their names go into the deploy's overrides,
      * so no password reaches the release values, a GitOps repository or a log. A chart too old to read one keeps its
@@ -7054,7 +7075,8 @@ public class CommandService {
      */
     private boolean applyGeneratedSecrets(String commandId, Map<String, Object> params, String serviceKey,
                                           String namespace, String releaseName, String chartVersion,
-                                          Map<String, Object> values, Map<String, Object> formValues) {
+                                          Map<String, Object> values, Map<String, Object> formValues,
+                                          Map<String, Object> configOverrides) {
         if (serviceKey == null || serviceKey.isBlank()) return false;
         StackServiceDef def;
         try {
@@ -7064,8 +7086,17 @@ public class CommandService {
             return false;
         }
         if (def == null || def.generatedSecrets == null || def.generatedSecrets.isEmpty()) return false;
+        // The account passwords the operator chose in the wizard's Configuration step ("<configuration>/<property>").
+        Map<String, String> given = new LinkedHashMap<>();
+        if (configOverrides != null) {
+            configOverrides.forEach((property, value) -> {
+                if (property != null && value instanceof String text && !text.isBlank()) given.put(property, text);
+            });
+        }
         List<GeneratedSecretService.Outcome> outcomes = new GeneratedSecretService(this.kubernetesService)
-                .ensure(def.generatedSecrets, namespace, releaseName, chartVersion, values, formValues);
+                .ensure(def.generatedSecrets, namespace, releaseName, chartVersion, values, formValues, given,
+                        new AccountPasswordChanger(this.kubernetesService,
+                                () -> newTrustBundleService().assemble(List.of()).certs()));
         List<String> notices = new ArrayList<>();
         List<Map<String, String>> pending = new ArrayList<>();
         boolean changed = false;
@@ -7083,6 +7114,7 @@ public class CommandService {
             // Key names only, never their values.
             List<String> done = new ArrayList<>();
             if (!outcome.generated().isEmpty()) done.add("generated " + String.join(", ", outcome.generated()));
+            if (!outcome.chosen().isEmpty()) done.add("set " + String.join(", ", outcome.chosen()) + " as given");
             if (!outcome.adopted().isEmpty()) {
                 done.add("kept the " + String.join(", ", outcome.adopted()) + " the release already runs with");
             }
@@ -9030,7 +9062,10 @@ public class CommandService {
             params.put("valuesPath", valuesPath);
         }
         if (request.getStackConfigOverrides() != null && !request.getStackConfigOverrides().isEmpty()) {
-            params.put("stackOverrides", request.getStackConfigOverrides());
+            // The account passwords typed in the wizard go to the service's generated Secrets and nowhere else: they
+            // are not kept in the operation's parameters.
+            params.put("stackOverrides", withoutAccountPasswords(request.getServiceKey(),
+                    request.getStackConfigOverrides()));
         }
         if (version != null && !version.isBlank()) {
             params.put("version", version);
@@ -10461,7 +10496,8 @@ public class CommandService {
         boolean credentialsApplied;
         try {
             credentialsApplied = applyGeneratedSecrets(id, params, request.getServiceKey(), request.getNamespace(),
-                    request.getReleaseName(), version, request.getValues(), request.getFormValues());
+                    request.getReleaseName(), version, request.getValues(), request.getFormValues(),
+                    request.getStackConfigOverrides());
         } catch (RuntimeException refused) {
             // A database password that cannot be found, or a Secret that cannot be written. The plan is stored by
             // now, so the refusal also closes it: left pending, it would show as running for good, and nothing would
@@ -12616,6 +12652,8 @@ public class CommandService {
 
                     // 3. Process each Config File (e.g., superset-env, superset-files)
                     for (StackConfig cfg : configs) {
+                        // Account passwords chosen in the wizard: they go to the service's generated Secrets.
+                        if (cfg.credentials) continue;
                         String secretName = configurationSecretName(releaseName, cfg);
                         Map<String, byte[]> secretData = new LinkedHashMap<>();
 

@@ -91,11 +91,36 @@ public class GeneratedSecretService {
      */
     public record Outcome(String key, String secretName, boolean applied, List<String> generated,
                           List<String> adopted, Map<String, String> values, boolean pending, String notice,
-                          List<String> warnings) {
+                          List<String> warnings, List<String> chosen) {
+        Outcome(String key, String secretName, boolean applied, List<String> generated, List<String> adopted,
+                Map<String, String> values, boolean pending, String notice, List<String> warnings) {
+            this(key, secretName, applied, generated, adopted, values, pending, notice, warnings, List.of());
+        }
+    }
+
+    /**
+     * Changes a password on a release already installed, before its Secret takes the new value: the Secret never
+     * holds a password the service does not run with.
+     */
+    public interface PasswordChanger {
+        /**
+         * @param spec     the Secret's declaration, whose {@link GeneratedSecret#changeWith} says how
+         * @param keySpec  the key, whose {@link GeneratedSecret.GeneratedKey#account} is the account
+         * @param oldValue the password the Secret holds, which the account runs with
+         * @param newValue the password the operator gave
+         * @return what the operator is told (e.g. that the release is not installed yet, so nothing was changed in
+         *         it), or null
+         * @throws RuntimeException when the password could not be changed: nothing is written then
+         */
+        String change(GeneratedSecret spec, String key, GeneratedSecret.GeneratedKey keySpec, String namespace,
+                      String releaseName, String oldValue, String newValue);
     }
 
     private final KubernetesService kubernetes;
     private final SecureRandom random;
+    /** The passwords the operator chose for the deploy being prepared, and what changes one on an installed release. */
+    private Map<String, String> given = Map.of();
+    private PasswordChanger changer;
 
     public GeneratedSecretService(KubernetesService kubernetes) {
         this(kubernetes, new SecureRandom());
@@ -118,6 +143,24 @@ public class GeneratedSecretService {
      */
     public List<Outcome> ensure(List<GeneratedSecret> specs, String namespace, String releaseName,
                                 String chartVersion, Map<String, Object> values, Map<String, Object> formValues) {
+        return ensure(specs, namespace, releaseName, chartVersion, values, formValues, Map.of(), null);
+    }
+
+    /**
+     * As {@link #ensure(List, String, String, String, Map, Map)}, with the passwords the operator chose in the
+     * wizard's Configuration step.
+     *
+     * @param given   what the operator typed there, by {@code <configuration>/<property>}
+     *                ({@link GeneratedSecret.GeneratedKey#configProperty}); an empty value is none
+     * @param changer changes a password on a release already installed; null when none can be changed
+     * @throws IllegalArgumentException when a given password does not follow the service's rule
+     * @throws IllegalStateException    when a given password could not be set on the installed release
+     */
+    public List<Outcome> ensure(List<GeneratedSecret> specs, String namespace, String releaseName,
+                                String chartVersion, Map<String, Object> values, Map<String, Object> formValues,
+                                Map<String, String> given, PasswordChanger changer) {
+        this.given = given == null ? Map.of() : given;
+        this.changer = changer;
         if (specs == null || specs.isEmpty()) return Collections.emptyList();
         List<Outcome> outcomes = new ArrayList<>();
         for (GeneratedSecret spec : specs) {
@@ -201,8 +244,35 @@ public class GeneratedSecretService {
                             + " it, which the database does not use (it keeps the one it was initialized with).");
                 }
             }
-            data.put(key, randomValue(keySpec.length == null || keySpec.length <= 0 ? DEFAULT_LENGTH : keySpec.length));
+            data.put(key, randomValue(keySpec.length == null || keySpec.length <= 0 ? DEFAULT_LENGTH : keySpec.length,
+                    keySpec.rule));
             generated.add(key);
+        }
+        // What the operator chose in the wizard replaces what the Secret holds: a value generated just now was never
+        // used, any other is the one the account runs with, changed there first.
+        List<String> chosen = new ArrayList<>();
+        for (Map.Entry<String, GeneratedSecret.GeneratedKey> entry : spec.keys.entrySet()) {
+            String key = entry.getKey();
+            GeneratedSecret.GeneratedKey keySpec = entry.getValue();
+            if (keySpec == null || !nonBlank(keySpec.configProperty)) continue;
+            String value = given.get(keySpec.configProperty);
+            if (!nonBlank(value) || value.equals(data.get(key))) continue;
+            String problem = ruleProblem(keySpec.rule, value);
+            if (problem != null) {
+                throw new IllegalArgumentException(capitalize(label) + " (" + key + "): " + problem + ".");
+            }
+            if (!generated.contains(key)) {
+                if (changer == null || !nonBlank(spec.changeWith)) {
+                    throw new IllegalStateException(capitalize(label) + " (" + key + ") is already set, in the Secret "
+                            + namespace + "/" + secretName + ", and KDPS cannot change it on this release: leave the"
+                            + " field empty, and change the password in the service itself.");
+                }
+                String told = changer.change(spec, key, keySpec, namespace, releaseName, data.get(key), value);
+                if (nonBlank(told)) warnings.add(told);
+            }
+            data.put(key, value);
+            generated.remove(key);
+            chosen.add(key);
         }
         for (Map.Entry<String, GeneratedSecret.GeneratedKey> entry : spec.keys.entrySet()) {
             GeneratedSecret.GeneratedKey keySpec = entry.getValue();
@@ -232,8 +302,8 @@ public class GeneratedSecretService {
             if (setsAccount && !generated.isEmpty()) annotations.put(PENDING_ANNOTATION, "true");
             kubernetes.writeOpaqueSecretKeys(namespace, secretName, changed, labels, annotations);
             // Key names only: the values never reach a log.
-            LOG.info("Secret {}/{} ({}): generated {}, adopted {}, updated {}", namespace, secretName, label,
-                    generated, adopted, changed.keySet());
+            LOG.info("Secret {}/{} ({}): generated {}, adopted {}, chosen by the operator {}, updated {}", namespace,
+                    secretName, label, generated, adopted, chosen, changed.keySet());
         }
 
         Map<String, String> chartValues = new LinkedHashMap<>();
@@ -251,7 +321,8 @@ public class GeneratedSecretService {
             notice = render(spec.notice, releaseName, namespace).replace("{{secretName}}", secretName)
                     .replace("{{readCommand}}", readCommand(namespace, secretName, firstKey));
         }
-        return new Outcome(spec.key, secretName, true, generated, adopted, chartValues, pending, notice, warnings);
+        return new Outcome(spec.key, secretName, true, generated, adopted, chartValues, pending, notice, warnings,
+                chosen);
     }
 
     /**
@@ -348,6 +419,34 @@ public class GeneratedSecretService {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) sb.append(ALPHABET.charAt(random.nextInt(ALPHABET.length())));
         return sb.toString();
+    }
+
+    /** A random value that follows the service's password rule: drawn again until it does. */
+    private String randomValue(int length, String rule) {
+        int atLeast = RULE_UPPER_LOWER_DIGIT.equals(rule) ? Math.max(length, 8) : length;
+        String value = randomValue(atLeast);
+        while (ruleProblem(rule, value) != null) value = randomValue(atLeast);
+        return value;
+    }
+
+    /** {@link GeneratedSecret.GeneratedKey#rule}: Ranger's own rule for its accounts. */
+    static final String RULE_UPPER_LOWER_DIGIT = "upper-lower-digit";
+
+    /**
+     * Why a password does not follow a rule ({@link GeneratedSecret.GeneratedKey#rule}), in the operator's words, or
+     * null when it does or the rule is unset or unknown.
+     */
+    static String ruleProblem(String rule, String value) {
+        if (!RULE_UPPER_LOWER_DIGIT.equals(rule) || value == null) return null;
+        if (value.length() < 8) return "the password needs at least 8 characters";
+        if (value.chars().noneMatch(Character::isUpperCase) || value.chars().noneMatch(Character::isLowerCase)
+                || value.chars().noneMatch(Character::isDigit)) {
+            return "the password needs an uppercase letter, a lowercase letter and a digit";
+        }
+        if (value.chars().anyMatch(c -> c == '"' || c == '\'' || c == '`' || c == '\\')) {
+            return "the password cannot hold a quote, a backquote or a backslash";
+        }
+        return null;
     }
 
     /** {@code ${key}} replaced by the URL-encoded value of that key. */

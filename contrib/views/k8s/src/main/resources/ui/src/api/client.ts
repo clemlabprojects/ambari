@@ -232,6 +232,12 @@ export interface StackProperty {
   required?: boolean;
   language?: string;
   unit?: string;
+  /** Regular expression a password must match (the service's password rule), checked in the wizard. */
+  pattern?: string;
+  /** What the wizard says when the value does not match `pattern`. */
+  patternMessage?: string;
+  /** Placeholder of the field, e.g. what leaving it empty does. */
+  placeholder?: string;
 }
 
 export interface SecurityConfig {

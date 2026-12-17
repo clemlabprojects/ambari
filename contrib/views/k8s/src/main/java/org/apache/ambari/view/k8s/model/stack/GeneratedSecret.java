@@ -78,6 +78,23 @@ public class GeneratedSecret {
      */
     public String notice;
 
+    /**
+     * How a password of this Secret is changed on a release already installed, when the operator gives a new one
+     * ({@link GeneratedKey#configProperty}): {@code ranger-user} (Ranger Admin's own password change, signed in as the
+     * account with its current password) or {@code polaris-principal} (Polaris' credential reset, signed in as the
+     * principal). Unset: a new value is refused once the Secret holds one, since nothing would apply it.
+     */
+    public String changeWith;
+
+    /**
+     * The Service of the release {@link #changeWith} calls, {@code {{releaseName}}} expanded (e.g.
+     * {@code {{releaseName}}-admin}), and its plain HTTP port inside the cluster (e.g. {@code 6080}). From an Ambari
+     * server outside the cluster the call goes to the Route or Ingress that publishes that Service.
+     */
+    public String changeService;
+
+    public Integer changePort;
+
     /** One key of the Secret. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class GeneratedKey {
@@ -115,5 +132,28 @@ public class GeneratedSecret {
          * URL-encoded value of key {@code name}, e.g. a database connection URL.
          */
         public String template;
+
+        /**
+         * The property of the wizard's Configuration step the operator may give this value in, as
+         * {@code <configuration>/<property>} (e.g. {@code ranger-accounts/admin_password}), in a configuration marked
+         * {@code "credentials": true}. Left empty there, the value is generated (first deploy) or kept. Given and
+         * different from the value the Secret holds, it replaces it: on a release already installed, through
+         * {@link #account} first, so the Secret never holds a password the service does not run with.
+         */
+        public String configProperty;
+
+        /**
+         * The account of the service this value is the password of (e.g. {@code admin}, {@code keyadmin},
+         * {@code root}): what {@link GeneratedSecret#changeWith} changes the password of when the operator gives a
+         * new one for a release already installed.
+         */
+        public String account;
+
+        /**
+         * The service's password rule a generated or given value follows: {@code upper-lower-digit} (Ranger: at least
+         * 8 characters with an uppercase letter, a lowercase letter and a digit, none of {@code " ' ` \}). Unset: any
+         * value.
+         */
+        public String rule;
     }
 }

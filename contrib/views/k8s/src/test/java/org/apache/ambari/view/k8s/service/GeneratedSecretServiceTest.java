@@ -443,4 +443,145 @@ class GeneratedSecretServiceTest {
         assertEquals(1, on.size());
         assertNotNull(client.secrets().inNamespace(NS).withName("bi-airflow-admin").get());
     }
+
+    // ---- Account passwords the operator chooses in the wizard's Configuration step ----
+
+    private static GeneratedSecret rangerAccounts() {
+        GeneratedSecret spec = new GeneratedSecret();
+        spec.key = "accounts";
+        spec.secretNameTemplate = "{{releaseName}}-ranger-accounts";
+        spec.label = "the passwords of Ranger's own accounts";
+        spec.changeWith = "ranger-user";
+        spec.keys = new LinkedHashMap<>();
+        GeneratedSecret.GeneratedKey admin = new GeneratedSecret.GeneratedKey();
+        admin.rule = "upper-lower-digit";
+        admin.account = "admin";
+        admin.length = 20;
+        admin.configProperty = "ranger-accounts/admin_password";
+        admin.adoptFrom = List.of(Map.of("secret", "{{releaseName}}-passwords", "key", "admin-password"));
+        spec.keys.put("admin-password", admin);
+        GeneratedSecret.GeneratedKey usersync = new GeneratedSecret.GeneratedKey();
+        usersync.rule = "upper-lower-digit";
+        usersync.length = 20;
+        spec.keys.put("usersync-password", usersync);
+        spec.values = new LinkedHashMap<>(Map.of("passwords.existingSecret", "{{secretName}}"));
+        return spec;
+    }
+
+    /** Records each change asked of the service, and may refuse it. */
+    private static final class RecordingChanger implements GeneratedSecretService.PasswordChanger {
+        final List<String> calls = new java.util.ArrayList<>();
+        RuntimeException refusal;
+
+        @Override
+        public String change(GeneratedSecret spec, String key, GeneratedSecret.GeneratedKey keySpec, String namespace,
+                             String releaseName, String oldValue, String newValue) {
+            calls.add(keySpec.account + ":" + oldValue + "->" + newValue);
+            if (refusal != null) throw refusal;
+            return null;
+        }
+    }
+
+    private List<GeneratedSecretService.Outcome> ensureGiven(GeneratedSecret spec, String adminPassword,
+                                                             GeneratedSecretService.PasswordChanger changer) {
+        Map<String, String> given = adminPassword == null ? Map.of()
+                : Map.of("ranger-accounts/admin_password", adminPassword);
+        return service.ensure(List.of(spec), NS, REL, "0.1.5", Map.of(), null, given, changer);
+    }
+
+    @Test
+    void aPasswordLeftEmptyIsGeneratedByTheServiceRule() {
+        for (int i = 0; i < 200; i++) {
+            client.secrets().inNamespace(NS).delete();
+            ensureGiven(rangerAccounts(), null, null);
+            for (String value : data("bi-ranger-accounts").values()) {
+                assertEquals(20, value.length());
+                assertNull(GeneratedSecretService.ruleProblem("upper-lower-digit", value), "follows Ranger's rule");
+            }
+        }
+    }
+
+    @Test
+    void aPasswordChosenForAFirstInstallReplacesTheGeneratedOneWithoutCallingTheService() {
+        RecordingChanger changer = new RecordingChanger();
+
+        GeneratedSecretService.Outcome outcome = ensureGiven(rangerAccounts(), "Chosen-Pass-1", changer).get(0);
+
+        assertEquals("Chosen-Pass-1", data("bi-ranger-accounts").get("admin-password"));
+        assertEquals(List.of("admin-password"), outcome.chosen());
+        assertEquals(List.of("usersync-password"), outcome.generated());
+        assertTrue(changer.calls.isEmpty(), "nothing ran with the generated value");
+    }
+
+    @Test
+    void aNewPasswordForAnInstalledReleaseIsChangedInTheServiceBeforeTheSecret() {
+        ensureGiven(rangerAccounts(), "First-Pass-1", null);
+        RecordingChanger changer = new RecordingChanger();
+
+        GeneratedSecretService.Outcome outcome = ensureGiven(rangerAccounts(), "Second-Pass-2", changer).get(0);
+
+        assertEquals(List.of("admin:First-Pass-1->Second-Pass-2"), changer.calls);
+        assertEquals("Second-Pass-2", data("bi-ranger-accounts").get("admin-password"));
+        assertEquals(List.of("admin-password"), outcome.chosen());
+    }
+
+    @Test
+    void theSecretKeepsItsPasswordWhenTheServiceRefusesTheChange() {
+        ensureGiven(rangerAccounts(), "First-Pass-1", null);
+        String usersync = data("bi-ranger-accounts").get("usersync-password");
+        RecordingChanger changer = new RecordingChanger();
+        changer.refusal = new IllegalStateException("Ranger answered HTTP 400");
+
+        assertThrows(IllegalStateException.class, () -> ensureGiven(rangerAccounts(), "Second-Pass-2", changer));
+
+        assertEquals("First-Pass-1", data("bi-ranger-accounts").get("admin-password"));
+        assertEquals(usersync, data("bi-ranger-accounts").get("usersync-password"));
+    }
+
+    @Test
+    void thePasswordTheChartGeneratedBeforeIsTheOneChanged() {
+        chartSecret("bi-passwords", Map.of("admin-password", "Chart-Made-9"));
+        RecordingChanger changer = new RecordingChanger();
+
+        ensureGiven(rangerAccounts(), "Chosen-Pass-1", changer);
+
+        assertEquals(List.of("admin:Chart-Made-9->Chosen-Pass-1"), changer.calls);
+        assertEquals("Chosen-Pass-1", data("bi-ranger-accounts").get("admin-password"));
+    }
+
+    @Test
+    void theSamePasswordAgainOrAnEmptyFieldChangesNothing() {
+        ensureGiven(rangerAccounts(), "First-Pass-1", null);
+        RecordingChanger changer = new RecordingChanger();
+
+        assertTrue(ensureGiven(rangerAccounts(), "First-Pass-1", changer).get(0).chosen().isEmpty());
+        assertTrue(ensureGiven(rangerAccounts(), null, changer).get(0).chosen().isEmpty());
+        assertTrue(ensureGiven(rangerAccounts(), "  ", changer).get(0).chosen().isEmpty());
+
+        assertTrue(changer.calls.isEmpty());
+        assertEquals("First-Pass-1", data("bi-ranger-accounts").get("admin-password"));
+    }
+
+    @Test
+    void aPasswordThatBreaksTheServiceRuleIsRefusedBeforeAnythingIsWritten() {
+        for (String weak : List.of("short1A", "nouppercase1", "NOLOWERCASE1", "NoDigitHere", "Quote\"Pass1", "Back\\Pass1")) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> ensureGiven(rangerAccounts(), weak, new RecordingChanger()), weak);
+            assertFalse(refused.getMessage().contains(weak), "the message never repeats the password");
+        }
+        assertNull(client.secrets().inNamespace(NS).withName("bi-ranger-accounts").get());
+    }
+
+    @Test
+    void aSetPasswordIsNotReplacedWhenNothingCanChangeItInTheService() {
+        ensureGiven(rangerAccounts(), "First-Pass-1", null);
+        GeneratedSecret noChange = rangerAccounts();
+        noChange.changeWith = null;
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> ensureGiven(noChange, "Second-Pass-2", new RecordingChanger()));
+
+        assertTrue(refused.getMessage().contains("leave the field empty"), refused.getMessage());
+        assertEquals("First-Pass-1", data("bi-ranger-accounts").get("admin-password"));
+    }
 }

@@ -35,4 +35,11 @@ public class StackConfig {
     public String label;         // optional display label
     public String description;
     public List<StackProperty> properties;
+
+    /**
+     * Whether this configuration holds account passwords the operator may choose in the wizard rather than settings of
+     * the release: it is never written to the release's configuration Secret. Its properties feed the keys of the
+     * service's {@code generatedSecrets} that name them ({@code GeneratedSecret.GeneratedKey#configProperty}).
+     */
+    public boolean credentials;
 }
