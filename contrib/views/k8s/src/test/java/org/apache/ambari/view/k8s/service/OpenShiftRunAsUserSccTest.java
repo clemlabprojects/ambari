@@ -86,4 +86,38 @@ class OpenShiftRunAsUserSccTest {
             assertEquals("runAsUserOverride", target.get("skipIfVarEmpty"), String.valueOf(target.get("path")));
         }
     }
+
+    @Test
+    void theFirstUidOfAProjectRangeIsRead() {
+        assertEquals(1001050000L, KubernetesService.firstUidOfRange("1001050000/10000"));
+        assertEquals(1000980000L, KubernetesService.firstUidOfRange(" 1000980000 / 10000 "));
+        assertEquals(1000L, KubernetesService.firstUidOfRange("1000-1999"));
+    }
+
+    @Test
+    void anythingThatIsNotARangeGivesNoUid() {
+        // No UID is then set, and the release keeps its charts' UIDs with the SCC grants they need.
+        for (String notARange : new String[]{null, "", "1001050000", "abc/10000", "0/10000", "-5/10", "1/2/3"}) {
+            assertNull(KubernetesService.firstUidOfRange(notARange), String.valueOf(notARange));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theServerSetsTheSamePathsAsTheWizardShows() {
+        Map<String, Object> binding = OPENMETADATA.bindings.stream()
+                .filter(b -> "openshift-run-as-user".equals(b.get("name"))).findFirst().orElseThrow();
+        List<Map<String, Object>> targets = (List<Map<String, Object>>) binding.get("targets");
+        List<String> uidPaths = targets.stream().filter(t -> t.get("from") != null)
+                .map(t -> String.valueOf(t.get("path"))).filter(p -> !"runAsUser".equals(p)).toList();
+        List<String> falsePaths = targets.stream().filter(t -> Boolean.FALSE.equals(t.get("value")))
+                .map(t -> String.valueOf(t.get("path"))).toList();
+
+        assertEquals("runAsUser", OPENMETADATA.openshiftRunAsUser.get("field"));
+        assertEquals(uidPaths, OPENMETADATA.openshiftRunAsUser.get("valuePaths"));
+        assertEquals(falsePaths, OPENMETADATA.openshiftRunAsUser.get("falsePaths"));
+        // The grant is lifted by the same field.
+        assertEquals("runAsUser", OPENMETADATA.openshiftScc.get(0).get("unlessFormField"));
+    }
+
 }

@@ -100,6 +100,24 @@
       "namespace": "monitoring"
     }
   },
+  "openshiftRunAsUser": {
+    "_comment": "Every pod of the release runs with one UID of the project's range, so the release needs no anyuid grant: the UID given in the wizard, the one the release already runs with, or on a first install the first UID of the project's range (read from the namespace). The same paths as the binding 'openshift-run-as-user', which shows them in the wizard's values preview.",
+    "field": "runAsUser",
+    "valuePaths": [
+      "dependencies.airflow.uid",
+      "dependencies.airflow.securityContexts.pod.runAsUser",
+      "dependencies.airflow.securityContexts.pod.fsGroup",
+      "dependencies.airflow.statsd.uid",
+      "dependencies.airflow.statsd.securityContexts.pod.runAsUser",
+      "dependencies.airflow.statsd.securityContexts.pod.fsGroup",
+      "opensearch.podSecurityContext.runAsUser",
+      "opensearch.podSecurityContext.fsGroup",
+      "opensearch.securityContext.runAsUser"
+    ],
+    "falsePaths": [
+      "opensearch.persistence.enableInitChown"
+    ]
+  },
   "openshiftScc": [
     {
       "comment": "Grant anyuid ONLY to the SAs whose images pin a UID/GID or run as root: the bundled OpenSearch (uses the namespace 'default' SA, hardcodes fsGroup:1000/runAsUser) and every Airflow component/job (uid 50000) — INCLUDING the migrate-database-job and create-user-job SAs (their pods run the airflow image as uid 50000 and are what apply/seed the metadata DB; miss them and the DB never migrates -> app pods hang on wait-for-airflow-migrations). The OpenMetadata server SA ('{{releaseName}}') and both postgres SAs are intentionally EXCLUDED so they keep restricted-v2 — the server pods set runAsNonRoot with no UID and need the platform to inject one, which anyuid would suppress. Airflow SA names are {{releaseName}}-airflow-<component> and need not exist yet (RBAC binds by name).",
@@ -1338,8 +1356,8 @@
           "name": "runAsUser",
           "label": "Run pods as a specific UID (optional)",
           "type": "number",
-          "help": "Runs every pod of the release with this UID: OpenMetadata, the bundled Airflow and OpenSearch. No anyuid grant is then needed.",
-          "helpMore": "It must fall inside the project's range (annotation openshift.io/sa.scc.uid-range of the namespace), or admission rejects the pods.\nLeft blank, OpenShift picks OpenMetadata's UID from that range, but the bundled Airflow and OpenSearch keep UIDs of their own, which need the anyuid SCC: KDPS grants it when its account may, else it stops the deploy and says what the platform team can do."
+          "help": "Leave blank on a new install: KDPS takes the first UID of the project's range, for every pod of the release.",
+          "helpMore": "OpenMetadata, the bundled Airflow and OpenSearch then all run with that UID, under the SCC every project has: no anyuid grant is needed. Give a UID only to pin another one of the range (annotation openshift.io/sa.scc.uid-range of the namespace).\nA release installed before without such a UID keeps the UIDs it runs with, and the anyuid grant its bundled charts need."
         }
       ]
     },

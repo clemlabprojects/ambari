@@ -7039,6 +7039,96 @@ public class CommandService {
     static final String PENDING_CREDENTIALS_PARAM = "_pendingCredentials";
 
     /**
+     * Runs every pod of a release with one UID of the OpenShift project's range ({@code openshiftRunAsUser} of the
+     * service definition): the UID the operator gave in the wizard, else the one the release's values already hold
+     * (a redeploy, or an Upgrade / Config whose form left it blank), else, for a release not installed yet, the first
+     * UID of the project's range. The chart values that take it are set as overrides, whatever the form sent, so the
+     * bundled charts never fall back to UIDs of their own between two deploys.
+     *
+     * <p>A release already installed without such a UID is left as it is: its volumes hold files of the UIDs it runs
+     * with. So is a deploy whose project has no readable range: it then needs its SCC grants, as before.
+     *
+     * @return the UID applied, or {@code null} when none is
+     */
+    String applyOpenShiftRunAsUser(Map<String, Object> spec, HelmDeployRequest request, Map<String, Object> params,
+                                   String commandId) {
+        if (spec == null || spec.get("field") == null) return null;
+        String field = String.valueOf(spec.get("field"));
+        String uid = uidText(firstFilledIn(field, request.getFormValues(), request.getValues()));
+        String origin = "given in the wizard";
+        Map<String, Object> deployed = null;
+        if (uid.isBlank()) {
+            try {
+                deployed = this.kubernetesService.getHelmReleaseValues(request.getNamespace(), request.getReleaseName());
+            } catch (RuntimeException e) {
+                // Not knowing whether the release is installed is not "not installed": its UIDs are left alone.
+                LOG.warn("Could not read the values of {}/{}: the UID of its pods is left as it is: {}",
+                        request.getNamespace(), request.getReleaseName(), e.toString());
+                return null;
+            }
+            uid = uidText(firstFilledIn(field, deployed, null));
+            origin = "kept from the release";
+        }
+        if (uid.isBlank()) {
+            // Installed: Helm (or Git) holds values for it, or KDPS recorded it. Either says its volumes may hold
+            // files of the UIDs it runs with.
+            boolean installed = (deployed != null && !deployed.isEmpty())
+                    || releases().find(request.getNamespace(), request.getReleaseName()) != null;
+            if (installed) return null;
+            this.kubernetesService.createNamespace(request.getNamespace());
+            Long first = this.kubernetesService.projectFirstUid(request.getNamespace(), 15);
+            if (first == null) {
+                appendCommandLog(commandId, "The project " + request.getNamespace() + " shows no UID range: the pods keep"
+                        + " the UIDs of their charts, which need the SCC grants below.");
+                return null;
+            }
+            uid = String.valueOf(first);
+            origin = "the first of the project's range";
+        }
+        if (!uid.matches("\\d{1,18}")) return null;
+        this.commandUtils.addOverride(params, field, uid);
+        for (Object path : listOf(spec.get("valuePaths"))) {
+            this.commandUtils.addOverride(params, String.valueOf(path), uid);
+        }
+        for (Object path : listOf(spec.get("falsePaths"))) {
+            this.commandUtils.addOverride(params, String.valueOf(path), "false");
+        }
+        appendCommandLog(commandId, "OpenShift: every pod of the release runs with UID " + uid + " (" + origin
+                + "), inside the project's range: no SCC grant is needed.");
+        return uid;
+    }
+
+    /**
+     * A UID as its digits. A form or a release's values hold it as a number, which reads back as a floating-point
+     * one ({@code 1.00107E9}) once it went through JSON; anything that is not a whole positive number is no UID.
+     */
+    static String uidText(Object value) {
+        if (value == null) return "";
+        try {
+            java.math.BigDecimal number = value instanceof Number n
+                    ? new java.math.BigDecimal(n.toString()) : new java.math.BigDecimal(String.valueOf(value).trim());
+            return number.signum() > 0 && number.stripTrailingZeros().scale() <= 0
+                    ? number.toBigInteger().toString() : "";
+        } catch (NumberFormatException e) {
+            return "";
+        }
+    }
+
+    private static Object firstFilledIn(String name, Map<String, Object> first, Map<String, Object> second) {
+        for (Map<String, Object> source : Arrays.asList(first, second)) {
+            if (source == null) continue;
+            Object given = ConfigResolutionService.getByDottedPath(source, name);
+            if (given == null) given = source.get(name);
+            if (given != null && !String.valueOf(given).isBlank()) return given;
+        }
+        return null;
+    }
+
+    private static List<?> listOf(Object value) {
+        return value instanceof List<?> list ? list : List.of();
+    }
+
+    /**
      * The SCC grants of a service definition ({@code openshiftScc}) a deploy needs. One that names
      * {@code unlessFormField} is not needed when the operator filled that field in: the UID given for OpenShift
      * ({@code runAsUser}) then runs every pod of the release, the bundled charts' included, inside the project's
@@ -10202,8 +10292,17 @@ public class CommandService {
         if (this.kubernetesService.isOpenShiftCluster() && request.getServiceKey() != null && !request.getServiceKey().isBlank()) {
             try {
                 StackServiceDef sccDef = new StackDefinitionService(this.ctx).getServiceDefinition(request.getServiceKey());
+                // One UID of the project's range for every pod: given in the wizard, kept from the release's values,
+                // or, on a first install, the first of the range. The release then needs no grant.
+                String runAsUid = sccDef == null ? null : applyOpenShiftRunAsUser(sccDef.openshiftRunAsUser, request,
+                        params, id);
+                Map<String, Object> sccValues = request.getValues();
+                if (runAsUid != null && sccDef.openshiftRunAsUser.get("field") != null) {
+                    sccValues = new LinkedHashMap<>(sccValues == null ? Map.of() : sccValues);
+                    sccValues.put(String.valueOf(sccDef.openshiftRunAsUser.get("field")), runAsUid);
+                }
                 List<Map<String, Object>> sccNeeded = sccDef == null ? List.of()
-                        : sccGrantsNeeded(sccDef.openshiftScc, request.getFormValues(), request.getValues());
+                        : sccGrantsNeeded(sccDef.openshiftScc, request.getFormValues(), sccValues);
                 if (!sccNeeded.isEmpty()) {
                     List<String> sccWarnings = new ArrayList<>();
                     String sccProblem = this.kubernetesService.ensureSccGrants(request.getNamespace(),

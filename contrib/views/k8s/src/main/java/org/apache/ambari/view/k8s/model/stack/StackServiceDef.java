@@ -83,6 +83,15 @@ public class StackServiceDef {
     public List<Map<String, Object>> openshiftScc;
 
     /**
+     * How the release runs every pod with one UID of the OpenShift project's range, so that it needs no SCC grant:
+     * {@code field} is the form field and value the operator may give the UID in ({@code runAsUser}),
+     * {@code valuePaths} the chart values that take it (the bundled charts' UIDs and fsGroups), {@code falsePaths}
+     * the chart values turned off with it (an init container running as root). Left blank on a first install, KDPS
+     * takes the first UID of the project's range. See {@code CommandService#applyOpenShiftRunAsUser}.
+     */
+    public Map<String, Object> openshiftRunAsUser;
+
+    /**
      * Chart values a deploy on OpenShift gets when it does not set them itself, keyed by dotted values path, e.g.
      * {@code {"scheduling.userScheduler.enabled": false}} for JupyterHub, whose user scheduler needs a ClusterRole
      * that an account limited to its own projects cannot create. The wizard sets the same values through bindings

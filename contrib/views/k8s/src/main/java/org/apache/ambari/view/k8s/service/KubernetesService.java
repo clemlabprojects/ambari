@@ -4686,6 +4686,51 @@ public class KubernetesService {
         LOG.info("JVM default SSL context updated to trust {} kubeconfig CA certificate(s).", caIndex);
     }
 
+    /** The annotation in which OpenShift records the UIDs a project's pods may run with, as {@code <first>/<count>}. */
+    static final String PROJECT_UID_RANGE = "openshift.io/sa.scc.uid-range";
+
+    /**
+     * The first UID of an OpenShift project's range, which the SCC every project has (restricted-v2) admits. OpenShift
+     * sets the range a moment after it creates the project, so a project just created is read again for a few seconds.
+     *
+     * @param waitSeconds how long to wait for the range of a project that has none yet
+     * @return the UID, or {@code null} when the project has no readable range (not OpenShift, no right to read the
+     *         namespace, an annotation that is not a range): the caller then leaves the pods' UIDs alone
+     */
+    public Long projectFirstUid(String namespace, int waitSeconds) {
+        if (namespace == null || namespace.isBlank()) return null;
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(Math.max(0, waitSeconds));
+        while (true) {
+            try {
+                checkConfiguration();
+                io.fabric8.kubernetes.api.model.Namespace ns = client.namespaces().withName(namespace).get();
+                Map<String, String> annotations = ns == null || ns.getMetadata() == null ? null
+                        : ns.getMetadata().getAnnotations();
+                Long first = firstUidOfRange(annotations == null ? null : annotations.get(PROJECT_UID_RANGE));
+                if (first != null) return first;
+            } catch (Exception e) {
+                LOG.info("Could not read the UID range of project {}: {}", namespace, e.toString());
+                return null;
+            }
+            if (System.nanoTime() >= deadline) return null;
+            try {
+                Thread.sleep(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+    }
+
+    /** The first UID of a range written {@code <first>/<count>} or {@code <first>-<last>}; null for anything else. */
+    static Long firstUidOfRange(String range) {
+        if (range == null) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\s*(\\d{1,18})\\s*[/-]\\s*\\d+\\s*$").matcher(range);
+        if (!m.matches()) return null;
+        long first = Long.parseLong(m.group(1));
+        return first > 0 ? first : null;
+    }
+
     /**
      * Ensure a namespace exists and is ready for new resources.
      *
