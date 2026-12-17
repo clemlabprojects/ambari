@@ -584,4 +584,43 @@ class GeneratedSecretServiceTest {
         assertTrue(refused.getMessage().contains("leave the field empty"), refused.getMessage());
         assertEquals("First-Pass-1", data("bi-ranger-accounts").get("admin-password"));
     }
+
+    // ---- The bundled Airflow's Fernet key ----
+
+    private static GeneratedSecret airflowFernet() {
+        GeneratedSecret spec = new GeneratedSecret();
+        spec.key = "airflowFernet";
+        spec.secretNameTemplate = "{{releaseName}}-airflow-fernet";
+        spec.keys = new LinkedHashMap<>();
+        GeneratedSecret.GeneratedKey key = new GeneratedSecret.GeneratedKey();
+        key.length = 32;
+        key.encoding = "base64";
+        key.adoptFrom = List.of(Map.of("secret", "{{releaseName}}-fernet-key", "key", "fernet-key"));
+        spec.keys.put("fernet-key", key);
+        spec.values = new LinkedHashMap<>(Map.of("dependencies.airflow.fernetKeySecretName", "{{secretName}}"));
+        return spec;
+    }
+
+    @Test
+    void theAirflowKeyIsThirtyTwoCharactersInBase64AsAirflowTakesIt() {
+        GeneratedSecretService.Outcome outcome = ensure(airflowFernet()).get(0);
+
+        String key = data("bi-airflow-fernet").get("fernet-key");
+        assertEquals(32, Base64.getDecoder().decode(key).length);
+        assertEquals(44, key.length());
+        assertEquals("bi-airflow-fernet", outcome.values().get("dependencies.airflow.fernetKeySecretName"));
+        // The same key at every later deploy: Airflow cannot read what it encrypted with another one.
+        ensure(airflowFernet());
+        assertEquals(key, data("bi-airflow-fernet").get("fernet-key"));
+    }
+
+    @Test
+    void aReleaseWhoseChartMadeTheAirflowKeyKeepsIt() {
+        chartSecret("bi-fernet-key", Map.of("fernet-key", "Y2hhcnQtbWFkZS1rZXktY2hhcnQtbWFkZS1rZXktMTIzNA=="));
+
+        GeneratedSecretService.Outcome outcome = ensure(airflowFernet()).get(0);
+
+        assertEquals("Y2hhcnQtbWFkZS1rZXktY2hhcnQtbWFkZS1rZXktMTIzNA==", data("bi-airflow-fernet").get("fernet-key"));
+        assertEquals(List.of("fernet-key"), outcome.adopted());
+    }
 }

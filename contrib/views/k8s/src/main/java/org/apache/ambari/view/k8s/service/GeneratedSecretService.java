@@ -244,8 +244,11 @@ public class GeneratedSecretService {
                             + " it, which the database does not use (it keeps the one it was initialized with).");
                 }
             }
-            data.put(key, randomValue(keySpec.length == null || keySpec.length <= 0 ? DEFAULT_LENGTH : keySpec.length,
-                    keySpec.rule));
+            String random = randomValue(keySpec.length == null || keySpec.length <= 0 ? DEFAULT_LENGTH : keySpec.length,
+                    keySpec.rule);
+            data.put(key, "base64".equalsIgnoreCase(keySpec.encoding)
+                    ? java.util.Base64.getEncoder().encodeToString(random.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                    : random);
             generated.add(key);
         }
         // What the operator chose in the wizard replaces what the Secret holds: a value generated just now was never

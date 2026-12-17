@@ -155,5 +155,12 @@ public class GeneratedSecret {
          * value.
          */
         public String rule;
+
+        /**
+         * How a generated value is written: {@code base64} writes the Base64 text of the random characters, which is
+         * what Airflow takes as a Fernet key (32 characters, Base64-encoded). Unset: the characters as they are. A
+         * value taken from elsewhere ({@link #adoptFrom}) is kept as it is.
+         */
+        public String encoding;
     }
 }

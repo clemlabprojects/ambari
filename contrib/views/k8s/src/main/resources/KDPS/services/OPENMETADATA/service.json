@@ -2575,6 +2575,29 @@
         "dependencies.airflow.postgresql.auth.existingSecret": "{{secretName}}",
         "dependencies.airflow.data.metadataSecretName": "{{secretName}}"
       }
+    },
+    {
+      "key": "airflowFernet",
+      "comment": "The key the bundled Airflow encrypts its connections and variables with. The Airflow chart creates it in a pre-install hook only, so a release that turns the bundled Airflow on after its install (Upgrade / Config, or base ingestion enabled later) never got one and no Airflow pod started (secret <release>-fernet-key not found). KDPS creates it instead, whenever Airflow is on; a release whose chart created one keeps it (adoptFrom), since Airflow cannot read what it encrypted with another key.",
+      "secretNameTemplate": "{{releaseName}}-airflow-fernet",
+      "label": "the encryption key of the bundled Airflow",
+      "chartVersion": ">=1.13.35",
+      "when": "dependencies.enabled",
+      "keys": {
+        "fernet-key": {
+          "length": 32,
+          "encoding": "base64",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-fernet-key",
+              "key": "fernet-key"
+            }
+          ]
+        }
+      },
+      "values": {
+        "dependencies.airflow.fernetKeySecretName": "{{secretName}}"
+      }
     }
   ],
   "externalServiceTargets": {
