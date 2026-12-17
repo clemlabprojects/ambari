@@ -1,0 +1,25 @@
+{
+  "name": "ranger-accounts",
+  "credentials": true,
+  "description": "Passwords of Ranger's own administrator accounts. Leave a field empty and KDPS generates the password, or keeps the one the release runs with.",
+  "properties": [
+    {
+      "name": "admin_password",
+      "displayName": "Ranger administrator password (admin)",
+      "type": "password",
+      "placeholder": "Empty: KDPS generates it, or keeps the current one",
+      "description": "Password of Ranger's internal 'admin' account. On a release already installed, KDPS changes it in Ranger first, then in the release's Secret. KDPS and the policy syncer sign in with it.",
+      "pattern": "^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[^\"'`\\\\]{8,}$",
+      "patternMessage": "At least 8 characters, with an uppercase letter, a lowercase letter and a digit; no quote, backquote or backslash."
+    },
+    {
+      "name": "keyadmin_password",
+      "displayName": "Ranger KMS administrator password (keyadmin)",
+      "type": "password",
+      "placeholder": "Empty: KDPS generates it, or keeps the current one",
+      "description": "Password of Ranger's internal 'keyadmin' account, which manages the encryption keys of Ranger KMS. Changed in Ranger first on a release already installed.",
+      "pattern": "^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])[^\"'`\\\\]{8,}$",
+      "patternMessage": "At least 8 characters, with an uppercase letter, a lowercase letter and a digit; no quote, backquote or backslash."
+    }
+  ]
+}

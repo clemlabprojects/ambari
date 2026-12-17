@@ -1048,6 +1048,80 @@
       ]
     }
   ],
+  "generatedSecrets": [
+    {
+      "key": "accounts",
+      "comment": "Ranger's own accounts and the Ranger KMS master key, in a Secret KDPS owns: the release keeps them after an uninstall, so a release installed again on the database it kept signs in. A release installed with chart 0.1.x before keeps the values its chart generated (adoptFrom). The operator may choose the admin and keyadmin passwords in the Configuration step; on a release already installed they are changed in Ranger first (changeWith).",
+      "secretNameTemplate": "{{releaseName}}-ranger-accounts",
+      "label": "the passwords of Ranger's own accounts",
+      "chartVersion": ">=0.1.0",
+      "dataVolume": "{{releaseName}}-kms-db-1",
+      "changeWith": "ranger-user",
+      "changeService": "{{releaseName}}-admin",
+      "changePort": 6080,
+      "keys": {
+        "admin-password": {
+          "length": 20,
+          "rule": "upper-lower-digit",
+          "account": "admin",
+          "configProperty": "ranger-accounts/admin_password",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-passwords",
+              "key": "admin-password"
+            }
+          ]
+        },
+        "keyadmin-password": {
+          "length": 20,
+          "rule": "upper-lower-digit",
+          "account": "keyadmin",
+          "configProperty": "ranger-accounts/keyadmin_password",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-passwords",
+              "key": "keyadmin-password"
+            }
+          ]
+        },
+        "usersync-password": {
+          "length": 20,
+          "rule": "upper-lower-digit",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-passwords",
+              "key": "usersync-password"
+            }
+          ]
+        },
+        "tagsync-password": {
+          "length": 20,
+          "rule": "upper-lower-digit",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-passwords",
+              "key": "tagsync-password"
+            }
+          ]
+        },
+        "kms-master-key-password": {
+          "length": 20,
+          "rule": "upper-lower-digit",
+          "keptByVolume": true,
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-passwords",
+              "key": "kms-master-key-password"
+            }
+          ]
+        }
+      },
+      "values": {
+        "passwords.existingSecret": "{{secretName}}"
+      },
+      "notice": "Ranger administrator 'admin': its password is in the Secret {{namespace}}/{{secretName}}. Read it with: {{readCommand}}. With a security profile attached, people of the directory sign in with their own password."
+    }
+  ],
   "keptOnUninstall": [
     {
       "key": "database",
