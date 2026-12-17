@@ -372,8 +372,8 @@ public class GitOpsSecretValuesTest {
         GitOpsSecretValues openMetadata = new GitOpsSecretValues();
         openMetadata.addPasswordFields(definitions.getServiceDefinition("OPENMETADATA").form,
                 map("rangerTagSyncToken", "Tag-Sync-Token-4"));
-        assertTrue(openMetadata.paths().containsAll(List.of("global.security.auth.ldap.bindPassword",
-                "baseIngestion.hivePassword")));
+        assertTrue("a password of a collapsed group is a password too",
+                openMetadata.paths().contains("baseIngestion.hivePassword"));
         assertTrue("the TagSync token is kept out of the values, and still a secret",
                 openMetadata.secrets().contains("Tag-Sync-Token-4"));
 

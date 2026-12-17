@@ -42,8 +42,11 @@ class SensitiveFieldsTest {
                 "hiveDb.ldapPassword", "ui_trino_svc_password")), superset.toString());
 
         Set<String> openMetadata = SensitiveFields.ofService("OPENMETADATA");
-        assertTrue(openMetadata.containsAll(List.of("global.security.auth.ldap.bindPassword", "baseIngestion.hivePassword",
-                "rangerTagSyncToken")), openMetadata.toString());
+        // Its bind password is the security profile's: the form no longer asks for the directory.
+        assertTrue(openMetadata.containsAll(List.of("baseIngestion.hivePassword", "rangerTagSyncToken")),
+                openMetadata.toString());
+        assertFalse(openMetadata.contains("global.security.auth.ldap.bindPassword"), openMetadata.toString());
+        assertTrue(SensitiveFields.ofSecurityProfile().contains("ldap.bindPassword"));
     }
 
     @Test

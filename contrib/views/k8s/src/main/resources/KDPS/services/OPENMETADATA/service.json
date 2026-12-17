@@ -2,7 +2,7 @@
   "label": "OpenMetadata",
   "chart": "openmetadata",
   "secretName": "registry-credentials",
-  "version": "1.13.47",
+  "version": "1.13.48",
   "description": "Open-source metadata management platform. Centralise data discovery, lineage, data quality and governance across your Hadoop and cloud-native data stack.",
   "requiresContext": [
     { "capability": "atlas",
@@ -1404,7 +1404,7 @@
       "name": "authenticationConfig",
       "label": "Authentication",
       "type": "group",
-      "help": "How users sign in: OIDC needs a Keycloak realm, LDAP a reachable directory.",
+      "help": "Comes from the security profile of step 1: nothing to enter for its directory or its OIDC provider.",
       "fields": [
         {
           "name": "global.security.auth.mode",
@@ -1425,7 +1425,7 @@
               "value": "ldap"
             }
           ],
-          "help": "Sets AUTHENTICATION_PROVIDER in the OpenMetadata server. Select 'oidc' to register a Keycloak client automatically."
+          "help": "Set by the security profile of step 1."
         },
         {
           "name": "global.security.auth.oidc.providerName",
@@ -1443,7 +1443,8 @@
           "label": "JWKS URI override",
           "type": "string",
           "placeholder": "Default: {issuerUrl}/protocol/openid-connect/certs",
-          "help": "Leave blank for Keycloak; set only for another OIDC provider.", "helpMore": "For Keycloak it is derived from the issuer: <issuer>/protocol/openid-connect/certs.",
+          "help": "Leave blank for Keycloak; set only for another OIDC provider.",
+          "helpMore": "For Keycloak it is derived from the issuer: <issuer>/protocol/openid-connect/certs.",
           "condition": {
             "field": "global.security.auth.mode",
             "value": "oidc"
@@ -1461,110 +1462,18 @@
           }
         },
         {
-          "name": "global.security.auth.ldap.host",
-          "label": "LDAP host",
-          "type": "string",
-          "required": true,
-          "help": "Hostname of the LDAP/AD server (without ldap:// prefix).",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.port",
-          "label": "LDAP port",
-          "type": "number",
-          "defaultValue": 389,
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.userBaseDn",
-          "label": "User search base DN",
-          "type": "string",
-          "required": true,
-          "help": "Base DN for user lookup, e.g. ou=people,dc=example,dc=com.",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.userSearchFilter",
-          "label": "User search filter",
-          "type": "string",
-          "defaultValue": "(uid={0})",
-          "help": "LDAP filter to locate a user. Use {0} as the username placeholder.",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.bindDn",
-          "label": "Bind DN (read account)",
-          "type": "string",
-          "help": "Service account DN used to search the directory, e.g. cn=svc-om,ou=svc,dc=example,dc=com.",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.bindPassword",
-          "label": "Bind password",
-          "type": "password",
-          "help": "Password for the bind DN.",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.groupBaseDn",
-          "label": "Group search base DN",
-          "type": "string",
-          "help": "Base DN for group membership lookups (optional).",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
           "name": "global.security.auth.ldap.mailAttribute",
           "label": "Email attribute",
           "type": "string",
           "defaultValue": "mail",
-          "help": "LDAP attribute containing the user e-mail address.",
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.startTls",
-          "label": "Use STARTTLS",
-          "type": "boolean",
-          "defaultValue": false,
-          "condition": {
-            "field": "global.security.auth.mode",
-            "value": "ldap"
-          }
-        },
-        {
-          "name": "global.security.auth.ldap.isSsl",
-          "label": "Use LDAPS (SSL)",
-          "type": "boolean",
-          "defaultValue": false,
+          "help": "Directory attribute holding the user's e-mail. OpenMetadata signs a user in by e-mail.",
           "condition": {
             "field": "global.security.auth.mode",
             "value": "ldap"
           }
         }
-      ]
+      ],
+      "helpMore": "With an LDAP or Active Directory profile, OpenMetadata gets the profile's server, base DNs and bind account. Without a profile, users sign in with OpenMetadata's local accounts."
     },
     {
       "name": "hadoopIntegration",
