@@ -411,6 +411,11 @@ public class HelmResource {
                             releaseDto.appliedBy = refreshed.appliedBy;
                         }
                     }
+                    // Listed from its GitOps record only: its redeploy actions start from the values KDPS committed.
+                    if (notInHelm.contains(releaseDto.namespace + "/" + releaseDto.name)) {
+                        releaseDto.valuesHeldInGit =
+                                kubernetesService.hasGitHeldValues(releaseDto.namespace, releaseDto.name);
+                    }
 
                     // Endpoints: combine stored endpointsJson and live discovery. Live state is the
                     // truth (it sees chart-managed Ingress with spec.tls[] and picks https://), so

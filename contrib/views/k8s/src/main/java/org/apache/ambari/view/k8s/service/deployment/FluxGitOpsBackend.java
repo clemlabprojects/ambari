@@ -2335,6 +2335,15 @@ public class FluxGitOpsBackend implements DeploymentBackend {
             throw commitEx;
         }
         boolean committed = commitSha != null;
+        // What Git now holds for the release, kept where KDPS reads a release's values: until something installs the
+        // release with Helm (and for good when Argo CD applies it without Helm), an Upgrade / Config, a resync or a
+        // security refresh starts from these, not from the service's defaults.
+        try {
+            kubernetesService.writeGitHeldValues(namespace, release, committedValues);
+        } catch (RuntimeException e) {
+            LOG.warn("Could not keep the values committed to Git for {}/{}: its actions are offered once it is"
+                    + " installed: {}", namespace, release, e.toString());
+        }
         String alias = keepGitCredential(git, gitSecrets, repoUrl, namespace, release);
         String hostKeys = firstNonBlank(GitHostKeys.compact(gitSecrets.knownHosts()), gitClient.capturedHostKey());
         if (alias != null) {
@@ -3087,6 +3096,11 @@ public class FluxGitOpsBackend implements DeploymentBackend {
             // The branch Flux reconciles no longer holds the release. Flux removes it when it prunes what Git no
             // longer holds; deleted here too for a Flux that does not.
             deleteHelmRelease(namespace, releaseName);
+        }
+        try {
+            kubernetesService.deleteSecret(namespace, KubernetesService.gitHeldValuesSecretName(releaseName));
+        } catch (Exception e) {
+            LOG.warn("Could not delete the values kept for {}/{}: {}", namespace, releaseName, e.toString());
         }
         try {
             releaseMetadataService.delete(namespace, releaseName);

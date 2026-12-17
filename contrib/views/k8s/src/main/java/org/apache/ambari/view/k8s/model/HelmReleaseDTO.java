@@ -61,6 +61,7 @@ public class HelmReleaseDTO {
     public Boolean installed; // false for a GitOps release Helm does not list (not installed by Flux yet, or removed)
     public String runningVersion; // GitOps profile release applied without Helm: the chart version its workloads run
     public String appliedBy; // GitOps profile release applied without Helm: what applied it, e.g. "Argo CD application x"
+    public Boolean valuesHeldInGit; // GitOps release Helm does not list: whether KDPS keeps the values it committed for it, to redeploy from
     public String gitPath;
     public String gitRepoUrl;
     public String gitPrUrl;

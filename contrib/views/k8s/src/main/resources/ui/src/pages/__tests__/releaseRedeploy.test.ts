@@ -1,4 +1,4 @@
-import { gitOptionsForRelease, releaseRedeployPayload } from '../releaseRedeploy';
+import { gitOptionsForRelease, notInstalledByFlux, releaseRedeployPayload } from '../releaseRedeploy';
 import type { HelmRelease } from '../../types';
 
 // Resync, Refresh security profile and worker autoscaling all redeploy a release from the Releases page. Each must
@@ -102,5 +102,22 @@ describe('gitOptionsForRelease', () => {
 
   it('sends nothing for a release deployed with Helm', () => {
     expect(gitOptionsForRelease({ ...gitOps, deploymentMode: 'DIRECT_HELM' })).toBeUndefined();
+  });
+});
+
+describe('notInstalledByFlux', () => {
+  it('offers the redeploy actions of a release waiting in Git once KDPS keeps the values it committed', () => {
+    // Its pull request is open, or nothing reads the repository yet: Upgrade / Config starts from those values.
+    expect(notInstalledByFlux({ installed: false, valuesHeldInGit: true })).toBe(false);
+  });
+
+  it('still refuses a release written to Git by an earlier KDPS, which kept no copy of its values', () => {
+    expect(notInstalledByFlux({ installed: false })).toBe(true);
+    expect(notInstalledByFlux({ installed: false, valuesHeldInGit: false })).toBe(true);
+  });
+
+  it('never refuses a release Helm lists or one applied from Git', () => {
+    expect(notInstalledByFlux({ installed: true })).toBe(false);
+    expect(notInstalledByFlux({})).toBe(false);
   });
 });

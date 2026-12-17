@@ -66,6 +66,8 @@ export interface HelmRelease {
   runningVersion?: string;
   /** A GitOps profile release applied without Helm: what applied it, e.g. "Argo CD application x". */
   appliedBy?: string;
+  /** A GitOps release Helm does not list: whether KDPS keeps the values it committed to Git for it, which its redeploy actions start from. */
+  valuesHeldInGit?: boolean;
   gitPath?: string;
   gitRepoUrl?: string;
   /** The GitOps profile the release is written with; absent for the Flux layout. */

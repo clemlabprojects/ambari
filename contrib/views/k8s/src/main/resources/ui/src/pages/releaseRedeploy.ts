@@ -58,15 +58,19 @@ export function rollbackHeldInGit(release: Pick<HelmRelease, 'deploymentMode'>):
 }
 
 /**
- * Why a GitOps release Flux has not installed offers no action that redeploys it. Those actions start from the values
- * the cluster holds for the release, and it holds none: the change committed would replace the configuration waiting in
- * Git (in its pull request, for one not merged) with the service's defaults.
+ * Why a GitOps release nothing installed offers no action that redeploys it. Those actions start from the release's
+ * current values: Helm's once it is installed, else the ones KDPS kept when it committed the release to Git. A release
+ * committed by an earlier KDPS has neither: the change committed would replace the configuration waiting in Git (in
+ * its pull request, for one not merged) with the service's defaults.
  */
-export const NOT_INSTALLED_BY_FLUX = 'Flux has not installed this release, so the cluster holds none of its'
-  + ' configuration to start from: this action would replace the configuration waiting in Git with defaults. Change'
-  + ' the release in Git, or use this action once Flux has installed it.';
+export const NOT_INSTALLED_BY_FLUX = 'This release is not installed yet, and it was written to Git by an earlier KDPS'
+  + ' that kept no copy of its configuration: this action would replace the configuration waiting in Git with'
+  + ' defaults. Change the release in Git, or use this action once it is installed.';
 
-/** Whether a release is listed from its GitOps record only: Helm does not list it, so it has no values to redeploy. */
-export function notInstalledByFlux(release: Pick<HelmRelease, 'installed'>): boolean {
-  return release.installed === false;
+/**
+ * Whether a release has no values to redeploy from: listed from its GitOps record only (Helm does not list it), and
+ * KDPS kept no copy of the values it committed for it.
+ */
+export function notInstalledByFlux(release: Pick<HelmRelease, 'installed' | 'valuesHeldInGit'>): boolean {
+  return release.installed === false && !release.valuesHeldInGit;
 }

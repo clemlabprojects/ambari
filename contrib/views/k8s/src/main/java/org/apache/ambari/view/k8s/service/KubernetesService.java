@@ -8893,6 +8893,14 @@ public class KubernetesService {
                         .list().getItems());
 
                 if (secrets.isEmpty()) {
+                    // A GitOps release nothing installed with Helm yet (its pull request is open, or Argo CD
+                    // applies it): the values KDPS committed to Git for it are its configuration.
+                    Map<String, Object> heldInGit = readGitHeldValues(namespace, releaseName);
+                    if (!heldInGit.isEmpty()) {
+                        LOG.info("No Helm release secret for {}/{}: using the values KDPS committed to Git",
+                                namespace, releaseName);
+                        return heldInGit;
+                    }
                     LOG.warn("No Helm release secret found for {}/{}", namespace, releaseName);
                     return Collections.emptyMap();
                 }
@@ -8913,6 +8921,60 @@ public class KubernetesService {
             LOG.error("Failed to decode Helm values for {}/{}", namespace, releaseName, e);
             throw new RuntimeException("Could not retrieve configuration: " + e.getMessage());
         }
+    }
+
+    /** Key of {@link #gitHeldValuesSecretName} holding the values, as YAML. */
+    static final String GIT_HELD_VALUES_KEY = "values.yaml";
+
+    /**
+     * The Secret in which KDPS keeps the values it last committed to Git for a GitOps release: what Helm holds once
+     * the release is installed with Helm, and all there is to start an Upgrade / Config, a resync or a security refresh
+     * from until then (a pull request not merged, a repository nothing reads yet) or when it never is (Argo CD renders
+     * the chart itself).
+     */
+    public static String gitHeldValuesSecretName(String releaseName) {
+        return "kdps-git-values-" + releaseName;
+    }
+
+    /**
+     * Keeps the values KDPS committed to Git for a release ({@link #gitHeldValuesSecretName}). They may hold the
+     * release's passwords (a Flux release, whose own values Secret holds them too), hence a Secret.
+     */
+    public void writeGitHeldValues(String namespace, String releaseName, Map<String, Object> values) {
+        try {
+            String yaml = new com.fasterxml.jackson.databind.ObjectMapper(
+                    new com.fasterxml.jackson.dataformat.yaml.YAMLFactory())
+                    .writeValueAsString(values == null ? Map.of() : values);
+            createOrUpdateOpaqueSecret(namespace, gitHeldValuesSecretName(releaseName), GIT_HELD_VALUES_KEY,
+                    yaml.getBytes(StandardCharsets.UTF_8));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException("Could not write the values of " + namespace + "/" + releaseName
+                    + " as YAML: " + e.getMessage(), e);
+        }
+    }
+
+    /** The values KDPS committed to Git for a release ({@link #writeGitHeldValues}); empty when it kept none. */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> readGitHeldValues(String namespace, String releaseName) {
+        try {
+            Optional<String> yaml = readOpaqueSecretKeyAsString(namespace, gitHeldValuesSecretName(releaseName),
+                    GIT_HELD_VALUES_KEY);
+            if (yaml == null || yaml.isEmpty() || yaml.get().isBlank()) {
+                return Collections.emptyMap();
+            }
+            Map<String, Object> values = new com.fasterxml.jackson.databind.ObjectMapper(
+                    new com.fasterxml.jackson.dataformat.yaml.YAMLFactory()).readValue(yaml.get(), Map.class);
+            return values == null ? Collections.emptyMap() : values;
+        } catch (Exception e) {
+            LOG.warn("Could not read the values KDPS committed to Git for {}/{}: {}", namespace, releaseName,
+                    e.toString());
+            return Collections.emptyMap();
+        }
+    }
+
+    /** Whether KDPS keeps the values it committed to Git for a release ({@link #writeGitHeldValues}). */
+    public boolean hasGitHeldValues(String namespace, String releaseName) {
+        return !readGitHeldValues(namespace, releaseName).isEmpty();
     }
 
     /**
