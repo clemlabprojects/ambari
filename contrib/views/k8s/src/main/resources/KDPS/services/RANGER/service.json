@@ -978,7 +978,17 @@
           "name": "admin.audit.enabled",
           "label": "Read audit from Solr",
           "type": "boolean",
-          "defaultValue": true
+          "defaultValue": false,
+          "autoEnableWhenContext": "ranger",
+          "help": "Shows in Ranger Admin the audit that plugins write to the platform context's Solr.",
+          "helpMore": "On by default when the context has a Ranger: its audit Solr is then read, with the release's keytab when it uses Kerberos. Without a context, give Solr's URLs or its ZooKeeper below, or leave it off.",
+          "needsOneOf": {
+            "fields": [
+              "admin.audit.solr.zookeepers",
+              "admin.audit.solr.urls"
+            ],
+            "message": "'Read audit from Solr' is on, but there is no Solr to read: the platform context gives none. Give 'Solr ZooKeeper' or 'Solr URLs', or turn it off."
+          }
         },
         {
           "name": "admin.audit.solr.urls",

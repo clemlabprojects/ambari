@@ -48,7 +48,7 @@ import { showRefusal } from '../components/common/refusalDialog';
 import { useClusterCapabilities, fieldCapabilityAvailable } from '../components/ServiceInstallationModal/capabilities';
 import { applyFormDefaults, buildChartValues, seedFieldsFromValues } from '../components/ServiceInstallationModal/chartValues';
 import { resourceCheckErrors } from '../components/ServiceInstallationModal/resourceChecks';
-import { requiredFieldErrors, requiredUnlessAnyErrors } from '../components/ServiceInstallationModal/requiredUnless';
+import { needsOneOfErrors, requiredFieldErrors, requiredUnlessAnyErrors } from '../components/ServiceInstallationModal/requiredUnless';
 import { followReleaseName, keytabSecretName, tlsSecretName } from '../components/ServiceInstallationModal/derivedSecretNames';
 import { buildTlsPayload } from '../components/ServiceInstallationModal/tlsPayload';
 import { buildIngressTlsPayload, describeCurrentIngressTls, describeExistingSecretReplacement, describeIngressTlsChange, ingressTlsChange, ingressTlsNotice, keptCertificateHostProblem, KEEP_CURRENT_TLS, offersKeepCurrentTls, securityProfileIngress, seedKeepCurrentTls, unconfirmedTlsReplacement, upgradeChartFormValues, type CurrentIngressTls } from '../components/ServiceInstallationModal/ingressTls';
@@ -920,6 +920,7 @@ const ServiceWizardPage: React.FC = () => {
     const profileNow = profileNameNow ? (securityProfiles?.profiles as any)?.[profileNameNow] : undefined;
     const fieldErrors = [...Object.values(hiveWriteErrors(def, resolvedSel as any, installValues)),
       ...Object.values(userSyncDirectoryErrors(def, installValues, profileNameNow, profileNow)),
+      ...Object.values(needsOneOfErrors(form, installValues, (resolvedSel as any)?.resolvedFields)),
       ...Object.values(polarisErrors)];
     const errors = [...requiredFieldErrors(form, installValues, platform),
       ...requiredUnlessAnyErrors(form, installValues, platform), ...fieldErrors];
@@ -1257,6 +1258,7 @@ const ServiceWizardPage: React.FC = () => {
   const typedPolarisUri = getAtStr(installValues, 'icebergCatalog.restUri');
   const hiveErrors = hiveWriteErrors(def, resolvedSel as any, installValues);
   const chartErrors = { ...hiveErrors, ...polarisErrors,
+    ...needsOneOfErrors(Array.isArray(def?.form) ? def.form : undefined, installValues, (resolvedSel as any)?.resolvedFields),
     ...userSyncDirectoryErrors(def, installValues, (installValues as any)?.securityProfile || undefined,
       (installValues as any)?.securityProfile ? (securityProfiles?.profiles as any)?.[(installValues as any).securityProfile] : undefined) };
   const hiveErrorKey = JSON.stringify(chartNextTried ? chartErrors : {});

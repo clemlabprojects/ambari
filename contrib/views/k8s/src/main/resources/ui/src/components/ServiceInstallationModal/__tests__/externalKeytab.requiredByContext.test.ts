@@ -20,6 +20,7 @@
 // managed cluster.
 /* eslint-disable @typescript-eslint/no-var-requires */
 import { requiredByContextOf } from '../DynamicFormField';
+import { needsOneOfErrors } from '../requiredUnless';
 
 const rule = { field: 'kerberos.enabled', equals: 'true', unlessContext: 'kerberos.kdcAccount' };
 const kerberized = (kind: string) => ({ value: 'true', kind, resolved: true });
@@ -49,5 +50,33 @@ describe('external keytab Secret', () => {
     const rules = text.match(/"requiredWhenContext":\{[^}]*\}/g) || [];
     expect(rules.length).toBe(1);
     expect(JSON.parse(`{${rules[0]}}`).requiredWhenContext.unlessContext).toBe('kerberos.kdcAccount');
+  });
+});
+
+describe("Ranger 'Read audit from Solr'", () => {
+  const ranger = require('../../../../../KDPS/services/RANGER/service.json');
+  const on = { admin: { audit: { enabled: true } } };
+
+  it('is off unless the platform context has a Ranger', () => {
+    const text = JSON.stringify(ranger.form);
+    expect(text).toContain('"name":"admin.audit.enabled"');
+    const field = JSON.parse(text.match(/\{"name":"admin\.audit\.enabled"[^]*?"needsOneOf":\{[^}]*\}\}/)![0]);
+    expect(field.defaultValue).toBe(false);
+    expect(field.autoEnableWhenContext).toBe('ranger');
+  });
+
+  it('is refused at Chart Settings when it is on with no Solr to read', () => {
+    const errors = needsOneOfErrors(ranger.form, on, {});
+    expect(Object.keys(errors)).toEqual(['admin.audit.enabled']);
+    expect(errors['admin.audit.enabled']).toContain('no Solr to read');
+    expect(needsOneOfErrors(ranger.form, on, undefined)).toEqual(errors);
+  });
+
+  it('passes with the Solr of the context, a typed one, or the switch off', () => {
+    expect(needsOneOfErrors(ranger.form, on, { 'ranger.auditSolrZookeepers': 'zk1:2181/infra-solr' })).toEqual({});
+    expect(needsOneOfErrors(ranger.form, on, { 'ranger.auditSolrUrls': 'http://solr:8886/solr' })).toEqual({});
+    expect(needsOneOfErrors(ranger.form,
+      { admin: { audit: { enabled: true, solr: { urls: 'http://solr:8886/solr' } } } }, {})).toEqual({});
+    expect(needsOneOfErrors(ranger.form, { admin: { audit: { enabled: false } } }, {})).toEqual({});
   });
 });
