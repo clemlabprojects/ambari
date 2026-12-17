@@ -123,6 +123,31 @@
       "comment": "Grant anyuid ONLY to the SAs whose images pin a UID/GID or run as root: the bundled OpenSearch (uses the namespace 'default' SA, hardcodes fsGroup:1000/runAsUser) and every Airflow component/job (uid 50000) — INCLUDING the migrate-database-job and create-user-job SAs (their pods run the airflow image as uid 50000 and are what apply/seed the metadata DB; miss them and the DB never migrates -> app pods hang on wait-for-airflow-migrations). The OpenMetadata server SA ('{{releaseName}}') and both postgres SAs are intentionally EXCLUDED so they keep restricted-v2 — the server pods set runAsNonRoot with no UID and need the platform to inject one, which anyuid would suppress. Airflow SA names are {{releaseName}}-airflow-<component> and need not exist yet (RBAC binds by name).",
       "scc": "anyuid",
       "unlessFormField": "runAsUser",
+      "accountRules": [
+        {
+          "serviceAccounts": [
+            "default"
+          ],
+          "unlessFormField": "externalOpensearch.host",
+          "_why": "the bundled OpenSearch runs with the namespace's default account: none with an external OpenSearch"
+        },
+        {
+          "serviceAccounts": [
+            "{{releaseName}}-airflow-scheduler",
+            "{{releaseName}}-airflow-api-server",
+            "{{releaseName}}-airflow-triggerer",
+            "{{releaseName}}-airflow-dag-processor",
+            "{{releaseName}}-airflow-statsd",
+            "{{releaseName}}-airflow-worker",
+            "{{releaseName}}-airflow-webserver",
+            "{{releaseName}}-airflow-flower",
+            "{{releaseName}}-airflow-migrate-database-job",
+            "{{releaseName}}-airflow-create-user-job"
+          ],
+          "when": "dependencies.enabled",
+          "_why": "the bundled Airflow's accounts: none while it is off"
+        }
+      ],
       "serviceAccounts": [
         "default",
         "{{releaseName}}-airflow-scheduler",

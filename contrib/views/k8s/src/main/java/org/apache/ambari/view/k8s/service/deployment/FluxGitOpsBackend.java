@@ -1343,9 +1343,13 @@ public class FluxGitOpsBackend implements DeploymentBackend {
             return;
         }
         if (def == null || def.openshiftScc == null || def.openshiftScc.isEmpty()) return;
+        // As for a Helm deploy: no grant with a UID of the project given, and only the accounts of what is installed.
+        List<Map<String, Object>> needed = org.apache.ambari.view.k8s.service.CommandService.sccGrantsNeeded(
+                def.openshiftScc, request.getFormValues(), request.getValues());
+        if (needed.isEmpty()) return;
         List<String> warnings = new ArrayList<>();
         String problem = kubernetesService.checkSccGrants(request.getNamespace(), request.getReleaseName(),
-                def.openshiftScc, warnings);
+                needed, warnings);
         if (problem != null) {
             throw new IllegalStateException("Cannot deploy " + request.getReleaseName()
                     + " on OpenShift — required Security Context Constraints are not granted.\n" + problem);

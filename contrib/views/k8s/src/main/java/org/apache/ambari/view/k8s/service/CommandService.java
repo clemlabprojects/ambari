@@ -7139,7 +7139,7 @@ public class CommandService {
      * @param values     the release's values, where a redeploy without the wizard finds what the form set under the
      *                   same name; may be null
      */
-    static List<Map<String, Object>> sccGrantsNeeded(List<Map<String, Object>> declared, Map<String, Object> formValues,
+    public static List<Map<String, Object>> sccGrantsNeeded(List<Map<String, Object>> declared, Map<String, Object> formValues,
                                                      Map<String, Object> values) {
         if (declared == null || declared.isEmpty()) return List.of();
         List<Map<String, Object>> needed = new ArrayList<>();
@@ -7149,9 +7149,47 @@ public class CommandService {
             if (field != null && (filledIn(formValues, String.valueOf(field)) || filledIn(values, String.valueOf(field)))) {
                 continue;
             }
-            needed.add(grant);
+            // Only the accounts of what this deploy installs (accountRules): a release with an external OpenSearch
+            // has no bundled one to grant, one without the bundled Airflow none of its accounts.
+            Map<String, Object> narrowed = withAccountsInstalled(grant, formValues, values);
+            if (narrowed != null) needed.add(narrowed);
         }
         return needed;
+    }
+
+    /**
+     * A grant with the service accounts this deploy installs. Each of its {@code accountRules} names accounts that
+     * exist only {@code when} a value is true (the bundled Airflow is on) or {@code unlessFormField} is left blank
+     * (no external OpenSearch is given); an account no rule names is always there.
+     *
+     * @return the grant as it is when it has no rules, a copy with fewer accounts, or {@code null} when none is left
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> withAccountsInstalled(Map<String, Object> grant, Map<String, Object> formValues,
+                                                             Map<String, Object> values) {
+        if (!(grant.get("accountRules") instanceof List<?> rules) || !(grant.get("serviceAccounts") instanceof List<?> all)) {
+            return grant;
+        }
+        java.util.Set<String> absent = new java.util.LinkedHashSet<>();
+        for (Object entry : rules) {
+            if (!(entry instanceof Map<?, ?> rule) || !(rule.get("serviceAccounts") instanceof List<?> accounts)) continue;
+            Object when = rule.get("when");
+            Object unless = rule.get("unlessFormField");
+            boolean installed = (when == null
+                    || GeneratedSecretService.isOn(String.valueOf(when), values, formValues))
+                    && (unless == null || !(filledIn(formValues, String.valueOf(unless))
+                    || filledIn(values, String.valueOf(unless))));
+            if (!installed) accounts.forEach(a -> absent.add(String.valueOf(a)));
+        }
+        if (absent.isEmpty()) return grant;
+        List<Object> left = new ArrayList<>();
+        for (Object account : all) {
+            if (!absent.contains(String.valueOf(account))) left.add(account);
+        }
+        if (left.isEmpty()) return null;
+        Map<String, Object> narrowed = new LinkedHashMap<>((Map<String, Object>) grant);
+        narrowed.put("serviceAccounts", left);
+        return narrowed;
     }
 
     private static boolean filledIn(Map<String, Object> source, String name) {

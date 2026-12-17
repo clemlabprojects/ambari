@@ -120,4 +120,41 @@ class OpenShiftRunAsUserSccTest {
         assertEquals("runAsUser", OPENMETADATA.openshiftScc.get(0).get("unlessFormField"));
     }
 
+    // ---- Without a UID (a release installed before): only the grants of what the deploy installs ----
+
+    @SuppressWarnings("unchecked")
+    private static List<String> accountsNeeded(Map<String, Object> form, Map<String, Object> values) {
+        List<Map<String, Object>> needed = CommandService.sccGrantsNeeded(OPENMETADATA.openshiftScc, form, values);
+        return needed.isEmpty() ? List.of() : (List<String>) needed.get(0).get("serviceAccounts");
+    }
+
+    @Test
+    void withTheBundledAirflowAndOpenSearchEveryAccountIsAsked() {
+        List<String> accounts = accountsNeeded(Map.of(), Map.of("dependencies", Map.of("enabled", true)));
+
+        assertEquals(OPENMETADATA.openshiftScc.get(0).get("serviceAccounts"), accounts);
+        assertTrue(accounts.contains("default") && accounts.contains("{{releaseName}}-airflow-scheduler"));
+    }
+
+    @Test
+    void withoutTheBundledAirflowOnlyOpenSearchsAccountIsAsked() {
+        assertEquals(List.of("default"), accountsNeeded(Map.of(), Map.of()));
+        assertEquals(List.of("default"), accountsNeeded(Map.of(), Map.of("dependencies", Map.of("enabled", false))));
+    }
+
+    @Test
+    void withAnExternalOpenSearchOnlyAirflowsAccountsAreAsked() {
+        List<String> accounts = accountsNeeded(Map.of("externalOpensearch", Map.of("host", "search.example.com")),
+                Map.of("dependencies", Map.of("enabled", true)));
+
+        assertFalse(accounts.contains("default"));
+        assertEquals(10, accounts.size());
+        assertTrue(accounts.stream().allMatch(a -> a.contains("-airflow-")));
+    }
+
+    @Test
+    void withNeitherNoGrantIsAsked() {
+        assertTrue(accountsNeeded(Map.of("externalOpensearch", Map.of("host", "search.example.com")), Map.of())
+                .isEmpty());
+    }
 }
