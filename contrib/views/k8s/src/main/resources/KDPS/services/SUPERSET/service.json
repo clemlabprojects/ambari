@@ -1186,7 +1186,7 @@
           "label": "External Superset service keytab Secret",
           "type": "secret-discovery",
           "condition": { "field": "hiveDb.enabled", "value": true },
-          "requiredWhenContext": { "field": "hive.authMode", "equals": "kerberos" },
+          "requiredWhenContext": { "field": "hive.authMode", "equals": "kerberos", "unlessContext": "kerberos.kdcAccount" },
           "excludeFromValues": true,
           "help": "Secret with Superset's keytab from another realm. Blank: KDPS issues it.", "helpMore": "Only for an external context with a Kerberos Hive whose KDC KDPS cannot reach (no KDC account on the context). The Secret, in the release namespace, holds key 'keytab'; set its principal below.\nkubectl -n <ns> create secret generic superset-keytab --from-file=keytab=./superset.keytab"
         },

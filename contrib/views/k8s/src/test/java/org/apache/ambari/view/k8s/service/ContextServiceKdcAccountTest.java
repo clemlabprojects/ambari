@@ -132,4 +132,16 @@ class ContextServiceKdcAccountTest {
 
         assertFalse(storeTouched);
     }
+
+    @Test
+    void aContextSaysWhetherKdpsIssuesItsKeytabsWithoutReadingTheCredentialStore() {
+        // What the wizard reads to stop asking for a keytab made elsewhere (kerberos.kdcAccount).
+        assertTrue(ContextService.holdsKdcAccount(contexts.save(cdp(activeDirectory(), "s3cret"))));
+        contexts.delete("cdp-prod");
+        storeTouched = false;
+
+        assertFalse(ContextService.holdsKdcAccount(contexts.save(cdp(Map.of("realm", "CORP.EXAMPLE.COM"), null))));
+        assertFalse(ContextService.holdsKdcAccount(null));
+        assertFalse(storeTouched);
+    }
 }

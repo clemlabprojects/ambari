@@ -21,7 +21,7 @@ export interface FormFieldBase {
    * and the context resolves `field` (a "<capability>.<field>" key) to `equals` — e.g. the
    * external keytab Secret once a CDP/EXTERNAL context's Hive resolves to Kerberos.
    */
-  requiredWhenContext?: { field: string; equals: string };
+  requiredWhenContext?: { field: string; equals: string; unlessContext?: string };
   /** Compares the value with the limit in another field before the deploy (see resourceChecks.ts). */
   resourceCheck?: ResourceCheck;
   /** Makes the field mandatory while every one of the other fields it names is empty (see requiredUnless.ts). */

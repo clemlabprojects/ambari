@@ -45,6 +45,20 @@ const notesOf = (field: FormField) => fieldNotes(field.consequence, field.notice
 const toNameParts = (name: string): string[] =>
   name.replace(/\\\./g, '__DOT__').split('.').map((p: string) => p.replace(/__DOT__/g, '.'));
 
+/**
+ * Whether a field's `requiredWhenContext` makes it mandatory: the selected context is not the managed one, resolves
+ * the named field to the given value, and does not resolve `unlessContext` to 'true'.
+ */
+export function requiredByContextOf(
+  rule: { field: string; equals: string; unlessContext?: string } | undefined,
+  resolved: { value?: string; kind?: string; resolved: boolean },
+  unless: { value?: string; resolved: boolean },
+): boolean {
+  if (!rule || !resolved.resolved || !resolved.kind || resolved.kind === 'MANAGED') return false;
+  if (String(resolved.value).toLowerCase() !== String(rule.equals).toLowerCase()) return false;
+  return !(rule.unlessContext && unless.resolved && String(unless.value).toLowerCase() === 'true');
+}
+
 const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = ({ field, upgradeMode }) => {
   const form = Form.useFormInstance();
   // antd setFieldValue/setFieldsValue do NOT fire the Form's onValuesChange, so any programmatic
@@ -52,14 +66,21 @@ const DynamicFormField: React.FC<{ field: FormField; upgradeMode?: boolean }> = 
   const syncFields = React.useContext(FieldSyncContext);
   // `requiredWhenContext`: mandatory once a non-managed Platform Context resolves the named
   // capability field to the given value (hook called unconditionally — rule-of-hooks).
-  const reqWhen = (field as any).requiredWhenContext as { field: string; equals: string } | undefined;
+  // `unlessContext`: a field of the context that lifts the requirement once the context resolves it to 'true', e.g.
+  // the KDC account KDPS issues the keytab with, which makes a keytab made elsewhere optional.
+  const reqWhen = (field as any).requiredWhenContext as { field: string; equals: string; unlessContext?: string } | undefined;
   const reqCtx = useResolvedContextValue(reqWhen?.field);
-  const requiredByContext = !!reqWhen && reqCtx.resolved && !!reqCtx.kind && reqCtx.kind !== 'MANAGED'
-    && String(reqCtx.value).toLowerCase() === String(reqWhen.equals).toLowerCase();
+  const unlessCtx = useResolvedContextValue(reqWhen?.unlessContext);
+  const requiredByContext = requiredByContextOf(reqWhen, reqCtx, unlessCtx);
   const rules = [{
     required: (field as any).required || requiredByContext,
     message: requiredByContext
-      ? `'${field.label}' is required: the selected Platform Context resolves ${reqWhen?.field} to '${reqCtx.value}'.`
+      ? (reqWhen?.unlessContext === 'kerberos.kdcAccount'
+        // Why KDPS cannot issue it, and the two ways out.
+        ? `'${field.label}' is required: the selected Platform Context uses Kerberos and holds no KDC account, so KDPS`
+          + ' cannot issue the keytab itself. Give the context a KDC account (Platform Contexts), or name a Secret'
+          + ' holding the keytab here.'
+        : `'${field.label}' is required: the selected Platform Context resolves ${reqWhen?.field} to '${reqCtx.value}'.`)
       : `Field '${field.label}' is required.`,
   }, ...patternRules(field.pattern, field.validationHint)];
   const isLocked = upgradeMode && (field.name === 'releaseName' || field.name === 'namespace');

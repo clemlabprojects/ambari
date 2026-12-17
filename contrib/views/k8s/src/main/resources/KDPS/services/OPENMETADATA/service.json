@@ -1781,10 +1781,7 @@
               "name": "hive.externalKeytabSecret",
               "label": "External ingestion service keytab Secret",
               "type": "secret-discovery",
-              "requiredWhenContext": {
-                "field": "hive.authMode",
-                "equals": "kerberos"
-              },
+              "requiredWhenContext": { "field": "hive.authMode", "equals": "kerberos", "unlessContext": "kerberos.kdcAccount" },
               "excludeFromValues": true,
               "help": "Secret with the ingestion keytab from another realm. Blank: KDPS issues it.",
               "helpMore": "Only for an external context whose KDC KDPS cannot reach (no KDC account on the context). Key 'service.keytab'; the principal is read from it. It serves all federated ingestion: Hive, Atlas, HDFS.\nkubectl -n <ns> create secret generic om-keytab --from-file=service.keytab=./om-ingestion.keytab"

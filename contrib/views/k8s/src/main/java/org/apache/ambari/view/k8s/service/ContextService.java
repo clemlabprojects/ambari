@@ -20,6 +20,7 @@ package org.apache.ambari.view.k8s.service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -133,6 +134,18 @@ public class ContextService {
     }
 
     /** The contexts' KDC accounts, kept in Ambari's credential store. Overridden by tests. */
+    /** Resolved field set to {@code true} when the context holds a KDC account KDPS issues keytabs with. */
+    public static final String KDC_ACCOUNT_FIELD = "kerberos.kdcAccount";
+
+    /**
+     * Whether a context holds a KDC account, from the context's own record of its saved passwords: Ambari's credential
+     * store is not read, which a context without a KDC account never touches.
+     */
+    static boolean holdsKdcAccount(KdpsContextEntity entity) {
+        String keys = entity == null ? null : entity.getSecretKeys();
+        return keys != null && Arrays.asList(keys.split(",")).contains(ContextKdcAccount.PASSWORD_KEY);
+    }
+
     public ContextKdcAccount kdcAccount() {
         return new ContextKdcAccount(ContextKdcAccount.credentialStore(
                 new org.apache.ambari.view.k8s.utils.AmbariAliasResolver(viewContext)));
@@ -904,6 +917,11 @@ public class ContextService {
         noteSharedRealm(rc, entity);
         alignRealmWithContextKrb5Conf(rc);
         markKerberosEnabled(rc, effectiveAmbari, effectiveCluster);
+        // Whether KDPS issues the keytabs of the releases on this context itself: with the KDC account the context
+        // holds. The wizard then asks for no keytab made elsewhere.
+        if (holdsKdcAccount(entity)) {
+            rc.getResolvedFields().put(KDC_ACCOUNT_FIELD, "true");
+        }
         // The Ambari server itself, for a chart whose pods call its REST API (the built-in services never
         // do: the view calls Ambari for them).
         rc.getResolvedFields().putAll(ambariFields(rc.getKind(), rc.getClusterName(),

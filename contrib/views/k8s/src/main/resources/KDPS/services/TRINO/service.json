@@ -2914,7 +2914,7 @@
           "name": "hive.externalKeytabSecret",
           "label": "External Trino service keytab Secret",
           "type": "secret-discovery",
-          "requiredWhenContext": { "field": "kerberos.enabled", "equals": "true" },
+          "requiredWhenContext": { "field": "kerberos.enabled", "equals": "true", "unlessContext": "kerberos.kdcAccount" },
           "excludeFromValues": true,
           "help": "Secret holding Trino's keytab from another realm. Blank: KDPS issues it.", "helpMore": "Only for an external context whose KDC KDPS cannot reach (no KDC account on the context). The Secret, in the release namespace, holds key 'service.keytab'. It is Trino's identity for every Kerberos backend: Hive Metastore, HDFS, Ranger.\nCreate it first: kubectl -n <ns> create secret generic trino-keytab --from-file=service.keytab=./trino.keytab"
         },
