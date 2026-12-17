@@ -1,0 +1,16 @@
+{
+  "name": "polaris-accounts",
+  "credentials": true,
+  "description": "Secret of Polaris' bootstrap principal. Leave the field empty and KDPS generates the secret, or keeps the one the release runs with.",
+  "properties": [
+    {
+      "name": "root_secret",
+      "displayName": "Root principal secret (root)",
+      "type": "password",
+      "placeholder": "Empty: KDPS generates it, or keeps the current one",
+      "description": "Client secret of Polaris' 'root' principal (client id 'root'), which administers every catalog. On a release already installed, KDPS resets it in Polaris first, then in the release's Secret. KDPS signs in with it to give other releases access to a catalog.",
+      "pattern": "^\\S{16,}$",
+      "patternMessage": "At least 16 characters, without spaces."
+    }
+  ]
+}

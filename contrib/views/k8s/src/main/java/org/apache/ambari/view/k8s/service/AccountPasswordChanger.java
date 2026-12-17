@@ -53,6 +53,9 @@ public class AccountPasswordChanger implements GeneratedSecretService.PasswordCh
     /** {@link GeneratedSecret#changeWith}: Ranger Admin's own password change. */
     static final String RANGER_USER = "ranger-user";
 
+    /** {@link GeneratedSecret#changeWith}: Polaris' credential reset, by the principal itself. */
+    static final String POLARIS_PRINCIPAL = "polaris-principal";
+
     private final KubernetesService kubernetes;
     private final Supplier<Collection<X509Certificate>> trusted;
     private final HttpClient testClient;
@@ -81,7 +84,7 @@ public class AccountPasswordChanger implements GeneratedSecretService.PasswordCh
             // Nothing runs yet (a first install that did not get through): the release starts with the new value.
             return null;
         }
-        if (!RANGER_USER.equals(spec.changeWith)) {
+        if (!RANGER_USER.equals(spec.changeWith) && !POLARIS_PRINCIPAL.equals(spec.changeWith)) {
             throw new IllegalStateException("KDPS cannot change " + what + ": change it in the service itself, and"
                     + " leave the field empty.");
         }
@@ -90,7 +93,12 @@ public class AccountPasswordChanger implements GeneratedSecretService.PasswordCh
         String base = baseUrl(namespace, service, spec.changePort == null ? 80 : spec.changePort);
         try {
             HttpClient http = client(base, namespace + "/" + releaseName);
-            changeRangerPassword(http, base, account, oldValue, newValue, what);
+            if (POLARIS_PRINCIPAL.equals(spec.changeWith)) {
+                changePolarisSecret(http, base, spec.changeRealm == null || spec.changeRealm.isBlank()
+                        ? "POLARIS" : spec.changeRealm.trim(), account, oldValue, newValue, what);
+            } else {
+                changeRangerPassword(http, base, account, oldValue, newValue, what);
+            }
             LOG.info("Changed {} through {}", what, base);
             return null;
         } catch (IllegalStateException e) {
@@ -179,6 +187,65 @@ public class AccountPasswordChanger implements GeneratedSecretService.PasswordCh
             throw new IllegalStateException("KDPS could not change " + what + ": Ranger answered HTTP "
                     + changed.statusCode() + (reason.isBlank() ? "" : " (" + reason + ")") + ". Nothing was changed.");
         }
+    }
+
+    /**
+     * Polaris: the principal signs in with its current secret (client credentials, its client id being its name, as
+     * for the bootstrap principal {@code root}) and resets its own credentials to the secret given. Polaris keeps the
+     * client id.
+     */
+    static void changePolarisSecret(HttpClient http, String base, String realm, String principal, String oldValue,
+                                    String newValue, String what) throws Exception {
+        HttpResponse<String> signedIn = polarisToken(http, base, realm, principal, oldValue);
+        if (signedIn.statusCode() == 401 || signedIn.statusCode() == 400 || signedIn.statusCode() == 403) {
+            // A retry after the reset went through but its Secret could not be written: nothing more to do.
+            if (polarisToken(http, base, realm, principal, newValue).statusCode() == 200) return;
+            throw new IllegalStateException("KDPS could not change " + what + ": Polaris refuses the secret the"
+                    + " release's Secret holds for it (HTTP " + signedIn.statusCode() + "), so it was rotated in"
+                    + " Polaris since. Nothing was changed. Leave the field empty and reset the credentials in Polaris.");
+        }
+        if (signedIn.statusCode() != 200) {
+            throw new IllegalStateException("KDPS could not change " + what + ": Polaris answered HTTP "
+                    + signedIn.statusCode() + " to the principal's sign-in. Nothing was changed.");
+        }
+        String token = JSON.readTree(signedIn.body()).path("access_token").asText("");
+        if (token.isBlank()) {
+            throw new IllegalStateException("KDPS could not change " + what + ": Polaris gave no access token."
+                    + " Nothing was changed.");
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("clientSecret", newValue);
+        HttpResponse<String> reset = http.send(HttpRequest.newBuilder(URI.create(base + "/api/management/v1/principals/"
+                        + java.net.URLEncoder.encode(principal, StandardCharsets.UTF_8) + "/reset"))
+                .timeout(Duration.ofSeconds(30)).header("Authorization", "Bearer " + token)
+                .header("Polaris-Realm", realm).header("Content-Type", "application/json")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (reset.statusCode() / 100 != 2) {
+            // Polaris' message says what it refuses (a secret too short, the reset turned off); never the secret.
+            String reason = "";
+            try {
+                reason = JSON.readTree(reset.body() == null || reset.body().isBlank() ? "{}" : reset.body())
+                        .path("error").path("message").asText("");
+            } catch (Exception ignored) {
+                // not JSON: the status says enough
+            }
+            if (reason.contains(newValue) || reason.contains(oldValue)) reason = "";
+            throw new IllegalStateException("KDPS could not change " + what + ": Polaris answered HTTP "
+                    + reset.statusCode() + (reason.isBlank() ? "" : " (" + reason + ")") + ". Nothing was changed.");
+        }
+    }
+
+    private static HttpResponse<String> polarisToken(HttpClient http, String base, String realm, String clientId,
+                                                     String secret) throws Exception {
+        String form = "grant_type=client_credentials&client_id="
+                + java.net.URLEncoder.encode(clientId, StandardCharsets.UTF_8) + "&client_secret="
+                + java.net.URLEncoder.encode(secret, StandardCharsets.UTF_8) + "&scope=PRINCIPAL_ROLE:ALL";
+        return http.send(HttpRequest.newBuilder(URI.create(base + "/api/catalog/v1/oauth/tokens"))
+                .timeout(Duration.ofSeconds(30)).header("Content-Type", "application/x-www-form-urlencoded")
+                .header("Polaris-Realm", realm).header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(form)).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static HttpResponse<String> send(HttpClient http, HttpRequest.Builder request, String user,

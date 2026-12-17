@@ -53,7 +53,9 @@ public class GeneratedSecret {
 
     /**
      * Chart values the deploy sets, dotted path to template: {@code {{secretName}}}, {@code {{releaseName}}},
-     * {@code {{namespace}}}, and {@code {{generated}}}, "true" from the deploy that generated a value of the Secret
+     * {@code {{namespace}}}, {@code {{revision}}} (a short digest of the Secret's values, which changes with any of
+     * them: set as a pod annotation, it restarts the pods that read the Secret only when they start), and
+     * {@code {{generated}}}, "true" from the deploy that generated a value of the Secret
      * until a deploy that carried it has succeeded, else "false". The chart then sets the value on an account that
      * already exists (e.g. Superset's {@code init.adminUser.resetPassword}): a deploy that failed, was refused or
      * waits for its GitOps merge has not done it yet, so the next one asks again. A list index ({@code env[0].name})
@@ -94,6 +96,9 @@ public class GeneratedSecret {
     public String changeService;
 
     public Integer changePort;
+
+    /** The Polaris realm {@code polaris-principal} signs in to and acts on; {@code POLARIS} when unset. */
+    public String changeRealm;
 
     /** One key of the Secret. */
     @JsonIgnoreProperties(ignoreUnknown = true)

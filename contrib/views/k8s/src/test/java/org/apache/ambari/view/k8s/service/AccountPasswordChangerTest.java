@@ -138,4 +138,97 @@ class AccountPasswordChangerTest {
             assertFalse(e.getMessage().contains(secret), "no password in the message");
         }
     }
+
+    // ---- Polaris: the root principal resets its own credentials ----
+
+    /** A stand-in for Polaris' token endpoint and credential reset, for the realm POLARIS. */
+    private HttpServer polaris(String[] secret, String refusal, List<String> calls) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/catalog/v1/oauth/tokens", exchange -> {
+            String form = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            calls.add("token");
+            boolean ok = "POLARIS".equals(exchange.getRequestHeaders().getFirst("Polaris-Realm"))
+                    && form.contains("client_id=root&") && form.contains("client_secret=" + secret[0] + "&");
+            if (ok) answer(exchange, 200, "{\"access_token\":\"tok-" + secret[0].hashCode() + "\"}");
+            else answer(exchange, 401, "{\"error\":\"unauthorized_client\"}");
+        });
+        server.createContext("/api/management/v1/principals/root/reset", exchange -> {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            calls.add("reset");
+            if (!("Bearer tok-" + secret[0].hashCode()).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+                answer(exchange, 401, ""); return;
+            }
+            if (refusal != null) { answer(exchange, 400, "{\"error\":{\"message\":\"" + refusal + "\"}}"); return; }
+            assertFalse(body.contains("clientId"), "the client id is left to Polaris, which keeps it");
+            secret[0] = body.replaceAll(".*\"clientSecret\":\"([^\"]*)\".*", "$1");
+            answer(exchange, 200, "{\"credentials\":{\"clientId\":\"root\"}}");
+        });
+        server.start();
+        return server;
+    }
+
+    private static void resetPolaris(HttpServer server, String oldValue, String newValue) throws Exception {
+        AccountPasswordChanger.changePolarisSecret(HttpClient.newHttpClient(),
+                "http://127.0.0.1:" + server.getAddress().getPort(), "POLARIS", "root", oldValue, newValue,
+                "the password of 'root' on polaris-ns/polaris");
+    }
+
+    @Test
+    void polarisRootResetsItsOwnSecret() throws Exception {
+        String[] secret = {"old-root-secret-0001"};
+        List<String> calls = new ArrayList<>();
+        HttpServer server = polaris(secret, null, calls);
+        try {
+            resetPolaris(server, "old-root-secret-0001", "new-root-secret-0002");
+        } finally {
+            server.stop(0);
+        }
+        assertEquals("new-root-secret-0002", secret[0]);
+        assertEquals(List.of("token", "reset"), calls);
+    }
+
+    @Test
+    void aPolarisResetAlreadyMadeIsNotMadeAgain() throws Exception {
+        String[] secret = {"new-root-secret-0002"};
+        List<String> calls = new ArrayList<>();
+        HttpServer server = polaris(secret, null, calls);
+        try {
+            resetPolaris(server, "old-root-secret-0001", "new-root-secret-0002");
+        } finally {
+            server.stop(0);
+        }
+        assertEquals("new-root-secret-0002", secret[0]);
+        assertFalse(calls.contains("reset"));
+    }
+
+    @Test
+    void aSecretRotatedInPolarisSinceIsReportedAndNothingIsChanged() throws Exception {
+        String[] secret = {"rotated-elsewhere-0003"};
+        HttpServer server = polaris(secret, null, new ArrayList<>());
+        try {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> resetPolaris(server, "old-root-secret-0001", "new-root-secret-0002"));
+            assertTrue(refused.getMessage().contains("rotated in Polaris since"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("root-secret"), "no secret in the message");
+        } finally {
+            server.stop(0);
+        }
+        assertEquals("rotated-elsewhere-0003", secret[0]);
+    }
+
+    @Test
+    void polarisOwnReasonIsReportedWhenItRefusesTheSecret() throws Exception {
+        String[] secret = {"old-root-secret-0001"};
+        HttpServer server = polaris(secret, "Credential reset is not enabled", new ArrayList<>());
+        try {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> resetPolaris(server, "old-root-secret-0001", "new-root-secret-0002"));
+            assertTrue(refused.getMessage().contains("HTTP 400")
+                    && refused.getMessage().contains("Credential reset is not enabled"), refused.getMessage());
+            assertFalse(refused.getMessage().contains("root-secret"), "no secret in the message");
+        } finally {
+            server.stop(0);
+        }
+        assertEquals("old-root-secret-0001", secret[0]);
+    }
 }

@@ -1313,6 +1313,39 @@
       ]
     }
   ],
+  "generatedSecrets": [
+    {
+      "key": "root",
+      "comment": "The credentials of Polaris' bootstrap principal, in a Secret KDPS owns: the release keeps them after an uninstall, so a release installed again on the database it kept still signs in as root. A release installed with chart 0.1.x before keeps the secret its chart generated (adoptFrom). The operator may choose the secret in the Configuration step; on a release already installed it is reset in Polaris first (changeWith). The MCP server reads the credentials when it starts: its pods carry the Secret's revision, so a new secret restarts them.",
+      "secretNameTemplate": "{{releaseName}}-root-credentials",
+      "label": "the credentials of Polaris' root principal",
+      "chartVersion": ">=0.1.0",
+      "changeWith": "polaris-principal",
+      "changeService": "{{releaseName}}",
+      "changePort": 8181,
+      "keys": {
+        "client-secret": {
+          "length": 32,
+          "account": "root",
+          "configProperty": "polaris-accounts/root_secret",
+          "adoptFrom": [
+            {
+              "secret": "{{releaseName}}-root",
+              "key": "client-secret"
+            }
+          ]
+        },
+        "client-id": {
+          "template": "root"
+        }
+      },
+      "values": {
+        "bootstrap.existingSecret": "{{secretName}}",
+        "mcp.podAnnotations.kdps-root-credentials-revision": "{{revision}}"
+      },
+      "notice": "Polaris principal 'root' (client id 'root'): its secret is in the Secret {{namespace}}/{{secretName}}. Read it with: {{readCommand}}."
+    }
+  ],
   "keptOnUninstall": [
     {
       "key": "database",

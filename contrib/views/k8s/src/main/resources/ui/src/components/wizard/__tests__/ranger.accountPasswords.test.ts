@@ -59,3 +59,28 @@ describe('Ranger account passwords', () => {
     expect(matchesPattern('([', 'anything')).toBe(true);
   });
 });
+
+describe('Polaris root secret', () => {
+  const polarisAccounts = require('../../../../../KDPS/services/POLARIS/configurations/polaris-accounts.json');
+  const polaris = require('../../../../../KDPS/services/POLARIS/service.json');
+  const root = polarisAccounts.properties[0];
+
+  it('is an optional password field of a configuration that is never written to the release', () => {
+    expect(polarisAccounts.credentials).toBe(true);
+    expect(root.type).toBe('password');
+    expect(root.required).toBeFalsy();
+    expect(matchesPattern(root.pattern, 'a-long-root-secret-01')).toBe(true);
+    expect(matchesPattern(root.pattern, 'tooshort')).toBe(false);
+    expect(matchesPattern(root.pattern, 'has a space in it 0001')).toBe(false);
+  });
+
+  it('feeds the Secret the chart reads the bootstrap credentials from', () => {
+    const secret = polaris.generatedSecrets.find((g: any) => g.key === 'root');
+    expect(secret.values['bootstrap.existingSecret']).toBe('{{secretName}}');
+    expect(secret.keys['client-secret'].configProperty).toBe('polaris-accounts/root_secret');
+    expect(secret.keys['client-secret'].adoptFrom[0]).toEqual({ secret: '{{releaseName}}-root', key: 'client-secret' });
+    // The secret is the first key: the notice's command reads it.
+    expect(Object.keys(secret.keys)[0]).toBe('client-secret');
+    expect(secret.changeWith).toBe('polaris-principal');
+  });
+});

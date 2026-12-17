@@ -623,4 +623,42 @@ class GeneratedSecretServiceTest {
         assertEquals("Y2hhcnQtbWFkZS1rZXktY2hhcnQtbWFkZS1rZXktMTIzNA==", data("bi-airflow-fernet").get("fernet-key"));
         assertEquals(List.of("fernet-key"), outcome.adopted());
     }
+
+    // ---- Polaris' root credentials ----
+
+    private static GeneratedSecret polarisRoot() {
+        return new StackDefinitionService().getServiceDefinition("POLARIS").generatedSecrets.get(0);
+    }
+
+    @Test
+    void polarisRootKeepsTheSecretItsChartGeneratedAndTheClientIdRoot() {
+        chartSecret("bi-root", Map.of("client-id", "root", "client-secret", "chart-made-root-secret"));
+
+        GeneratedSecretService.Outcome outcome = service.ensure(List.of(polarisRoot()), NS, REL, "0.1.8", Map.of(),
+                null).get(0);
+
+        assertEquals("chart-made-root-secret", data("bi-root-credentials").get("client-secret"));
+        assertEquals("root", data("bi-root-credentials").get("client-id"));
+        assertEquals("bi-root-credentials", outcome.values().get("bootstrap.existingSecret"));
+        // The notice gives the command that reads the secret, not the client id.
+        assertTrue(outcome.notice().contains("{.data.client-secret}"), outcome.notice());
+    }
+
+    @Test
+    void aNewRootSecretChangesTheRevisionThatRestartsThePodsReadingIt() {
+        String key = "mcp.podAnnotations.kdps-root-credentials-revision";
+        RecordingChanger changer = new RecordingChanger();
+        String first = service.ensure(List.of(polarisRoot()), NS, REL, "0.1.8", Map.of(), null).get(0).values().get(key);
+        String again = service.ensure(List.of(polarisRoot()), NS, REL, "0.1.8", Map.of(), null).get(0).values().get(key);
+        String generated = data("bi-root-credentials").get("client-secret");
+
+        String changed = service.ensure(List.of(polarisRoot()), NS, REL, "0.1.8", Map.of(), null,
+                Map.of("polaris-accounts/root_secret", "chosen-root-secret-0001"), changer).get(0).values().get(key);
+
+        assertTrue(first.matches("[0-9a-f]{12}"), first);
+        assertEquals(first, again);
+        assertNotEquals(first, changed);
+        assertEquals(List.of("root:" + generated + "->chosen-root-secret-0001"), changer.calls);
+        assertFalse(changed.contains("chosen") || first.contains(generated.substring(0, 8)), "a digest, never the secret");
+    }
 }

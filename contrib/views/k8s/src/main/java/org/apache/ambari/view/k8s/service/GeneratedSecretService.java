@@ -315,6 +315,7 @@ public class GeneratedSecretService {
                 if (value.getKey() == null || value.getKey().isBlank() || value.getKey().startsWith("_")) continue;
                 chartValues.put(value.getKey(), render(value.getValue() == null ? "" : value.getValue(), releaseName,
                         namespace).replace("{{secretName}}", secretName)
+                        .replace("{{revision}}", revision(data))
                         .replace("{{generated}}", String.valueOf(pending)));
             }
         }
@@ -422,6 +423,24 @@ public class GeneratedSecretService {
         StringBuilder sb = new StringBuilder(length);
         for (int i = 0; i < length; i++) sb.append(ALPHABET.charAt(random.nextInt(ALPHABET.length())));
         return sb.toString();
+    }
+
+    /** A short digest of a Secret's values, the same for the same values: never a value itself. */
+    static String revision(Map<String, String> data) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            new java.util.TreeMap<>(data).forEach((key, value) -> {
+                digest.update(key.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+                digest.update(String.valueOf(value).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                digest.update((byte) 0);
+            });
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest.digest()) hex.append(String.format("%02x", b));
+            return hex.substring(0, 12);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A random value that follows the service's password rule: drawn again until it does. */
