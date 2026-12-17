@@ -1591,7 +1591,8 @@
       "name": "atlasFederation",
       "label": "Atlas Federation",
       "type": "group",
-      "help": "Brings the context's Atlas catalog into OpenMetadata.", "helpMore": "Creates the Atlas and database services and a scheduled ingestion pipeline; needs the bundled Airflow. OpenMetadata signs in to Atlas with a user name and password: Atlas's file users, or an LDAP service account given in a Secret.",
+      "help": "Brings the context's Atlas catalog into OpenMetadata.",
+      "helpMore": "Creates the Atlas and database services and a scheduled ingestion pipeline; needs the bundled Airflow. OpenMetadata signs in to Atlas with a user name and password: Atlas's file users, or an LDAP service account given in a Secret.",
       "fields": [
         {
           "name": "atlasFederation.enabled",
@@ -1600,18 +1601,8 @@
           "defaultValue": false,
           "autoEnableWhenContext": "atlas",
           "advisor": "recommend_atlas",
-          "help": "Federate the platform context's Atlas into OpenMetadata.", "helpMore": "KDPS creates the federation user, grants it read access (Ranger or Atlas simple authorization) and registers the Atlas service and its pipeline. Everything comes from the platform context."
-        },
-        {
-          "name": "atlasFederation.existingSecret",
-          "label": "Existing Secret (service account)",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Secret with 'username' and 'password' of the account used for Atlas.", "helpMore": "Optional, in the release namespace. Required when Atlas signs users in against LDAP: use an existing LDAP service account; nothing is changed in Atlas.\nWith Ranger, KDPS grants the account read access; with Atlas simple authorization, add it to atlas-simple-authz-policy.json yourself.\nBlank: KDPS creates and manages the account. The Secret may be created by the install itself, e.g. by external-secrets.",
-          "condition": {
-            "field": "atlasFederation.enabled",
-            "value": true
-          }
+          "help": "Nothing else to enter: KDPS creates the Atlas account OpenMetadata signs in with and grants it read access.",
+          "helpMore": "The account is an Atlas user name and password KDPS keeps in a Secret, not a Kerberos principal. KDPS then registers the Atlas service and its scheduled pipeline. The Atlas address comes from the platform context.\nTo use an account of your own (e.g. an LDAP service account), give its Secret under 'advanced'."
         },
         {
           "name": "atlasFederation.allowFileAuth",
@@ -1619,33 +1610,48 @@
           "type": "boolean",
           "defaultValue": false,
           "excludeFromValues": true,
-          "help": "Lets KDPS turn on Atlas file authentication to create OpenMetadata's user.", "helpMore": "Only for an Atlas with no file users and no LDAP account given above (e.g. Kerberos only). Warning: file authentication also adds a local Atlas administrator, a password way in next to Kerberos or LDAP. Off, the deploy stops with a message instead of changing Atlas.",
+          "help": "Lets KDPS turn on Atlas file authentication to create OpenMetadata's user.",
+          "helpMore": "Only for an Atlas with no file users and no LDAP account given above (e.g. Kerberos only). Warning: file authentication also adds a local Atlas administrator, a password way in next to Kerberos or LDAP. Off, the deploy stops with a message instead of changing Atlas.",
           "condition": {
             "field": "atlasFederation.enabled",
             "value": true
           }
         },
         {
-          "name": "atlasFederation.schedule",
-          "label": "Ingestion schedule (cron)",
-          "type": "string",
-          "defaultValue": "0 */6 * * *",
-          "help": "Default every 6h.",
+          "name": "atlasFederationAdvanced",
+          "label": "Atlas federation: advanced",
+          "type": "group",
+          "collapsed": true,
           "condition": {
             "field": "atlasFederation.enabled",
             "value": true
-          }
-        },
-        {
-          "name": "atlasFederation.databaseServiceNames",
-          "label": "Target OM database services",
-          "type": "string",
-          "defaultValue": "",
-          "help": "OpenMetadata services that receive Atlas tables. Blank: the Hive ingestion's.", "helpMore": "Comma separated. Blank follows the Hive base ingestion service of this release.",
-          "condition": {
-            "field": "atlasFederation.enabled",
-            "value": true
-          }
+          },
+          "help": "Optional: your own Atlas account, the schedule, the target services.",
+          "fields": [
+            {
+              "name": "atlasFederation.existingSecret",
+              "label": "Existing Secret (service account)",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Secret with 'username' and 'password' of the account used for Atlas.",
+              "helpMore": "Optional, in the release namespace. Required when Atlas signs users in against LDAP: use an existing LDAP service account; nothing is changed in Atlas.\nWith Ranger, KDPS grants the account read access; with Atlas simple authorization, add it to atlas-simple-authz-policy.json yourself.\nBlank: KDPS creates and manages the account. The Secret may be created by the install itself, e.g. by external-secrets."
+            },
+            {
+              "name": "atlasFederation.schedule",
+              "label": "Ingestion schedule (cron)",
+              "type": "string",
+              "defaultValue": "0 */6 * * *",
+              "help": "Default every 6h."
+            },
+            {
+              "name": "atlasFederation.databaseServiceNames",
+              "label": "Target OM database services",
+              "type": "string",
+              "defaultValue": "",
+              "help": "OpenMetadata services that receive Atlas tables. Blank: the Hive ingestion's.",
+              "helpMore": "Comma separated. Blank follows the Hive base ingestion service of this release."
+            }
+          ]
         }
       ]
     },
@@ -1653,7 +1659,8 @@
       "name": "baseIngestion",
       "label": "Base Metadata Ingestion (Hive / Trino)",
       "type": "group",
-      "help": "Ingests Hive and Trino table metadata directly into OpenMetadata.", "helpMore": "It creates the database services and their tables; Atlas federation then adds Atlas lineage and tags to them. Turns the bundled Airflow on.",
+      "help": "Ingests Hive and Trino table metadata directly into OpenMetadata.",
+      "helpMore": "It creates the database services and their tables; Atlas federation then adds Atlas lineage and tags to them. Turns the bundled Airflow on.",
       "fields": [
         {
           "name": "baseIngestion.hiveEnabled",
@@ -1662,149 +1669,177 @@
           "defaultValue": false,
           "autoEnableWhenContext": "hive",
           "advisor": "recommend_hive",
-          "help": "Ingest table metadata from the context's HiveServer2 on a schedule.", "helpMore": "Turn it on together with Atlas federation to federate Atlas and Hive."
+          "help": "Nothing else to enter with Kerberos: KDPS issues the ingestion keytab and reads HiveServer2 from the context.",
+          "helpMore": "The principal is oma-ing-<namespace>@<realm>, kept in the Secret <release>-ingestion-keytab, as for Trino. Turn it on together with Atlas federation to federate Atlas and Hive.\nA HiveServer2 that signs in with LDAP needs an account: give it under 'advanced'."
         },
         {
-          "name": "baseIngestion.hiveServiceName",
-          "label": "OM database service name",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Name of the OpenMetadata Hive service. Blank: hive-<cluster>.", "helpMore": "Atlas federation's target services follow it when left blank.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveHostPort",
-          "label": "HiveServer2 host:port",
-          "type": "context-resolved",
-          "contextField": "hive.hs2HostPort",
-          "placeholder": "hs2.example.com:10001",
-          "help": "From the platform context. Override only to use another HiveServer2.", "helpMore": "On an external context without Ambari, enter it here.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveScheme",
-          "label": "Connection scheme",
-          "type": "context-resolved",
-          "contextField": "hive.scheme",
-          "placeholder": "hive+https",
-          "help": "From the platform context. Override only to force a scheme.", "helpMore": "hive+https, hive+http or hive, from the context's transport mode and SSL setting.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true },
-          "externalFields": [
+          "name": "baseIngestionHiveAdvanced",
+          "label": "Hive ingestion: advanced",
+          "type": "group",
+          "collapsed": true,
+          "condition": {
+            "field": "baseIngestion.hiveEnabled",
+            "value": true
+          },
+          "help": "Optional: another address or sign-in, an LDAP account, the schedule, a keytab from another realm.",
+          "fields": [
             {
-              "name": "baseIngestion.hiveTransport",
-              "label": "HiveServer2 transport",
-              "type": "select",
-              "options": [
-                { "label": "HTTP", "value": "http" },
-                { "label": "Binary (thrift)", "value": "binary" }
-              ],
-              "help": "hive.server2.transport.mode on the external HiveServer2."
+              "name": "baseIngestion.hiveServiceName",
+              "label": "OM database service name",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Name of the OpenMetadata Hive service. Blank: hive-<cluster>.",
+              "helpMore": "Atlas federation's target services follow it when left blank."
             },
             {
-              "name": "baseIngestion.hiveUseSSL",
-              "label": "Use TLS",
-              "type": "boolean",
-              "help": "hive.server2.use.SSL — with HTTP transport this yields hive+https."
+              "name": "baseIngestion.hiveHostPort",
+              "label": "HiveServer2 host:port",
+              "type": "context-resolved",
+              "contextField": "hive.hs2HostPort",
+              "placeholder": "hs2.example.com:10001",
+              "help": "From the platform context. Override only to use another HiveServer2.",
+              "helpMore": "On an external context without Ambari, enter it here."
+            },
+            {
+              "name": "baseIngestion.hiveScheme",
+              "label": "Connection scheme",
+              "type": "context-resolved",
+              "contextField": "hive.scheme",
+              "placeholder": "hive+https",
+              "help": "From the platform context. Override only to force a scheme.",
+              "helpMore": "hive+https, hive+http or hive, from the context's transport mode and SSL setting.",
+              "externalFields": [
+                {
+                  "name": "baseIngestion.hiveTransport",
+                  "label": "HiveServer2 transport",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "HTTP",
+                      "value": "http"
+                    },
+                    {
+                      "label": "Binary (thrift)",
+                      "value": "binary"
+                    }
+                  ],
+                  "help": "hive.server2.transport.mode on the external HiveServer2."
+                },
+                {
+                  "name": "baseIngestion.hiveUseSSL",
+                  "label": "Use TLS",
+                  "type": "boolean",
+                  "help": "hive.server2.use.SSL \u2014 with HTTP transport this yields hive+https."
+                }
+              ]
+            },
+            {
+              "name": "baseIngestion.hiveAuthMode",
+              "label": "Authentication",
+              "type": "context-resolved",
+              "contextField": "hive.authMode",
+              "placeholder": "kerberos",
+              "help": "From the platform context. Override only to force it.",
+              "helpMore": "kerberos uses SPNEGO with the keytab Airflow renews."
+            },
+            {
+              "name": "baseIngestion.hiveKerberosServiceName",
+              "label": "Kerberos service name",
+              "type": "string",
+              "defaultValue": "hive",
+              "help": "SPN service name for HiveServer2 (usually 'hive'). Used only when authentication is kerberos."
+            },
+            {
+              "name": "baseIngestion.hiveUsername",
+              "label": "Username (ldap/basic)",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Used only when authentication is ldap or basic."
+            },
+            {
+              "name": "baseIngestion.hivePassword",
+              "label": "Password (ldap/basic)",
+              "type": "password",
+              "defaultValue": "",
+              "help": "Used only when authentication is ldap or basic."
+            },
+            {
+              "name": "baseIngestion.hiveSchedule",
+              "label": "Ingestion schedule (cron)",
+              "type": "string",
+              "defaultValue": "0 */12 * * *",
+              "help": "Default every 12h."
+            },
+            {
+              "name": "baseIngestion.hiveSchemaIncludes",
+              "label": "Schema include patterns",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Optional comma-separated regex patterns of schemas/databases to include (e.g. odp_functional_tests). Blank ingests all schemas."
+            },
+            {
+              "name": "hive.externalKeytabSecret",
+              "label": "External ingestion service keytab Secret",
+              "type": "secret-discovery",
+              "requiredWhenContext": {
+                "field": "hive.authMode",
+                "equals": "kerberos"
+              },
+              "excludeFromValues": true,
+              "help": "Secret with the ingestion keytab from another realm. Blank: KDPS issues it.",
+              "helpMore": "Only for an external context whose KDC KDPS cannot reach (no KDC account on the context). Key 'service.keytab'; the principal is read from it. It serves all federated ingestion: Hive, Atlas, HDFS.\nkubectl -n <ns> create secret generic om-keytab --from-file=service.keytab=./om-ingestion.keytab"
             }
           ]
         },
-        {
-          "name": "baseIngestion.hiveAuthMode",
-          "label": "Authentication",
-          "type": "context-resolved",
-          "contextField": "hive.authMode",
-          "placeholder": "kerberos",
-          "help": "From the platform context. Override only to force it.", "helpMore": "kerberos uses SPNEGO with the keytab Airflow renews.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveKerberosServiceName",
-          "label": "Kerberos service name",
-          "type": "string",
-          "defaultValue": "hive",
-          "help": "SPN service name for HiveServer2 (usually 'hive'). Used only when authentication is kerberos.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveUsername",
-          "label": "Username (ldap/basic)",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Used only when authentication is ldap or basic.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hivePassword",
-          "label": "Password (ldap/basic)",
-          "type": "password",
-          "defaultValue": "",
-          "help": "Used only when authentication is ldap or basic.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveSchedule",
-          "label": "Ingestion schedule (cron)",
-          "type": "string",
-          "defaultValue": "0 */12 * * *",
-          "help": "Default every 12h.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.hiveSchemaIncludes",
-          "label": "Schema include patterns",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Optional comma-separated regex patterns of schemas/databases to include (e.g. odp_functional_tests). Blank ingests all schemas.",
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true }
-        },
-        {
-          "name": "hive.externalKeytabSecret",
-          "label": "External ingestion service keytab Secret",
-          "type": "secret-discovery",
-          "requiredWhenContext": { "field": "hive.authMode", "equals": "kerberos" },
-          "condition": { "field": "baseIngestion.hiveEnabled", "value": true },
-          "excludeFromValues": true,
-          "help": "Secret with the ingestion keytab from another realm. Blank: KDPS issues it.", "helpMore": "Only for an external context whose KDC KDPS cannot reach (no KDC account on the context). Key 'service.keytab'; the principal is read from it. It serves all federated ingestion: Hive, Atlas, HDFS.\nkubectl -n <ns> create secret generic om-keytab --from-file=service.keytab=./om-ingestion.keytab"
-        }
-,
         {
           "name": "baseIngestion.trinoEnabled",
           "label": "Enable Trino base ingestion",
           "type": "boolean",
           "defaultValue": false,
-          "help": "Ingest the Trino coordinator above, so OpenMetadata tags reach Trino.", "helpMore": "KDPS registers it as an OpenMetadata Trino service, signed in as the release's KDPS user over HTTPS (Trino chart 1.43.13+ with 'Let KDPS manage catalogs'), with a scheduled ingestion. Tags set in OpenMetadata then match Trino's resources in Ranger, and KDPS fills the TagSync mapping below. Turns the bundled Airflow on."
+          "help": "Nothing else to enter: KDPS signs in to the Trino coordinator above as the release's KDPS user.",
+          "helpMore": "KDPS registers it as an OpenMetadata Trino service, signed in as the release's KDPS user over HTTPS (Trino chart 1.43.13+ with 'Let KDPS manage catalogs'), with a scheduled ingestion. Tags set in OpenMetadata then match Trino's resources in Ranger, and KDPS fills the TagSync mapping below. Turns the bundled Airflow on."
         },
         {
-          "name": "baseIngestion.trinoServiceName",
-          "label": "OM database service name (Trino)",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Name of the OpenMetadata Trino service. Blank: trino-<release>.", "helpMore": "It becomes the service whose tags Ranger TagSync syncs.",
-          "condition": { "field": "baseIngestion.trinoEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.trinoSchedule",
-          "label": "Trino ingestion schedule (cron)",
-          "type": "string",
-          "defaultValue": "0 */12 * * *",
-          "help": "Default every 12h.",
-          "condition": { "field": "baseIngestion.trinoEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.trinoCatalogIncludes",
-          "label": "Catalog include patterns",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Optional comma-separated regex patterns of Trino catalogs to ingest (e.g. hive,iceberg). Blank ingests every catalog except 'system'.",
-          "condition": { "field": "baseIngestion.trinoEnabled", "value": true }
-        },
-        {
-          "name": "baseIngestion.trinoSchemaIncludes",
-          "label": "Schema include patterns (Trino)",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Optional comma-separated regex patterns of schemas to include. Blank ingests all schemas.",
-          "condition": { "field": "baseIngestion.trinoEnabled", "value": true }
+          "name": "baseIngestionTrinoAdvanced",
+          "label": "Trino ingestion: advanced",
+          "type": "group",
+          "collapsed": true,
+          "condition": {
+            "field": "baseIngestion.trinoEnabled",
+            "value": true
+          },
+          "help": "Optional: the service name, the schedule, which catalogs and schemas.",
+          "fields": [
+            {
+              "name": "baseIngestion.trinoServiceName",
+              "label": "OM database service name (Trino)",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Name of the OpenMetadata Trino service. Blank: trino-<release>.",
+              "helpMore": "It becomes the service whose tags Ranger TagSync syncs."
+            },
+            {
+              "name": "baseIngestion.trinoSchedule",
+              "label": "Trino ingestion schedule (cron)",
+              "type": "string",
+              "defaultValue": "0 */12 * * *",
+              "help": "Default every 12h."
+            },
+            {
+              "name": "baseIngestion.trinoCatalogIncludes",
+              "label": "Catalog include patterns",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Optional comma-separated regex patterns of Trino catalogs to ingest (e.g. hive,iceberg). Blank ingests every catalog except 'system'."
+            },
+            {
+              "name": "baseIngestion.trinoSchemaIncludes",
+              "label": "Schema include patterns (Trino)",
+              "type": "string",
+              "defaultValue": "",
+              "help": "Optional comma-separated regex patterns of schemas to include. Blank ingests all schemas."
+            }
+          ]
         }
       ]
     },
@@ -1812,7 +1847,8 @@
       "name": "rangerTagSync",
       "label": "Ranger TagSync",
       "type": "group",
-      "help": "Sends tags set in OpenMetadata to Ranger, enforced on Trino.", "helpMore": "OpenMetadata becomes a source of Ranger TagSync (RANGER-4978); its other sources, Atlas included, stay.",
+      "help": "Sends tags set in OpenMetadata to Ranger, enforced on Trino.",
+      "helpMore": "OpenMetadata becomes a source of Ranger TagSync (RANGER-4978); its other sources, Atlas included, stay.",
       "fields": [
         {
           "name": "rangerTagSyncEnabled",
@@ -1820,111 +1856,100 @@
           "type": "boolean",
           "defaultValue": false,
           "excludeFromValues": true,
-          "autoEnableWhenContext": ["ranger", "atlas"],
+          "autoEnableWhenContext": [
+            "ranger",
+            "atlas"
+          ],
           "seedFromValue": "ranger.tagSync.enabled",
-          "help": "Registers OpenMetadata as a tag source of the platform's Ranger TagSync.", "helpMore": "Done after the install, then Ranger TagSync restarts once. Needs the bundled Airflow, an OpenMetadata address TagSync can reach, and an ingestion-bot token that expires (see below): until then the step is skipped with a warning.\nOn by default when the context exposes both Ranger and Atlas. Off, KDPS changes nothing in Ranger TagSync and only reports problems it sees there."
+          "help": "Nothing else to enter: KDPS reads the ingestion-bot token and fills the Ranger service mapping.",
+          "helpMore": "Done after the install, then Ranger TagSync restarts once. Needs the bundled Airflow, an OpenMetadata address TagSync can reach, and an ingestion-bot token that expires (see 'advanced'): until then the step is skipped with a warning.\nOn by default when the context exposes both Ranger and Atlas. Off, KDPS changes nothing in Ranger TagSync and only reports problems it sees there."
         },
         {
-          "name": "rangerTagSyncToken",
-          "label": "OM bot JWT (optional — auto-fetched)",
-          "type": "password",
-          "required": false,
-          "excludeFromValues": true,
-          "help": "Leave blank: KDPS reads the ingestion-bot token itself.", "helpMore": "It is stored as a password in Ranger TagSync's configuration (masked by Ambari, in a credential store on the host). KDPS only uses a token that expires: after the first install, regenerate the ingestion-bot token in OpenMetadata (Settings > Bots) with an expiry, e.g. 90 days.\nThat bot runs every ingestion pipeline: when its token expires, all ingestion stops. After each regeneration, run the release's 'Re-register …' actions so TagSync and the pipelines get the new token. KDPS warns 30 days before it expires.",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          }
-        },
-        {
-          "name": "rangerTagSyncTokenSecretName",
-          "label": "Token Secret name (optional)",
-          "type": "string",
-          "excludeFromValues": true,
-          "help": "K8s Secret holding the JWT under key 'tagsync-token'. Defaults to '<release>-tagsync-token' when empty.",
+          "name": "rangerTagSyncAdvanced",
+          "label": "Ranger TagSync: advanced",
+          "type": "group",
+          "collapsed": true,
           "condition": {
             "field": "rangerTagSyncEnabled",
             "value": true
           },
-          "defaultValue": ""
-        },
-        {
-          "name": "rangerTagSyncEndpoint",
-          "label": "OM API endpoint as seen from Ranger TagSync (optional)",
-          "type": "string",
-          "excludeFromValues": true,
-          "help": "OpenMetadata API address Ranger TagSync uses. Blank: https://<ingress host>/api.", "helpMore": "Set it when TagSync reaches OpenMetadata another way (DMZ, in-cluster Service).",
-          "seedFromValue": "ranger.tagSync.endpoint",
-          "seedUnlessEquals": "https://${ingress.host}/api",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          }
-        },
-        {
-          "name": "rangerTagSyncTrinoServiceFqn",
-          "label": "OM database service whose tags are synced",
-          "type": "string",
-          "excludeFromValues": true,
-          "help": "OpenMetadata Trino service whose tags are synced.", "helpMore": "With Trino base ingestion on, KDPS sets it to the service it registers and overrides this value. Without it, type the service name.",
-          "seedFromValue": "ranger.tagSync.trinoIngestionServiceFqn",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          },
-          "defaultValue": ""
-        },
-        {
-          "name": "rangerTagSyncRangerTrinoService",
-          "label": "Ranger service that receives the tags",
-          "type": "string",
-          "excludeFromValues": true,
-          "help": "Ranger Trino service that receives the tags.", "helpMore": "The Trino release's Ranger repository, <release>-<namespace> by default. With Trino base ingestion on, KDPS fills it. Blank without it: no mapping is written and Ranger rejects the tags.",
-          "seedFromValue": "ranger.tagSync.rangerTrinoServiceName",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          },
-          "defaultValue": ""
-        },
-        {
-          "name": "rangerTagSyncComponentType",
-          "label": "Ranger component type",
-          "type": "string",
-          "defaultValue": "trino",
-          "excludeFromValues": true,
-          "help": "Leave 'trino' unless connecting a non-Trino tag source.",
-          "seedFromValue": "ranger.tagSync.componentTableType",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          }
-        },
-        {
-          "name": "rangerTagSyncDownloadInterval",
-          "label": "Sync interval (ms)",
-          "type": "number",
-          "defaultValue": 230000,
-          "excludeFromValues": true,
-          "help": "Default 230s. Lower → tags propagate faster, more load on OM.",
-          "seedFromValue": "ranger.tagSync.downloadIntervalMillis",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          }
-        },
-        {
-          "name": "rangerTagSyncBatchSize",
-          "label": "Batch size (entities/page)",
-          "type": "number",
-          "defaultValue": 10000,
-          "excludeFromValues": true,
-          "help": "Default 10000. Raise for catalogs >100k entities.",
-          "seedFromValue": "ranger.tagSync.entitiesBatchSize",
-          "condition": {
-            "field": "rangerTagSyncEnabled",
-            "value": true
-          }
+          "help": "Optional: your own token, another address, the service mapping, the sync pace.",
+          "fields": [
+            {
+              "name": "rangerTagSyncToken",
+              "label": "OM bot JWT (optional \u2014 auto-fetched)",
+              "type": "password",
+              "required": false,
+              "excludeFromValues": true,
+              "help": "Leave blank: KDPS reads the ingestion-bot token itself.",
+              "helpMore": "It is stored as a password in Ranger TagSync's configuration (masked by Ambari, in a credential store on the host). KDPS only uses a token that expires: after the first install, regenerate the ingestion-bot token in OpenMetadata (Settings > Bots) with an expiry, e.g. 90 days.\nThat bot runs every ingestion pipeline: when its token expires, all ingestion stops. After each regeneration, run the release's 'Re-register \u2026' actions so TagSync and the pipelines get the new token. KDPS warns 30 days before it expires."
+            },
+            {
+              "name": "rangerTagSyncTokenSecretName",
+              "label": "Token Secret name (optional)",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "K8s Secret holding the JWT under key 'tagsync-token'. Defaults to '<release>-tagsync-token' when empty.",
+              "defaultValue": ""
+            },
+            {
+              "name": "rangerTagSyncEndpoint",
+              "label": "OM API endpoint as seen from Ranger TagSync (optional)",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "OpenMetadata API address Ranger TagSync uses. Blank: https://<ingress host>/api.",
+              "helpMore": "Set it when TagSync reaches OpenMetadata another way (DMZ, in-cluster Service).",
+              "seedFromValue": "ranger.tagSync.endpoint",
+              "seedUnlessEquals": "https://${ingress.host}/api"
+            },
+            {
+              "name": "rangerTagSyncTrinoServiceFqn",
+              "label": "OM database service whose tags are synced",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "OpenMetadata Trino service whose tags are synced.",
+              "helpMore": "With Trino base ingestion on, KDPS sets it to the service it registers and overrides this value. Without it, type the service name.",
+              "seedFromValue": "ranger.tagSync.trinoIngestionServiceFqn",
+              "defaultValue": ""
+            },
+            {
+              "name": "rangerTagSyncRangerTrinoService",
+              "label": "Ranger service that receives the tags",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "Ranger Trino service that receives the tags.",
+              "helpMore": "The Trino release's Ranger repository, <release>-<namespace> by default. With Trino base ingestion on, KDPS fills it. Blank without it: no mapping is written and Ranger rejects the tags.",
+              "seedFromValue": "ranger.tagSync.rangerTrinoServiceName",
+              "defaultValue": ""
+            },
+            {
+              "name": "rangerTagSyncComponentType",
+              "label": "Ranger component type",
+              "type": "string",
+              "defaultValue": "trino",
+              "excludeFromValues": true,
+              "help": "Leave 'trino' unless connecting a non-Trino tag source.",
+              "seedFromValue": "ranger.tagSync.componentTableType"
+            },
+            {
+              "name": "rangerTagSyncDownloadInterval",
+              "label": "Sync interval (ms)",
+              "type": "number",
+              "defaultValue": 230000,
+              "excludeFromValues": true,
+              "help": "Default 230s. Lower \u2192 tags propagate faster, more load on OM.",
+              "seedFromValue": "ranger.tagSync.downloadIntervalMillis"
+            },
+            {
+              "name": "rangerTagSyncBatchSize",
+              "label": "Batch size (entities/page)",
+              "type": "number",
+              "defaultValue": 10000,
+              "excludeFromValues": true,
+              "help": "Default 10000. Raise for catalogs >100k entities.",
+              "seedFromValue": "ranger.tagSync.entitiesBatchSize"
+            }
+          ]
         }
       ]
     },

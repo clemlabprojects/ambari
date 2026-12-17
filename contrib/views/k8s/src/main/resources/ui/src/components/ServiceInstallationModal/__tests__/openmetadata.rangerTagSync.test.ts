@@ -56,7 +56,8 @@ describe('OpenMetadata Ranger TagSync wiring', () => {
       'rangerTagSyncEnabled', 'rangerTagSyncEndpoint', 'rangerTagSyncRangerTrinoService',
       'rangerTagSyncToken', 'rangerTagSyncTrinoServiceFqn',
     ]);
-    const groupFieldNames = tagSyncGroup.fields.map((f: any) => f.name);
+    // The switch is in the group; the fields that override what KDPS finds are in its collapsed 'advanced' group.
+    const groupFieldNames = allFields(tagSyncGroup.fields).map((f: any) => f.name);
     for (const v of tagSyncVars) {
       expect(v.from.field).toBe(v.name);
       expect(groupFieldNames).toContain(v.name);
