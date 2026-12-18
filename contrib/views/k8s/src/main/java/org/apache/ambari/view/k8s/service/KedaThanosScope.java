@@ -108,6 +108,12 @@ public final class KedaThanosScope {
         return null;
     }
 
+    /** Whether the chart deploys the release's own Prometheus server ({@code prometheus.enabled}). */
+    public static boolean ownPrometheus(Map<String, Object> values) {
+        Object prometheus = values == null ? null : values.get("prometheus");
+        return prometheus instanceof Map<?, ?> p && Boolean.parseBoolean(String.valueOf(p.get("enabled")));
+    }
+
     /**
      * Why these values cannot autoscale, or {@code null}: the autoscaler reads the metrics the ServiceMonitors make
      * Prometheus collect, so turning them off (explicitly) while autoscaling is on would leave it blind.
@@ -119,7 +125,8 @@ public final class KedaThanosScope {
         boolean metricsOff = sm instanceof Map<?, ?> m
                 && (m.containsKey("enabled") || (m.get("coordinator") instanceof Map<?, ?> c && c.containsKey("enabled")))
                 && !roleMonitored(m, "coordinator");
-        if (kedaEnabled(values) && metricsOff) {
+        // A Prometheus of the release scrapes the coordinator itself: no ServiceMonitor is involved.
+        if (kedaEnabled(values) && metricsOff && !ownPrometheus(values)) {
             return "Worker autoscaling needs the service's metrics, but metrics collection (ServiceMonitor) is off. "
                     + "Turn metrics collection on, or turn worker autoscaling off.";
         }

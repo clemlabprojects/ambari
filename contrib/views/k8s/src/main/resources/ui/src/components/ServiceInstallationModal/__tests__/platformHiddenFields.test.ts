@@ -29,9 +29,10 @@ describe('fields hidden on the platform, per service', () => {
   it('Trino: kube-prometheus settings on Kubernetes only; metrics switch and scrape interval on both', () => {
     const form = load('TRINO').form;
     expect(hiddenPaths(form, 'openshift')).toEqual(expect.arrayContaining([
-      'monitoring.namespace', 'monitoring.release', 'monitoring.url',
+      'monitoring.namespace', 'monitoring.release',
     ]));
-    for (const kept of ['serviceMonitor.enabled', 'serviceMonitor.interval']) {
+    // Where the metrics come from, and the address of an existing Prometheus, are chosen on both platforms.
+    for (const kept of ['serviceMonitor.enabled', 'serviceMonitor.interval', 'monitoring.mode', 'monitoring.url']) {
       expect(hiddenPaths(form, 'openshift')).not.toContain(kept);
       expect(hiddenPaths(form, 'kubernetes')).not.toContain(kept);
     }
@@ -41,7 +42,8 @@ describe('fields hidden on the platform, per service', () => {
     const values = build(load('TRINO'), 'openshift');
     expect(values.serviceMonitor.enabled).toBe(true);
     expect(values.serviceMonitor.interval).toBe('30s');
-    expect(values.monitoring ?? {}).toEqual({});
+    // Only the choice of where the metrics come from, which a redeploy without the wizard reads back.
+    expect(values.monitoring ?? {}).toEqual({ mode: 'default', url: '' });
   });
 
   it('OpenMetadata on Kubernetes: the OpenShift-only external OpenSearch defaults are not sent', () => {

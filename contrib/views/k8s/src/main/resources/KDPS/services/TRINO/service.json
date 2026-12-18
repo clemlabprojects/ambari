@@ -3,7 +3,7 @@
   "chart": "trino",
   "formerCharts": {"clemlab-trino": "1.44.0"},
   "secretName": "registry-credentials",
-  "version": "1.44.8",
+  "version": "1.44.9",
   "dynamicValues": [
     "AMBARI_KERBEROS_REALM:global.security.kerberos.realm",
     "AMBARI_OIDC_REALM:global.security.auth.oidc.realm",
@@ -178,6 +178,11 @@
       ]
     },
     "kube-prometheus-stack": {
+      "skipWhenValueIn": {
+        "path": "monitoring.mode",
+        "values": ["release", "url"],
+        "reason": "Skipped: the release reads its metrics from the Prometheus chosen in the wizard, not from the kube-prometheus-stack."
+      },
       "secretName": "regcred",
       "chart": "kube-prometheus-stack",
       "chartVersion": "78.3.2",
@@ -570,8 +575,87 @@
       "template": "${releaseName}-${nameOverride}-worker-"
     },
     {
+      "name": "kedaNamespaceGiven",
+      "from": {
+        "type": "form",
+        "field": "keda.namespace"
+      }
+    },
+    {
+      "name": "metricsMode",
+      "from": {
+        "type": "form",
+        "field": "monitoring.mode"
+      }
+    },
+    {
+      "name": "metricsFromRelease",
+      "from": {
+        "type": "equals",
+        "var": "metricsMode",
+        "value": "release"
+      }
+    },
+    {
+      "name": "metricsFromUrl",
+      "from": {
+        "type": "equals",
+        "var": "metricsMode",
+        "value": "url"
+      }
+    },
+    {
+      "comment": "A source the operator chose: a Prometheus queried without sign-in, on either platform.",
+      "name": "metricsCustom",
+      "from": {
+        "type": "anyOf",
+        "vars": [
+          "metricsFromRelease",
+          "metricsFromUrl"
+        ]
+      }
+    },
+    {
+      "comment": "The platform's monitoring: also for a release deployed before the choice existed, which has none.",
+      "name": "metricsPlatformDefault",
+      "from": {
+        "type": "equals",
+        "var": "metricsCustom",
+        "value": ""
+      }
+    },
+    {
+      "comment": "The KEDA triggers that query a Prometheus without sign-in: on Kubernetes always, on OpenShift when the operator chose the release's Prometheus or an existing one.",
+      "name": "kedaPlainTriggers",
+      "from": {
+        "type": "anyOf",
+        "vars": [
+          "isVanillaK8s",
+          "metricsCustom"
+        ]
+      }
+    },
+    {
+      "comment": "The KEDA triggers that query OpenShift's built-in monitoring with a token: on OpenShift, with the platform's monitoring.",
+      "name": "kedaThanosTriggers",
+      "from": {
+        "type": "allOf",
+        "vars": [
+          "isOpenShift",
+          "metricsPlatformDefault"
+        ]
+      }
+    },
+    {
+      "comment": "The Prometheus the chart deploys with the release (prometheus.enabled): named after the release, in its namespace.",
+      "name": "metricsReleaseAddress",
+      "template": "http://${trino.fullname}-prometheus.${namespace}.svc:9090",
+      "whenVar": "metricsFromRelease"
+    },
+    {
       "name": "prometheus.serverAddress",
       "template": "http://${monitoring.release}-prometheus.${monitoring.namespace}.svc:9090",
+      "overrideVar": "metricsReleaseAddress",
       "overrideField": "monitoring.url"
     },
     {
@@ -1197,6 +1281,56 @@
       ]
     },
     {
+      "name": "prometheus-of-release",
+      "comment": "'A Prometheus of this release': the chart deploys its Prometheus server (chart 1.44.9), which scrapes the coordinator and the workers on the port the exporter agent listens on. No ServiceMonitor then: nothing would read it, and without the kube-prometheus-stack its CRD is not there.",
+      "targets": [
+        {
+          "path": "prometheus.enabled",
+          "op": "set",
+          "skipIfVarEmpty": "metricsFromRelease",
+          "value": true
+        },
+        {
+          "comment": "On Kubernetes KEDA runs in the namespace given in the wizard: only that one, and the release's, reach the Prometheus. On OpenShift the chart's default covers the Custom Metrics Autoscaler's namespace.",
+          "path": "prometheus.networkPolicy.kedaNamespaces[]",
+          "op": "set",
+          "skipIfVarEmpty": ["metricsFromRelease", "isVanillaK8s", "kedaNamespaceGiven"],
+          "from": {
+            "type": "form",
+            "field": "keda.namespace"
+          }
+        },
+        {
+          "path": "prometheus.metricsPort",
+          "op": "set",
+          "skipIfVarEmpty": "metricsFromRelease",
+          "from": {
+            "type": "template",
+            "template": "${jmx.port}"
+          }
+        },
+        {
+          "comment": "The switch of the form itself: the chart reads a role's setting merged over it, and a role's false does not win over a true here.",
+          "path": "serviceMonitor.enabled",
+          "op": "set",
+          "skipIfVarEmpty": "metricsFromRelease",
+          "value": false
+        },
+        {
+          "path": "serviceMonitor.coordinator.enabled",
+          "op": "set",
+          "skipIfVarEmpty": "metricsFromRelease",
+          "value": false
+        },
+        {
+          "path": "serviceMonitor.worker.enabled",
+          "op": "set",
+          "skipIfVarEmpty": "metricsFromRelease",
+          "value": false
+        }
+      ]
+    },
+    {
       "name": "javaagent-enable",
       "targets": [
         {
@@ -1312,7 +1446,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isVanillaK8s",
+          "skipIfVarEmpty": "kedaPlainTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1330,7 +1464,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isVanillaK8s",
+          "skipIfVarEmpty": "kedaPlainTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1349,7 +1483,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isVanillaK8s",
+          "skipIfVarEmpty": "kedaPlainTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1368,7 +1502,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isVanillaK8s",
+          "skipIfVarEmpty": "kedaPlainTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1393,7 +1527,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1413,7 +1547,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1434,7 +1568,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1455,7 +1589,7 @@
         {
           "path": "server.keda.triggers[]",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": {
             "type": "template",
             "template": {
@@ -1482,26 +1616,26 @@
         {
           "path": "server.keda.triggerAuthentication.enabled",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": { "type": "template", "template": "true" }
         },
         {
           "path": "server.keda.triggerAuthentication.name",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": { "type": "template", "template": "${keda.triggerAuth.name}" }
         },
         {
           "path": "server.keda.triggerAuthentication.secretName",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": { "type": "template", "template": "${keda.thanos.tokenSecret}" }
         },
         {
           "comment": "service-ca.crt in the service-account-token Secret is the CA that signs the monitoring endpoint's certificate, so the triggers verify it instead of skipping the check.",
           "path": "server.keda.triggerAuthentication.caKey",
           "op": "set",
-          "skipIfVarEmpty": "isOpenShift",
+          "skipIfVarEmpty": "kedaThanosTriggers",
           "from": { "type": "template", "template": "service-ca.crt" }
         }
       ]
@@ -1875,6 +2009,74 @@
       "help": "Appended to the release name to form the full name (e.g. <release>-clemlab-trino)."
     },
     {
+      "name": "metricsSource",
+      "label": "Metrics for autoscaling",
+      "type": "group",
+      "help": "Where worker autoscaling (KEDA) reads Trino's metrics.",
+      "fields": [
+        {
+          "name": "monitoring.mode",
+          "label": "Metrics come from",
+          "type": "select",
+          "defaultValue": "default",
+          "options": [
+            {
+              "label": "The platform's monitoring (default)",
+              "value": "default"
+            },
+            {
+              "label": "A Prometheus of this release",
+              "value": "release"
+            },
+            {
+              "label": "An existing Prometheus",
+              "value": "url"
+            }
+          ],
+          "help": "Default: the kube-prometheus-stack on Kubernetes, the built-in monitoring on OpenShift.",
+          "helpMore": "A Prometheus of this release: KDPS installs one small Prometheus server in the release's namespace, which scrapes this Trino only and which only KEDA reaches. Nothing else is installed: no kube-prometheus-stack, no operator, no ServiceMonitor. It serves autoscaling, not dashboards or alerts.\nAn existing Prometheus: give its address below; it must already scrape this Trino, with the labels 'namespace' and 'service'.",
+          "needsOneOf": {
+            "whenValue": "url",
+            "fields": [
+              "monitoring.url"
+            ],
+            "message": "'An existing Prometheus' is chosen, but no address is given: fill 'Prometheus address', or choose another source of metrics."
+          }
+        },
+        {
+          "name": "monitoring.url",
+          "label": "Prometheus address",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "http://prometheus.example.svc:9090",
+          "help": "For 'An existing Prometheus'. On Kubernetes, discovery fills it with the monitoring stack it finds.",
+          "helpMore": "With the platform's monitoring on Kubernetes, leave it blank to use http://<release>-prometheus.<namespace>.svc:9090 of the monitoring stack. Not used with the built-in monitoring of OpenShift."
+        },
+        {
+          "name": "prometheus.persistence.size",
+          "label": "Volume of the release's Prometheus",
+          "type": "string",
+          "defaultValue": "2Gi",
+          "condition": {
+            "field": "monitoring.mode",
+            "value": "release"
+          },
+          "help": "It keeps a few hours of metrics: autoscaling reads the last minutes only."
+        },
+        {
+          "name": "prometheus.persistence.storageClass",
+          "label": "Storage class of that volume",
+          "type": "string",
+          "defaultValue": "",
+          "condition": {
+            "field": "monitoring.mode",
+            "value": "release"
+          },
+          "help": "Blank: the cluster's default storage class."
+        }
+      ]
+    },
+    {
       "name": "monitoringOpenShift",
       "label": "Monitoring",
       "type": "group",
@@ -1930,13 +2132,6 @@
             "operator": "empty"
           },
           "help": "Helm release of the Prometheus stack.", "helpMore": "Used to build the Prometheus address when none is given, and set as the release label on the ServiceMonitors."
-        },
-        {
-          "name": "monitoring.url",
-          "label": "Prometheus address",
-          "type": "string",
-          "defaultValue": "",
-          "help": "Address the autoscaler queries, filled by discovery. Leave blank to use http://<release>-prometheus.<namespace>.svc:9090."
         },
         {
           "name": "serviceMonitor.enabled",

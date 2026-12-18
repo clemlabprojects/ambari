@@ -130,7 +130,8 @@ export function requiredFieldErrors(fields: FormFieldDef[] | undefined, values: 
 }
 
 /**
- * A switch that only works with a value in at least one of some other fields (`needsOneOf` in service.json), e.g.
+ * A switch, or one value of a choice (`whenValue`), that only works with a value in at least one of some other
+ * fields (`needsOneOf` in service.json), e.g.
  * Ranger's 'Read audit from Solr', which needs Solr's URLs or its ZooKeeper. A field counts as filled when the
  * operator typed it or when the selected platform context resolves it (`contextField`). Said on the switch when
  * leaving Chart Settings, so the deploy is not refused later by the chart.
@@ -158,10 +159,12 @@ export function needsOneOfErrors(fields: FormFieldDef[] | undefined, values: unk
   };
   const errors: Record<string, string> = {};
   for (const f of all) {
-    const check = f.needsOneOf as { fields?: string[]; message?: string } | undefined;
+    const check = f.needsOneOf as { fields?: string[]; message?: string; whenValue?: unknown } | undefined;
     if (!check || !f.name || !Array.isArray(check.fields) || check.fields.length === 0) continue;
     const on = getAtStr(values, f.name);
-    if (on !== true && String(on).toLowerCase() !== 'true') continue;
+    // A switch that is on, or, with `whenValue`, a choice that has that value (e.g. 'An existing Prometheus').
+    if (check.whenValue !== undefined ? String(on ?? '') !== String(check.whenValue)
+      : (on !== true && String(on).toLowerCase() !== 'true')) continue;
     if (check.fields.some(filled)) continue;
     errors[f.name] = check.message || `'${f.label}' needs one of: ${check.fields.join(', ')}.`;
   }

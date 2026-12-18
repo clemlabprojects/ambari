@@ -132,4 +132,27 @@ class DependencyRulesTest {
         assertNull(DependencyRules.gitOpsReuseSkipReason("ldap-proxy", spec("namespace", "analytics"), request, k8s,
                 installed), "only a webhook gets the rule");
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theMonitoringStackIsNotInstalledWhenTheReleaseReadsItsMetricsElsewhere() {
+        Map<String, Object> stack = new java.util.LinkedHashMap<>(spec("skipIfPrometheusPresent", true));
+        stack.put("skipWhenValueIn", Map.of("path", "monitoring.mode", "values", List.of("release", "url"),
+                "reason", "Skipped: the release reads its metrics from the Prometheus chosen in the wizard."));
+        when(k8s.listPrometheusInstances()).thenReturn(List.of());
+        Map<String, Object> values = (Map<String, Object>) request.getValues();
+
+        // The platform's monitoring, or a release deployed before the choice existed: installed as before.
+        assertNull(DependencyRules.skipReason("kube-prometheus-stack", stack, request, k8s, (n, r) -> false));
+        values.put("monitoring", new java.util.LinkedHashMap<>(Map.of("mode", "default")));
+        assertNull(DependencyRules.skipReason("kube-prometheus-stack", stack, request, k8s, (n, r) -> false));
+
+        // A Prometheus of the release, or an existing one: also on a redeploy without the wizard, from the values.
+        for (String mode : List.of("release", "url")) {
+            ((Map<String, Object>) values.get("monitoring")).put("mode", mode);
+            String reason = DependencyRules.settingsSkipReason("kube-prometheus-stack", stack, request, k8s);
+            assertNotNull(reason, mode);
+            assertTrue(reason.contains("chosen in the wizard"), reason);
+        }
+    }
 }

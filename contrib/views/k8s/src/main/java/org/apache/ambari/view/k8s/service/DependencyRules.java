@@ -33,6 +33,7 @@ import java.util.function.BiPredicate;
  * dependencies.
  *
  * <p>Rules, in order: {@code skipOnOpenShift}, {@code onlyWhenValueTrue} (a values path that must be true),
+ * {@code skipWhenValueIn} (a values path whose value, one of those listed, makes the dependency pointless),
  * {@code skipIfCrdExists} (an operator already serves the CRD), {@code skipIfPrometheusPresent} (the Prometheus the
  * deploy queries is already running) and {@code skipIfReleaseExists} (a Helm release of that name is in the
  * dependency's namespace).
@@ -96,6 +97,24 @@ public final class DependencyRules {
             if (!Boolean.parseBoolean(String.valueOf(ConfigResolutionService.getByDottedPath(values, onlyWhenValueTrue)))) {
                 LOG.info("Skipping dependency '{}' — {} is not true for this release.", name, onlyWhenValueTrue);
                 return "Skipped — not needed with these settings (" + onlyWhenValueTrue + " is off).";
+            }
+        }
+        // A choice of the wizard that makes the dependency pointless, e.g. the kube-prometheus-stack when the
+        // release brings its own Prometheus or reads an existing one.
+        if (spec.get("skipWhenValueIn") instanceof Map<?, ?> rule && rule.get("path") != null
+                && rule.get("values") instanceof java.util.Collection<?> skipped) {
+            String path = String.valueOf(rule.get("path"));
+            Object found = null;
+            for (Map<String, Object> source : java.util.Arrays.asList(request.getValues(), request.getFormValues())) {
+                if (source == null || found != null) continue;
+                found = ConfigResolutionService.getByDottedPath(source, path);
+            }
+            final String chosen = found == null ? null : String.valueOf(found);
+            if (chosen != null && skipped.stream().anyMatch(v -> String.valueOf(v).equals(chosen))) {
+                LOG.info("Skipping dependency '{}' — {} is '{}' for this release.", name, path, chosen);
+                Object reason = rule.get("reason");
+                return reason != null && !String.valueOf(reason).isBlank() ? String.valueOf(reason)
+                        : "Skipped — not needed with these settings (" + path + " is '" + chosen + "').";
             }
         }
         return null;

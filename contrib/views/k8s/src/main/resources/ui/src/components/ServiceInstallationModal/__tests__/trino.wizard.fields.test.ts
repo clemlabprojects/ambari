@@ -24,7 +24,8 @@ describe('Trino wizard fields', () => {
     for (const name of ['monitoring.namespace', 'monitoring.release']) {
       expect(field('monitoringGeneric', name).condition).toEqual({ field: 'monitoring.discovery', operator: 'empty' });
     }
-    expect(field('monitoringGeneric', 'monitoring.url').condition).toBeUndefined();
+    // The address is with the choice of where the metrics come from, on both platforms.
+    expect(field('metricsSource', 'monitoring.url').condition).toBeUndefined();
     expect(field('monitoringGeneric', 'monitoring.serviceMonitorLabels').condition).toBeUndefined();
   });
 

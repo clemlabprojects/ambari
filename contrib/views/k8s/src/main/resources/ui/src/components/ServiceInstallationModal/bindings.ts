@@ -213,9 +213,15 @@ export type VariableSpec =
     // "true for anything that is NOT binary" (http / all / unresolved) — the safe default branch.
     // Declare an `equals` var AFTER the variable it references (phase-1 resolution is in array order).
     | { name: string; from: { type: 'equals'; var: string; value: string; negate?: boolean; caseInsensitive?: boolean } }
+    // `allOf` / `anyOf` combine gate vars declared earlier into one ("true" / ""): every one, or at least one, is
+    // non-empty. With `equals` they say on which platform and with which choice a set of bindings applies, e.g. the
+    // KEDA triggers that query a Prometheus without sign-in: on Kubernetes, or wherever the release has its own.
+    | { name: string; from: { type: 'allOf' | 'anyOf'; vars: string[] } }
     // `overrideField`: when that form field is non-blank its value wins over the template (e.g. a Prometheus
     // address filled by discovery overrides the address built from namespace and release).
-    | { name: string; template: string; overrideField?: string };
+    // `overrideVar`: a variable declared earlier whose value, when it has one, wins over both.
+    // `whenVar`: the variable is only set when that gate var is non-empty.
+    | { name: string; template: string; overrideField?: string; overrideVar?: string; whenVar?: string };
 
 /**
  * Builds a dictionary of variables (key-value pairs) based on charts.json definitions.
@@ -290,6 +296,12 @@ export const buildVarContext = (
             : String(cur ?? '') === String(target ?? '');
         if ((v.from as any).negate) match = !match;
         setAtStr(ctx, v.name, match ? 'true' : '');
+      } else if ((v.from as any).type === 'allOf' || (v.from as any).type === 'anyOf') {
+        const names: string[] = Array.isArray((v.from as any).vars) ? (v.from as any).vars : [];
+        const set = (name: string) => nonBlank(getAtStr(ctx, name));
+        const match = names.length > 0
+            && ((v.from as any).type === 'allOf' ? names.every(set) : names.some(set));
+        setAtStr(ctx, v.name, match ? 'true' : '');
       }
     }
   });
@@ -301,7 +313,10 @@ export const buildVarContext = (
       const composed: Record<string, any> = {};
       deepMerge(composed, formVals || {});
       deepMerge(composed, ctx); // ctx overrides formVals if names collide
-      const override = v.overrideField ? getAtStr(formVals, v.overrideField) : undefined;
+      if (v.whenVar && !nonBlank(getAtStr(ctx, v.whenVar))) return;
+      const fromVar = v.overrideVar ? getAtStr(ctx, v.overrideVar) : undefined;
+      const override = nonBlank(fromVar) ? fromVar
+          : (v.overrideField ? getAtStr(formVals, v.overrideField) : undefined);
       const val = nonBlank(override) ? String(override).trim() : interpolate(v.template, composed);
       setAtStr(ctx, v.name, val);
     }

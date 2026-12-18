@@ -343,4 +343,23 @@ class KedaThanosScopeTest {
         "serviceMonitor", Map.of("coordinator", Map.of("enabled", false))));
     assertNotNull(KedaThanosScope.autoscalingWithoutMetrics(v));
   }
+
+  @Test
+  void autoscalingWithTheReleasesOwnPrometheusNeedsNoServiceMonitor() {
+    // 'A Prometheus of this release': the chart's Prometheus scrapes the coordinator by itself.
+    Map<String, Object> v = new java.util.LinkedHashMap<>();
+    v.put("server", new java.util.LinkedHashMap<>(Map.of("keda", new java.util.LinkedHashMap<>(Map.of("enabled", true)))));
+    v.put("serviceMonitor", new java.util.LinkedHashMap<>(Map.of(
+        "coordinator", new java.util.LinkedHashMap<>(Map.of("enabled", false)),
+        "worker", new java.util.LinkedHashMap<>(Map.of("enabled", false)))));
+    assertNotNull(KedaThanosScope.autoscalingWithoutMetrics(v), "no ServiceMonitor and no Prometheus of its own");
+
+    v.put("prometheus", new java.util.LinkedHashMap<>(Map.of("enabled", true)));
+    assertNull(KedaThanosScope.autoscalingWithoutMetrics(v));
+    assertTrue(KedaThanosScope.ownPrometheus(v));
+
+    v.put("prometheus", new java.util.LinkedHashMap<>(Map.of("enabled", false)));
+    assertNotNull(KedaThanosScope.autoscalingWithoutMetrics(v));
+    assertFalse(KedaThanosScope.ownPrometheus(null));
+  }
 }
