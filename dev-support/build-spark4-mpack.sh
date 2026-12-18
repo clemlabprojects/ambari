@@ -40,6 +40,10 @@ BUILD_NUMBER="${BUILD_NUMBER:-1}"
 # max_ambari_version, min_stack_versions); the dashed spellings used by the older contrib mpacks
 # are not read at all and silently skipped.
 MIN_AMBARI_VERSION="${MIN_AMBARI_VERSION:-2.7.11.0}"
+# max_ambari_version is only written when it is set. setupMpacks.py runs compare_versions() on the
+# value whenever the key exists, and an empty string makes it raise
+# "ValueError: invalid literal for int() with base 10: ''" — the mpack would not install at all.
+MAX_AMBARI_VERSION="${MAX_AMBARI_VERSION:-}"
 MPACK_VERSION="${SERVICE_VERSION}.${STACK_VERSION}-${BUILD_NUMBER}"
 OUT_DIR="${1:-${REPO_ROOT}/build/mpacks}"
 
@@ -78,12 +82,19 @@ cat > "${STAGE_DIR}/addon-services/SPARK4/${SERVICE_VERSION}/metainfo.xml" <<EOF
 </metainfo>
 EOF
 
+# min_ambari_version is mandatory, max_ambari_version optional: the key must be absent rather than
+# empty, setupMpacks.py comparing it with compare_versions() whenever it is present
+MPACK_PREREQUISITES="    \"min_ambari_version\": \"${MIN_AMBARI_VERSION}\","
+if [ -n "${MAX_AMBARI_VERSION}" ]; then
+  MPACK_PREREQUISITES="${MPACK_PREREQUISITES}
+    \"max_ambari_version\": \"${MAX_AMBARI_VERSION}\","
+fi
+
 cat > "${STAGE_DIR}/mpack.json" <<EOF
 {
   "name": "ambari-spark4-mpack",
   "prerequisites": {
-    "max_ambari_version": "",
-    "min_ambari_version": "${MIN_AMBARI_VERSION}",
+${MPACK_PREREQUISITES}
     "min_stack_versions": [
       {
         "stack_name": "ODP",

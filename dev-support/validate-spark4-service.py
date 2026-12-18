@@ -260,6 +260,12 @@ def check_mpack(tarball, errors, notes):
                       'the dashed spelling, so the check would be silently skipped')
     if 'min_stack_versions' not in prerequisites:
         errors.append('mpack.json prerequisites must declare min_stack_versions')
+    for key in ('min_ambari_version', 'max_ambari_version'):
+        # setupMpacks.py runs compare_versions() on both keys whenever they are present, and an
+        # empty string makes it raise ValueError('invalid literal for int() with base 10: ...')
+        if key in prerequisites and not str(prerequisites[key]).strip():
+            errors.append('mpack.json prerequisites %s is empty: setupMpacks.py compares it with '
+                          'compare_versions() and raises on an empty value; omit the key instead' % key)
     for entry in prerequisites.get('min_stack_versions', []):
         if entry.get('stack_name') != 'ODP':
             errors.append('unexpected min_stack_versions stack_name: %s' % entry.get('stack_name'))

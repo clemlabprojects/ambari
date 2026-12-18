@@ -150,16 +150,20 @@
 #SPARK_YARN_DIST_FILES="" #Comma separated list of files to be distributed with the job.
 #SPARK_YARN_DIST_ARCHIVES="" #Comma separated list of archives to be distributed with the job.
 
-{% if security_enabled %}
-export SPARK_HISTORY_OPTS='-Dspark.ui.filters=org.apache.hadoop.security.authentication.server.AuthenticationFilter -Dspark.org.apache.hadoop.security.authentication.server.AuthenticationFilter.params="type=kerberos,kerberos.principal={{spnego_principal}},kerberos.keytab={{spnego_keytab}}"'
-{% endif %}
+# The History Server UI runs without Kerberos SPNEGO: Spark 4 serves its web UI on Jetty 12
+# (jakarta.servlet), and the SPNEGO filter that Spark 2/3 used for the history UI,
+# org.apache.hadoop.security.authentication.server.AuthenticationFilter, is a javax.servlet
+# filter. Setting it in spark.ui.filters makes the History Server fail to bind:
+#   IllegalStateException: class org.apache.hadoop.security.authentication.server.AuthenticationFilter
+#   is not a jakarta.servlet.Filter
+# Spark 4.2 ships no jakarta-compatible replacement, so the filter is not set here (the SPARK3
+# service of this stack does not set it either).
 
 # Fix JDK 17+ JAXB / Jersey Injector reflection access. Without these flags the
 # History Server REST endpoint /api/v1/applications throws
 # NoClassDefFoundError: com.sun.xml.bind.v2.runtime.reflect.opt.Injector and the
 # UI shows an empty application list. Driver/executor extraJavaOptions do NOT
 # apply to the history daemon, so we set them here in spark-env directly.
-# Appended (not assigned) so the security_enabled block above is preserved.
 export SPARK_HISTORY_OPTS="$SPARK_HISTORY_OPTS \
   --add-opens=java.base/java.lang=ALL-UNNAMED \
   --add-opens=java.base/java.lang.reflect=ALL-UNNAMED \

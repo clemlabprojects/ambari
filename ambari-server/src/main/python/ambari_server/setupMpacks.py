@@ -647,13 +647,15 @@ def validate_mpack_prerequisites(mpack_metadata):
   fail = False
 
   mpack_prerequisites = mpack_metadata.prerequisites
-  if "min_ambari_version" in mpack_prerequisites:
+  # an empty value is ignored: compare_versions() raises ValueError on '' and a mpack that
+  # spells out max_ambari_version as "" must still install
+  if "min_ambari_version" in mpack_prerequisites and mpack_prerequisites.min_ambari_version:
     min_ambari_version = mpack_prerequisites.min_ambari_version
     if(compare_versions(min_ambari_version, current_ambari_version, format=True) > 0):
       print_error_msg("Prerequisite failure! Current Ambari Version = {0}, "
                       "Min Ambari Version = {1}".format(current_ambari_version, min_ambari_version))
       fail = True
-  if "max_ambari_version" in mpack_prerequisites:
+  if "max_ambari_version" in mpack_prerequisites and mpack_prerequisites.max_ambari_version:
     max_ambari_version = mpack_prerequisites.max_ambari_version
     if(compare_versions(max_ambari_version, current_ambari_version, format=True) < 0):
       print_error_msg("Prerequisite failure! Current Ambari Version = {0}, "

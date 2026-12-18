@@ -62,9 +62,14 @@ def spark_service(name, upgrade_type=None, action=None):
       # create & copy spark4-hdp-yarn-archive.tar.gz to hdfs
       if not params.sysprep_skip_copy_tarballs_hdfs:
           source_dir=params.spark_home+"/jars"
-          tmp_archive_file=get_tarball_paths("spark4")[1]
-          make_tarfile(tmp_archive_file, source_dir)
-          copy_to_hdfs("spark4", params.user_group, params.hdfs_user, skip=params.sysprep_skip_copy_tarballs_hdfs, replace_existing_files=True)
+          # get_tarball_paths() returns (False, None, None) when the agent does not know the spark4
+          # tarball yet (agents older than the spark4 support); without the guard make_tarfile()
+          # fails the start with a TypeError instead of simply skipping the copy
+          tarball_paths = get_tarball_paths("spark4")
+          tmp_archive_file = tarball_paths[1] if tarball_paths else None
+          if tmp_archive_file:
+            make_tarfile(tmp_archive_file, source_dir)
+            copy_to_hdfs("spark4", params.user_group, params.hdfs_user, skip=params.sysprep_skip_copy_tarballs_hdfs, replace_existing_files=True)
 
       # create & copy spark4-hdp-hive-archive.tar.gz to hdfs
       # if not params.sysprep_skip_copy_tarballs_hdfs:

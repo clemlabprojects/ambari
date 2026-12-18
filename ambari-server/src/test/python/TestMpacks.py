@@ -53,6 +53,7 @@ with patch.object(distro, "linux_distribution", return_value = MagicMock(return_
 
 from ambari_server.setupMpacks import install_mpack, upgrade_mpack, replay_mpack_logs, \
   purge_stacks_and_mpacks, validate_purge, read_mpack_metadata, _uninstall_mpack, \
+  validate_mpack_prerequisites, _named_dict, \
   STACK_DEFINITIONS_RESOURCE_NAME, EXTENSION_DEFINITIONS_RESOURCE_NAME, \
   SERVICE_DEFINITIONS_RESOURCE_NAME, MPACKS_RESOURCE_NAME, GRAFANA_DASHBOARDS_DIRNAME, \
   DASHBOARDS_DIRNAME, SERVICE_METRICS_DIRNAME
@@ -845,6 +846,45 @@ class TestMpacks(TestCase):
                               call(os.path.join(common_services_directory, "SERVICEB")),
                               call(os.path.join(dashboards_directory, "SERVICEB")),
                               call(os.path.join(dashboards_directory, "files/STORM.txt"))]
+
+  @patch("ambari_server.setupMpacks.get_ambari_properties")
+  @patch("ambari_server.setupMpacks.get_ambari_version", new=MagicMock(return_value="2.8.2.0"))
+  @patch("ambari_server.setupMpacks.get_stack_location",
+         new=MagicMock(return_value="/var/lib/ambari-server/resources/stacks"))
+  @patch("ambari_server.setupMpacks.os.path.isdir", new=MagicMock(return_value=True))
+  @patch("ambari_server.setupMpacks.os.path.exists", new=MagicMock(return_value=True))
+  def test_validate_mpack_prerequisites_accepts_empty_max_ambari_version(self, get_ambari_properties_mock):
+    # a mpack that spells out max_ambari_version as "" must install: compare_versions("") raises
+    # ValueError, which made install-mpack abort with a traceback
+    get_ambari_properties_mock.return_value = configs
+    metadata = _named_dict({
+      "name": "ambari-spark4-mpack",
+      "version": "4.2.1.1.3.2.0-81",
+      "prerequisites": {
+        "max_ambari_version": "",
+        "min_ambari_version": "2.7.11.0",
+        "min_stack_versions": [{"stack_name": "ODP", "stack_version": "1.3"}]
+      }
+    })
+    validate_mpack_prerequisites(metadata)
+
+  @patch("ambari_server.setupMpacks.get_ambari_properties")
+  @patch("ambari_server.setupMpacks.get_ambari_version", new=MagicMock(return_value="2.8.2.0"))
+  @patch("ambari_server.setupMpacks.get_stack_location",
+         new=MagicMock(return_value="/var/lib/ambari-server/resources/stacks"))
+  @patch("ambari_server.setupMpacks.os.path.isdir", new=MagicMock(return_value=True))
+  @patch("ambari_server.setupMpacks.os.path.exists", new=MagicMock(return_value=True))
+  def test_validate_mpack_prerequisites_rejects_min_ambari_version_above_server(self, get_ambari_properties_mock):
+    get_ambari_properties_mock.return_value = configs
+    metadata = _named_dict({
+      "name": "ambari-spark4-mpack",
+      "version": "4.2.1.1.3.2.0-81",
+      "prerequisites": {
+        "min_ambari_version": "2.9.0.0",
+        "min_stack_versions": [{"stack_name": "ODP", "stack_version": "1.3"}]
+      }
+    })
+    self.assertRaises(FatalException, validate_mpack_prerequisites, metadata)
 
   def _create_empty_options_mock(self):
     options = MagicMock()
