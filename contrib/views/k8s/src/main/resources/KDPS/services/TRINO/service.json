@@ -3,7 +3,7 @@
   "chart": "trino",
   "formerCharts": {"clemlab-trino": "1.44.0"},
   "secretName": "registry-credentials",
-  "version": "1.44.9",
+  "version": "1.44.10",
   "dynamicValues": [
     "AMBARI_KERBEROS_REALM:global.security.kerberos.realm",
     "AMBARI_OIDC_REALM:global.security.auth.oidc.realm",
@@ -651,6 +651,23 @@
       "name": "metricsReleaseAddress",
       "template": "http://${trino.fullname}-prometheus.${namespace}.svc:9090",
       "whenVar": "metricsFromRelease"
+    },
+    {
+      "name": "promIngressSwitch",
+      "from": {
+        "type": "form",
+        "field": "prometheus.ingress.enabled"
+      }
+    },
+    {
+      "comment": "The release's Prometheus is published outside the cluster (chart 1.44.10): the operator's switch, off by default.",
+      "name": "promIngressOn",
+      "from": {
+        "type": "equals",
+        "var": "promIngressSwitch",
+        "value": "true",
+        "caseInsensitive": true
+      }
     },
     {
       "name": "prometheus.serverAddress",
@@ -1327,6 +1344,16 @@
           "op": "set",
           "skipIfVarEmpty": "metricsFromRelease",
           "value": false
+        },
+        {
+          "comment": "The Prometheus' own Ingress, when the operator publishes it: the ingress class of the wizard, as for Trino's. On OpenShift the chart makes a Route, which has no class.",
+          "path": "prometheus.ingress.className",
+          "op": "set",
+          "skipIfVarEmpty": ["metricsFromRelease", "isVanillaK8s", "promIngressOn"],
+          "from": {
+            "type": "form",
+            "field": "ingress.ingressClassName"
+          }
         }
       ]
     },
@@ -2073,6 +2100,36 @@
             "value": "release"
           },
           "help": "Blank: the cluster's default storage class."
+        },
+        {
+          "name": "prometheus.ingress.enabled",
+          "label": "Publish the release's Prometheus",
+          "type": "boolean",
+          "defaultValue": false,
+          "condition": {
+            "field": "monitoring.mode",
+            "value": "release"
+          },
+          "help": "Off: only KEDA and the release's namespace reach it. On: its pages are served at the hostname below.",
+          "helpMore": "An Ingress on Kubernetes (plain HTTP, with the ingress class of 'HTTP(S) ingress'), a Route on OpenShift (HTTPS, the router's certificate).\nThere is no sign-in in front of it, Prometheus has none: whoever reaches the hostname reads every metric of this Trino.",
+          "needsOneOf": {
+            "fields": [
+              "prometheus.ingress.host"
+            ],
+            "message": "'Publish the release's Prometheus' is on, but no hostname is given: fill 'Hostname of the release's Prometheus', or switch it off."
+          }
+        },
+        {
+          "name": "prometheus.ingress.host",
+          "label": "Hostname of the release's Prometheus",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "trino-prometheus.example.com",
+          "condition": {
+            "field": "prometheus.ingress.enabled",
+            "value": true
+          },
+          "help": "DNS name it is served at. On OpenShift it must sit under the cluster's ingress domain (…apps-<cluster>)."
         }
       ]
     },

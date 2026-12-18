@@ -108,4 +108,47 @@ describe('Trino metrics for autoscaling', () => {
     expect([major, minor]).toEqual([1, 44]);
     expect(patch).toBeGreaterThanOrEqual(9);
   });
+
+  describe('publishing the release\'s Prometheus', () => {
+    const published = { prometheus: { ingress: { enabled: true, host: 'prom.example.com' } }, ingress: { ingressClassName: 'nginx' } };
+    const fields = svc.form.find((g: any) => g.name === 'metricsSource').fields;
+    const field = (name: string) => fields.find((f: any) => f.name === name);
+
+    it('is off by default and offered with a Prometheus of this release only', () => {
+      expect(field('prometheus.ingress.enabled').defaultValue).toBe(false);
+      expect(field('prometheus.ingress.enabled').condition).toEqual({ field: 'monitoring.mode', value: 'release' });
+      expect(field('prometheus.ingress.host').condition).toEqual({ field: 'prometheus.ingress.enabled', value: true });
+    });
+
+    it('on Kubernetes the Ingress takes the ingress class of the wizard', () => {
+      const f = { ...form('release'), ...published };
+      const values: any = {};
+      applyBindingTargets(values, BINDINGS, {}, f, 'sales', buildVarContext(svc.variables, f, {}, {}, 'kubernetes'));
+      expect(values.prometheus.ingress).toEqual({ className: 'nginx' });
+    });
+
+    it('on OpenShift it is a Route: no class', () => {
+      const f = { ...form('release'), ...published };
+      const values: any = {};
+      applyBindingTargets(values, BINDINGS, {}, f, 'sales', buildVarContext(svc.variables, f, {}, {}, 'openshift'));
+      expect(values.prometheus.ingress).toBeUndefined();
+    });
+
+    it.each([['switched off', 'release', { enabled: false, host: 'prom.example.com' }],
+      ['with another source of metrics', 'default', { enabled: true, host: 'prom.example.com' }]])(
+      'nothing is set %s', (_case, mode, ingress) => {
+        const f = { ...form(mode), prometheus: { ingress }, ingress: { ingressClassName: 'nginx' } };
+        const values: any = {};
+        applyBindingTargets(values, BINDINGS, {}, f, 'sales', buildVarContext(svc.variables, f, {}, {}, 'kubernetes'));
+        expect(values.prometheus?.ingress).toBeUndefined();
+      });
+
+    it('Chart Settings asks for the hostname when the switch is on', () => {
+      const on = { monitoring: { mode: 'release' }, prometheus: { ingress: { enabled: true, host: '' } } };
+      expect(needsOneOfErrors(svc.form, on, {})['prometheus.ingress.enabled']).toMatch(/no hostname is given/);
+      expect(needsOneOfErrors(svc.form, { ...on, prometheus: { ingress: { enabled: true, host: 'prom.example.com' } } }, {}))
+        .toEqual({});
+      expect(needsOneOfErrors(svc.form, { ...on, prometheus: { ingress: { enabled: false } } }, {})).toEqual({});
+    });
+  });
 });
