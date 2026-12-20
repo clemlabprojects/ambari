@@ -99,7 +99,8 @@ public class ManagedContextResolver {
                 case "atlas.url":               return atlasUrl();
                 case "atlas.authMode":          return atlasAuthMode();
                 case "atlas.aclMode":           return atlasAclMode();
-                case "atlas.rangerServiceName": return atlasManaged() ? cluster + "_atlas" : null;
+                // As for HDFS and Ozone: the service Atlas's own Ranger plugin reads, and none while the plugin is off.
+                case "atlas.rangerServiceName": return atlasManaged() ? rangerPluginService("atlas", "atlas", "_atlas") : null;
                 case "ranger.url":              return rangerUrl();
                 case "ranger.auditSolrEnabled":     return rangerAuditFlag("xasecure.audit.destination.solr");
                 case "ranger.auditSolrUrls":        return rangerAvailable() ? nullIfBlank(cfg("ranger-admin-site", "ranger.audit.solr.urls")) : null;

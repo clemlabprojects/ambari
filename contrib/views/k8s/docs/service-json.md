@@ -262,7 +262,12 @@ Fields:
   is refused with the rule named, the second only noted.
 - `groups`: the group inputs, by name. `field` is the form field (comma-separated) the operator fills in; `label` names
   it in messages; `required` refuses the deploy while it is empty and an action uses it; `single` allows one group only;
-  `within` names another input the group must belong to. Group names are letters, digits, `.`, `_`, `@`, `-` and
+  `within` names another input the group must belong to; `else` names another input (itself without an `else`)
+  whose groups this one takes while its own field is empty: only what was typed is recorded, so an empty field keeps
+  following the other input at each deploy. `single` and `within` hold for the groups taken that way too (several
+  groups for a `single` input, or one outside its `within` input, refuse the deploy); `required` is not met by them.
+  `seed: false` is for an input whose field the definition already fills from the release's values (for example the
+  administrators' groups, also a chart value): Upgrade/Config never refills it from the last deploy's record. Group names are letters, digits, `.`, `_`, `@`, `-` and
   spaces; `*` and Ranger's `public` (every user) are refused. Upgrade/Config shows in each field the groups the
   release's last deploy chose (they are kept out of the chart values), and the field as sent decides: emptied, an input
   names nobody (refused when `required`); only a deploy without the wizard, which sends no form, keeps the last groups.
@@ -291,7 +296,8 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
 - `ambariConfig`: `configs` maps a configuration type of the cluster to properties. A property is one of:
   - a proxy-user property of the release's own account in one of the types KDPS allows, exactly
     `ranger-admin-site/ranger.proxyuser.{{account}}.hosts|groups` or
-    `ozone-httpfs-site/httpfs.proxyuser.{{account}}.hosts|groups`: `.hosts` set to exactly `{{proxyHosts}}`, `.groups`
+    `ozone-httpfs-site/httpfs.proxyuser.{{account}}.hosts|groups` or
+    `application-properties/atlas.proxyuser.{{account}}.hosts|groups` (Atlas): `.hosts` set to exactly `{{proxyHosts}}`, `.groups`
     set to exactly one `{{groups.<name>}}` (no `.users`, which would let through users without the group check).
     Allowing another type is a change of KDPS;
   - a shared switch with its one value: `ranger-admin-site/ranger.authentication.allow.trustedproxy` = `true`, or
@@ -317,7 +323,7 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
   `tproxy-configuration`. KDPS writes `.users=*`: Ambari accepts a proxied user only when the user and one of its groups
   match, so whoever holds the release's keytab can act in Ambari as any member of the chosen groups, with that member's
   Ambari rights, from the chosen addresses. Ambari reads the change at once: no restart.
-- `rangerPolicies`: policies kept by name in the Ranger service of `serviceType` (`ozone`, `hdfs` or `trino`): the context's
+- `rangerPolicies`: policies kept by name in the Ranger service of `serviceType` (`ozone`, `hdfs`, `trino` or `atlas`): the context's
   `ozone.rangerServiceName` or `hadoop.hdfsRangerServiceName`, unless `serviceNameField` names a form field the operator
   filled in. KDPS checks the service is of that type. `keepWithData: true` marks policies that let people reach data the
   release leaves behind (see Uninstall). Each policy: `name` (letters, digits, spaces, `.`, `_`, `,`, `(`, `)`, `-`),
@@ -331,6 +337,18 @@ Kinds (`ambariConfig`, `ambariTrustedProxy`, `rangerPolicies`, `storageAccess`),
   - an HDFS `path` is a fixed directory of the definition followed by `/{{account}}`, or by `/{{namespace}}` only at
     or under a directory KDPS keeps for its releases (`/kdps`), never at or under one other users share (`/user`,
     `/tmp`, `/apps`, `/warehouse`, `/data`...), then fixed directories only: no other token, no wildcard, no `.` or `..`;
+  - an Atlas policy goes in the Ranger service of the platform context's Atlas (`atlas.atlasRangerServiceName`, never a
+    `serviceNameField`) and gives groups only (no user, no delegated administration) rights on what Atlas records of
+    Hive: `entity-type` holds `hive_db`, `hive_table` or `hive_column` only, `entity-classification` and `entity` hold
+    `*`, and at most one more resource holds `*`: none (accesses: entity-read, entity-update: reading an entity and
+    changing its own attributes, such as a description), `classification` (entity-add-classification) or `entity-label`
+    (entity-add-label). Never removing a classification or a label, creating or deleting an entity, anything on
+    types, relationships, business metadata or Atlas's administration. Ranger's default policies hold `*` for the
+    entity type, so a policy naming Hive's types stands beside them. As for Trino, the groups must be ones Ranger
+    already knows: a name typed wrong is refused, never created. The service is the one Atlas's Ranger plugin
+    reads; with the plugin off the deploy is refused, saying so. Ranger accepts one policy per set of resources in a
+    service: a second release asking the same Atlas policies on the same cluster, or a policy of your own over the
+    same three Hive types, makes the policies step fail with the conflict named (one release per Atlas holds them);
   - a Trino policy goes in the release's own Ranger service: the name KDPS gave its repository when it planned the
     deploy, never a value of the request (no `serviceNameField`), and never a service another release records as its
     repository (refused). It names one resource alone, `queryid` (accesses: execute) or
@@ -387,7 +405,8 @@ How it runs:
   made right before. Then each changed service that was left ticked has restarted, in one Ambari request the step
   follows to its end in its log: its running components that read a changed type, whether or not Ambari marks them
   as waiting for a restart (`ranger-admin-site`: Ranger Admin; `ranger-ugsync-site`: Ranger Usersync;
-  `ozone-httpfs-site`: Ozone's HttpFS gateway, as the ODP stack declares them; Ambari's REST API does not serve
+  `ozone-httpfs-site`: Ozone's HttpFS gateway; `application-properties`: the Atlas server (Ambari also marks Oozie
+  and Sqoop, which list that type, as waiting for a restart: KDPS restarts Atlas only), as the ODP stack declares them; Ambari's REST API does not serve
   these declarations, so KDPS keeps them for each type it may change), and every component Ambari marks as waiting
   for a restart (as its "Restart all required" does, so also for changes made earlier by others). Ambari sets those
   marks a little after a write, and never for some components (Ranger Admin after `ranger-admin-site`): KDPS reads

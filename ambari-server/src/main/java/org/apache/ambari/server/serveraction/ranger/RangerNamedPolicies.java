@@ -94,7 +94,7 @@ final class RangerNamedPolicies {
    * The Ranger service types whose policies name groups of people that Ranger must already know (from Usersync): a
    * group name typed wrong is refused, never created as an internal group. Other types keep creating them.
    */
-  static final java.util.Set<String> GROUPS_MUST_EXIST = java.util.Set.of("trino");
+  static final java.util.Set<String> GROUPS_MUST_EXIST = java.util.Set.of("trino", "atlas");
 
   /** Why a policy naming a group Ranger does not know is refused, in plain words. */
   static String unknownGroup(String group, String policy) {

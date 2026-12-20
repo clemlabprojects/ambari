@@ -49,4 +49,14 @@ describe('Groups of people of the platform grants on Upgrade/Config', () => {
     expect(withPlatformGrantGroupFields(trino, { ui_trino_people_groups: 'analysts' }).ui_trino_people_groups)
       .toBe('analysts');
   });
+
+  it('never refills from the record a field the definition fills from the values (seed: false)', () => {
+    const def = { platformGrants: { groups: { admins: { field: 'ui_admin_groups', seed: false }, officers: { field: 'ui_catalogue_groups', else: 'admins' } } } };
+    const form: any = { ui_admin_groups: '', ui_catalogue_groups: '' };
+    seedPlatformGrantGroups(def, form, { admins: ['platform-admins'], officers: [] });
+    expect(form.ui_admin_groups).toBe('');
+    expect(form.ui_catalogue_groups).toBe('');
+    seedPlatformGrantGroups(def, form, { officers: ['stewards'] });
+    expect(form.ui_catalogue_groups).toBe('stewards');
+  });
 });

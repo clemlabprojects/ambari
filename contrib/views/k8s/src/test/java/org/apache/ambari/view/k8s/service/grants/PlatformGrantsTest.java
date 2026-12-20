@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.Test;
 
@@ -235,6 +236,29 @@ public class PlatformGrantsTest {
                 "does not let");
         assertRefused(config("ranger-ugsync-site", "ranger.proxyuser.{{account}}.hosts", "{{proxyHosts}}"),
                 "does not let");
+        // Atlas: its own prefix in its own type only, the account's hosts and groups, never users or another account.
+        assertRefused(config("application-properties", "ranger.proxyuser.{{account}}.hosts", "{{proxyHosts}}"), "does not let");
+        assertRefused(config("application-properties", "atlas.proxyuser.{{account}}.users", "*"), "does not let");
+        assertRefused(config("application-properties", "atlas.proxyuser.knox.hosts", "{{proxyHosts}}"), "does not let");
+        assertRefused(config("application-properties", "atlas.authorizer.impl", "simple"), "does not let");
+        assertRefused(config("ranger-admin-site", "atlas.proxyuser.{{account}}.hosts", "{{proxyHosts}}"), "does not let");
+    }
+
+    @Test
+    public void atlasAcceptsTheReleasesAccountForTheChosenGroupsFromTheChosenAddresses() {
+        Map<String, Object> block = Map.of("groups", groups(), "actions", List.of(Map.of("key", "atlas-proxy",
+                "kind", "ambariConfig", "configs", Map.of("application-properties", Map.of(
+                        "atlas.proxyuser.{{account}}.hosts", "{{proxyHosts}}",
+                        "atlas.proxyuser.{{account}}.groups", "{{groups.people}}")))));
+
+        PlatformGrants.Plan plan = PlatformGrants.plan(block, release(form()));
+
+        assertNull(plan.refusal());
+        Map<String, PlatformGrants.Want> atlas = plan.settings.get("application-properties");
+        assertEquals(2, atlas.size());
+        assertEquals("analysts,admins", atlas.get("atlas.proxyuser.aigov-analytics.groups").value());
+        assertNotNull(atlas.get("atlas.proxyuser.aigov-analytics.hosts"));
+        assertEquals(Set.of("ATLAS_SERVER"), PlatformGrants.READERS.get("application-properties"));
     }
 
     @Test
@@ -242,6 +266,8 @@ public class PlatformGrantsTest {
         assertRefused(config("ranger-admin-site", "ranger.proxyuser.{{account}}.hosts", "*"), "exactly {{proxyHosts}}");
         assertRefused(config("ozone-httpfs-site", "httpfs.proxyuser.{{account}}.groups", "everyone"),
                 "{{groups.<name>}}");
+        assertRefused(config("application-properties", "atlas.proxyuser.{{account}}.hosts", "*"), "exactly {{proxyHosts}}");
+        assertRefused(config("application-properties", "atlas.proxyuser.{{account}}.groups", "public"), "{{groups.<name>}}");
     }
 
     @Test
@@ -393,6 +419,169 @@ public class PlatformGrantsTest {
         assertEquals(List.of("ui_people_groups", "ui_auditor_group", "ui_proxy_hosts", "platformMcp.enabled",
                 "spaces.enabled", "ui_ranger_ozone"),
                 new ArrayList<>(PlatformGrants.formPaths(assistantBlock())));
+    }
+
+    // ---------------------------------------------------------------- Atlas policies
+
+    private static Map<String, Object> atlasBlock(Map<String, Object> resources, Map<String, Object> item) {
+        Map<String, Object> groups = new LinkedHashMap<>(groups());
+        groups.put("officers", Map.of("field", "ui_catalogue_groups"));
+        return Map.of("groups", groups, "actions", List.of(Map.of("key", "atlas-catalogue", "kind", "rangerPolicies",
+                "serviceType", "atlas", "policies", List.of(Map.of("name", "catalogue", "description", "d",
+                        "resources", resources, "items", List.of(item))))));
+    }
+
+    private static PlatformGrants.Release atlasRelease() {
+        PlatformGrants.Release r = release(form("ui_catalogue_groups", "stewards"));
+        r.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        return r;
+    }
+
+    private static Map<String, Object> hiveEntities(String... extra) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("entity-type", List.of("hive_table", "hive_column"));
+        m.put("entity-classification", List.of("*"));
+        m.put("entity", List.of("*"));
+        for (String e : extra) m.put(e, List.of("*"));
+        return m;
+    }
+
+    @Test
+    public void anAtlasPolicyLetsTheChosenGroupsDescribeAndTagHiveEntitiesOnly() {
+        PlatformGrants.Plan plan = PlatformGrants.plan(atlasBlock(hiveEntities("classification"),
+                item(null, List.of("{{groups.officers}}"), "entity-add-classification")), atlasRelease());
+
+        assertNull(plan.refusal(), plan.refusal());
+        PlatformGrants.PolicySet set = plan.policySets.get(0);
+        assertEquals("atlas", set.serviceType());
+        assertEquals("c1_atlas", set.serviceName());
+        String policy = set.policies().get(0).toString();
+        assertTrue(policy, policy.contains("\"stewards\"") && policy.contains("entity-add-classification"));
+        assertTrue(policy, policy.contains("hive_table") && !policy.contains("aigov-analytics\"]"));
+
+        assertNull(PlatformGrants.plan(atlasBlock(hiveEntities(),
+                item(null, List.of("{{groups.officers}}"), "entity-read", "entity-update")), atlasRelease()).refusal());
+        assertNull(PlatformGrants.plan(atlasBlock(hiveEntities("entity-label"),
+                item(null, List.of("{{groups.officers}}"), "entity-add-label")), atlasRelease()).refusal());
+    }
+
+    @Test
+    public void anAtlasPolicyGivesNothingElse() {
+        Map<String, Object> officers = item(null, List.of("{{groups.officers}}"), "entity-update");
+        // Any entity type, Atlas's own types, a relationship, business metadata: refused.
+        Map<String, Object> every = hiveEntities();
+        every.put("entity-type", List.of("*"));
+        assertAtlasRefused(every, officers, "an Atlas policy names");
+        Map<String, Object> profile = hiveEntities();
+        profile.put("entity-type", List.of("hive_table", "__AtlasUserProfile"));
+        assertAtlasRefused(profile, officers, "an Atlas policy names");
+        assertAtlasRefused(hiveEntities("entity-business-metadata"), officers, "an Atlas policy names");
+        assertAtlasRefused(hiveEntities("classification", "entity-label"), officers, "an Atlas policy names");
+        assertAtlasRefused(Map.of("type-category", List.of("*"), "type", List.of("*")), officers, "an Atlas policy names");
+        Map<String, Object> one = hiveEntities();
+        one.put("entity", List.of("sales.people@c1"));
+        assertAtlasRefused(one, officers, "an Atlas policy names");
+        // An access that goes with another resource, or that removes, creates or deletes: refused.
+        assertAtlasRefused(hiveEntities(), item(null, List.of("{{groups.officers}}"), "entity-add-classification"), "is not one of");
+        assertAtlasRefused(hiveEntities("classification"), item(null, List.of("{{groups.officers}}"), "entity-remove-classification"), "is not one of");
+        assertAtlasRefused(hiveEntities(), item(null, List.of("{{groups.officers}}"), "entity-delete"), "is not one of");
+        assertAtlasRefused(hiveEntities(), item(null, List.of("{{groups.officers}}"), "type-update"), "is not one of");
+        // Groups of people only: never the account, never a delegated administration.
+        assertAtlasRefused(hiveEntities(), item(List.of("{{account}}"), null, "entity-update"), "groups of people only");
+        Map<String, Object> delegated = new LinkedHashMap<>(officers);
+        delegated.put("delegateAdmin", true);
+        assertAtlasRefused(hiveEntities(), delegated, "delegates no administration");
+    }
+
+    @Test
+    public void anAtlasPolicyGoesInThePlatformContextsAtlasServiceOnly() {
+        Map<String, Object> action = new LinkedHashMap<>((Map<String, Object>) ((List<?>) atlasBlock(hiveEntities(),
+                item(null, List.of("{{groups.officers}}"), "entity-update")).get("actions")).get(0));
+        action.put("serviceNameField", "ui_ranger_ozone");
+        Map<String, Object> groups = new LinkedHashMap<>(groups());
+        groups.put("officers", Map.of("field", "ui_catalogue_groups"));
+        PlatformGrants.Plan named = PlatformGrants.plan(Map.of("groups", groups, "actions", List.of(action)), atlasRelease());
+        assertTrue(named.refusal(), named.refusal().contains("names no serviceNameField"));
+
+        // No Atlas under Ranger on the platform context: KDPS does not know the service.
+        PlatformGrants.Plan none = PlatformGrants.plan(atlasBlock(hiveEntities(),
+                item(null, List.of("{{groups.officers}}"), "entity-update")), release(form("ui_catalogue_groups", "stewards")));
+        assertTrue(none.refusal(), none.refusal().contains("Atlas is not under Ranger on the platform context"));
+
+        // The optional group left blank: no policy, no refusal.
+        PlatformGrants.Release blank = release(form());
+        blank.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        PlatformGrants.Plan empty = PlatformGrants.plan(atlasBlock(hiveEntities(),
+                item(null, List.of("{{groups.officers}}"), "entity-update")), blank);
+        assertNull(empty.refusal(), empty.refusal());
+    }
+
+    @Test
+    public void anInputLeftEmptyTakesTheGroupsOfItsElseInputAndRecordsNothing() {
+        Map<String, Object> groups = new LinkedHashMap<>(groups());
+        groups.put("admins", Map.of("field", "ui_admin_groups"));
+        groups.put("officers", Map.of("field", "ui_catalogue_groups", "else", "admins"));
+        Map<String, Object> block = Map.of("groups", groups, "actions", List.of(Map.of("key", "atlas-catalogue",
+                "kind", "rangerPolicies", "serviceType", "atlas", "policies", List.of(Map.of("name", "catalogue",
+                        "description", "d", "resources", hiveEntities(),
+                        "items", List.of(item(null, List.of("{{groups.officers}}"), "entity-update")))))));
+
+        PlatformGrants.Release empty = release(form("ui_admin_groups", "platform-admins", "ui_catalogue_groups", ""));
+        empty.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        PlatformGrants.Plan plan = PlatformGrants.plan(block, empty);
+        assertNull(plan.refusal(), plan.refusal());
+        String policy = plan.policySets.get(0).policies().get(0).toString();
+        assertTrue(policy, policy.contains("\"platform-admins\""));
+        assertEquals(List.of(), plan.groups.get("officers"));
+
+        PlatformGrants.Release typed = release(form("ui_admin_groups", "platform-admins", "ui_catalogue_groups", "stewards"));
+        typed.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        String mine = PlatformGrants.plan(block, typed).policySets.get(0).policies().get(0).toString();
+        assertTrue(mine, mine.contains("\"stewards\"") && !mine.contains("platform-admins"));
+
+        // Neither names anybody: no policy, no refusal. An else that is not a plain other input is refused.
+        PlatformGrants.Release nobody = release(form());
+        nobody.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        PlatformGrants.Plan none = PlatformGrants.plan(block, nobody);
+        assertNull(none.refusal(), none.refusal());
+        assertTrue(none.policySets.isEmpty());
+        groups.put("officers", Map.of("field", "ui_catalogue_groups", "else", "officers"));
+        assertTrue(PlatformGrants.plan(Map.of("groups", groups, "actions", block.get("actions")), empty).refusal()
+                .contains("as its else"));
+    }
+
+    @Test
+    public void whatAnInputPromisesHoldsForTheGroupsItTakesFromItsElse() {
+        Map<String, Object> action = Map.of("key", "atlas-catalogue", "kind", "rangerPolicies", "serviceType", "atlas",
+                "policies", List.of(Map.of("name", "catalogue", "description", "d", "resources", hiveEntities(),
+                        "items", List.of(item(null, List.of("{{groups.officers}}"), "entity-update")))));
+        PlatformGrants.Release r = release(form("ui_admin_groups", "platform-admins, other-admins", "ui_catalogue_groups", ""));
+        r.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+
+        Map<String, Object> one = new LinkedHashMap<>(groups());
+        one.put("admins", Map.of("field", "ui_admin_groups", "label", "Administrators"));
+        one.put("officers", Map.of("field", "ui_catalogue_groups", "label", "Officers", "else", "admins", "single", true));
+        assertTrue(PlatformGrants.plan(Map.of("groups", one, "actions", List.of(action)), r).refusal()
+                .contains("which are several"));
+
+        Map<String, Object> inside = new LinkedHashMap<>(groups());
+        inside.put("admins", Map.of("field", "ui_admin_groups", "label", "Administrators"));
+        inside.put("officers", Map.of("field", "ui_catalogue_groups", "label", "Officers", "else", "admins", "within", "people"));
+        assertTrue(PlatformGrants.plan(Map.of("groups", inside, "actions", List.of(action)), r).refusal()
+                .contains("must also be one of the groups of"));
+
+        Map<String, Object> self = new LinkedHashMap<>(groups());
+        self.put("officers", Map.of("field", "ui_catalogue_groups", "within", "officers"));
+        PlatformGrants.Release typed = release(form("ui_catalogue_groups", "stewards"));
+        typed.contextFields = Map.of("atlas.atlasRangerServiceName", "c1_atlas");
+        assertTrue(PlatformGrants.plan(Map.of("groups", self, "actions", List.of(action)), typed).refusal()
+                .contains("names itself as its within"));
+    }
+
+    private static void assertAtlasRefused(Map<String, Object> resources, Map<String, Object> item, String why) {
+        PlatformGrants.Plan plan = PlatformGrants.plan(atlasBlock(resources, item), atlasRelease());
+        assertNotNull("refused: " + why, plan.refusal());
+        assertTrue(plan.refusal(), plan.refusal().contains(why));
     }
 
     // ---------------------------------------------------------------- helpers

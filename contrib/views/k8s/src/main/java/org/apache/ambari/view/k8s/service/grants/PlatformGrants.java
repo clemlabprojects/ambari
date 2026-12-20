@@ -78,7 +78,9 @@ public final class PlatformGrants {
      */
     static final Map<String, String> PROXY_USER_PREFIXES = Map.of(
             "ranger-admin-site", "ranger.proxyuser.",
-            "ozone-httpfs-site", "httpfs.proxyuser.");
+            "ozone-httpfs-site", "httpfs.proxyuser.",
+            // Atlas (atlas-application.properties): its filter reads Hadoop's proxy-user rules under this prefix.
+            "application-properties", "atlas.proxyuser.");
 
     /**
      * The components that read each configuration type KDPS may change, as the ODP stack has them: restarted after a
@@ -92,6 +94,8 @@ public final class PlatformGrants {
             "ranger-admin-site", Set.of("RANGER_ADMIN"),
             "ranger-ugsync-site", Set.of("RANGER_USERSYNC"),
             "ozone-httpfs-site", Set.of("OZONE_HTTPFS_GATEWAY"),
+            // ATLAS: the type is atlas-application.properties, read by the Atlas server when it starts.
+            "application-properties", Set.of("ATLAS_SERVER"),
             // POLARIS (ODP 1.3 metainfo.xml): the type is a service-level configuration dependency, and every component's
             // configure writes it (configure_polaris); the server, MCP server and console run processes.
             "polaris-application-properties", Set.of("POLARIS_SERVER", "POLARIS_MCP_SERVER", "POLARIS_CONSOLE"),
@@ -174,7 +178,26 @@ public final class PlatformGrants {
     static final Map<String, Set<String>> ACCESSES = Map.of(
             "ozone", Set.of("read", "write", "create", "list", "delete", "read_acl", "write_acl"),
             "hdfs", Set.of("read", "write", "execute"),
-            "trino", Set.of("execute", "show", "use"));
+            "trino", Set.of("execute", "show", "use"),
+            "atlas", Set.of("entity-read", "entity-update", "entity-add-classification", "entity-add-label"));
+
+    /**
+     * The Atlas entity types a policy may name: what Atlas records of Hive. Nothing on Atlas's own types, its
+     * administration, relationships, business metadata, or the entities of other sources.
+     */
+    static final Set<String> ATLAS_ENTITY_TYPES = Set.of("hive_db", "hive_table", "hive_column");
+
+    /**
+     * What an Atlas policy may give, by the one resource it names beside the entities ({@code ""}: none): reading and
+     * changing an entity's own attributes (a description), adding a classification, adding a label. Never removing a
+     * classification or a label, creating or deleting an entity, or anything on types: those stay with the operator's
+     * own policies. Ranger's default policies hold {@code *} for the entity type; a policy that names the Hive types
+     * stands beside them without touching them.
+     */
+    static final Map<String, Set<String>> ATLAS_RESOURCES = Map.of(
+            "", Set.of("entity-read", "entity-update"),
+            "classification", Set.of("entity-add-classification"),
+            "entity-label", Set.of("entity-add-label"));
 
     /**
      * What a Trino policy may name, by resource, with the accesses allowed on it: running queries ({@code queryid},
@@ -593,8 +616,53 @@ public final class PlatformGrants {
             this.hostsInput = block.get("hosts") instanceof Map<?, ?> h ? (Map<String, Object>) h : Map.of();
         }
 
-        /** The groups of input {@code name}: typed in its form field, else those an earlier deploy recorded. */
+        /** What each group input gives the actions: the groups typed, or those of its {@code else} input. */
+        private final Map<String, List<String>> givenGroups = new LinkedHashMap<>();
+
+        /**
+         * The groups of input {@code name}: typed in its form field, else those an earlier deploy recorded; and, for an
+         * input that declares {@code else} and names nobody, the groups of that other input, read at each deploy (only
+         * what was typed is recorded, so the field stays empty and keeps following the other one).
+         */
         List<String> groups(String name, String where) {
+            if (givenGroups.containsKey(name)) return givenGroups.get(name);
+            List<String> typed = typedGroups(name, where);
+            List<String> given = typed;
+            Map<String, Object> decl = groupInputs.get(name);
+            String other = decl == null ? "" : str(decl.get("else"));
+            if (!other.isBlank()) {
+                Map<String, Object> otherDecl = groupInputs.get(other);
+                if (otherDecl == null || other.equals(name) || !str(otherDecl.get("else")).isBlank()) {
+                    plan.refusals.add("The group input '" + name + "' names '" + other + "' as its else, which must be"
+                            + " another group input of platformGrants.groups, itself without an else.");
+                } else if (typed.isEmpty()) {
+                    givenGroups.put(name, List.of());
+                    given = groups(other, "The group input '" + name + "'");
+                    // What the input promises of its own groups holds for those it takes from the other one.
+                    String label = decl.get("label") == null ? str(decl.get("field")) : str(decl.get("label"));
+                    if (Boolean.TRUE.equals(decl.get("single")) && given.size() > 1) {
+                        plan.refusals.add("Name one group in '" + label + "': left empty it takes the groups of '"
+                                + str(otherDecl.getOrDefault("label", other)) + "', which are several.");
+                    }
+                    String within = str(decl.get("within"));
+                    if (!within.isBlank() && !within.equals(other) && !given.isEmpty()) {
+                        List<String> outer = groups(within, "The group input '" + name + "'");
+                        for (String g : given) {
+                            if (!outer.contains(g)) {
+                                plan.refusals.add("The group '" + g + "', taken for '" + label + "' left empty, must also"
+                                        + " be one of the groups of '" + str(groupInputs.getOrDefault(within, Map.of())
+                                        .getOrDefault("label", within)) + "'.");
+                            }
+                        }
+                    }
+                }
+            }
+            givenGroups.put(name, given);
+            return given;
+        }
+
+        /** The groups typed in the input's own field (or recorded by an earlier deploy), checked. */
+        private List<String> typedGroups(String name, String where) {
             if (plan.groups.containsKey(name)) return plan.groups.get(name);
             Map<String, Object> decl = groupInputs.get(name);
             if (decl == null) {
@@ -628,6 +696,10 @@ public final class PlatformGrants {
                 plan.refusals.add("Name one group only in '" + label + "'.");
             }
             String within = str(decl.get("within"));
+            if (within.equals(name)) {
+                plan.refusals.add("The group input '" + name + "' names itself as its within.");
+                within = "";
+            }
             if (!within.isBlank() && !valid.isEmpty()) {
                 List<String> outer = groups(within, "The group input '" + name + "'");
                 for (String g : valid) {
@@ -945,10 +1017,18 @@ public final class PlatformGrants {
                     return;
                 }
             }
+            if ("atlas".equals(type) && !nameField.isBlank()) {
+                plan.refusals.add(where + ": an Atlas policy goes in the Ranger service of the platform context's Atlas;"
+                        + " it names no serviceNameField.");
+                return;
+            }
             if (!nameField.isBlank()) serviceName = String.join(",", entries(valueAt(release.formValues, nameField)));
             if (serviceName.isBlank()) serviceName = str(release.contextFields.get(contextServiceField(type)));
             if (serviceName.isBlank() || !serviceName.matches("[A-Za-z0-9_.-]{1,255}")) {
-                plan.refusals.add(where + ": KDPS does not know the Ranger service of " + type + (nameField.isBlank()
+                plan.refusals.add("atlas".equals(type)
+                        ? where + ": Atlas is not under Ranger on the platform context (KDPS finds no Ranger service of"
+                        + " Atlas there), so KDPS can give no right in it: put Atlas under Ranger, or turn the option off."
+                        : where + ": KDPS does not know the Ranger service of " + type + (nameField.isBlank()
                         ? "" : "; name it in the form") + ".");
                 return;
             }
@@ -1039,6 +1119,10 @@ public final class PlatformGrants {
                     plan.refusals.add(at + " names users: a Trino policy gives rights to groups of people only.");
                     return null;
                 }
+                if ("atlas".equals(type) && !entriesOf(item.get("users")).isEmpty()) {
+                    plan.refusals.add(at + " names users: an Atlas policy gives rights to groups of people only.");
+                    return null;
+                }
                 for (String u : entriesOf(item.get("users"))) {
                     if (!"{{account}}".equals(u)) {
                         plan.refusals.add(at + " names the user '" + u + "': a policy may name only {{account}}.");
@@ -1063,6 +1147,13 @@ public final class PlatformGrants {
                 if (users.isEmpty() && groups.isEmpty()) continue; // an optional group left blank
                 JsonArray accesses = new JsonArray();
                 Set<String> allowedHere = allowed;
+                if ("atlas".equals(type)) {
+                    allowedHere = ATLAS_RESOURCES.get(atlasExtra(resources.keySet()));
+                    if (Boolean.TRUE.equals(item.get("delegateAdmin"))) {
+                        plan.refusals.add(at + ": an Atlas policy delegates no administration.");
+                        return null;
+                    }
+                }
                 if ("trino".equals(type)) {
                     allowedHere = TRINO_RESOURCES.get(resources.keySet().iterator().next());
                     if (Boolean.TRUE.equals(item.get("delegateAdmin"))) {
@@ -1131,6 +1222,7 @@ public final class PlatformGrants {
          */
         boolean templatesOfRelease(String at, String type, Map<String, Object> declared) {
             if ("trino".equals(type)) return trinoResourcesAllowed(at, declared);
+            if ("atlas".equals(type)) return atlasResourcesAllowed(at, declared);
             String kind = "ozone".equals(type) ? "volume" : "path";
             if (!declared.containsKey(kind)) {
                 plan.refusals.add(at + ": an " + ("ozone".equals(type) ? "Ozone policy must name the release's volume"
@@ -1163,6 +1255,14 @@ public final class PlatformGrants {
                     return false;
                 }
                 return true;
+            }
+            if ("atlas".equals(type)) {
+                // Checked again as rendered: the Hive entity types, every entity of them, one extra resource at most.
+                Map<String, Object> rendered = new LinkedHashMap<>();
+                for (String k : resources.keySet()) {
+                    rendered.put(k, NamedRangerPolicy.strings(resources.getAsJsonObject(k).get("values")));
+                }
+                return atlasResourcesAllowed(at, rendered);
             }
             if ("ozone".equals(type)) {
                 if (!resources.has("volume")) {
@@ -1259,6 +1359,37 @@ public final class PlatformGrants {
          * Whether a Trino policy's declared resources are allowed: one resource of {@link #TRINO_RESOURCES} alone (never a
          * catalog with a schema, table or column under it), holding {@link #TRINO_ANY} only, not recursive.
          */
+        /**
+         * Whether an Atlas policy names what {@link #ATLAS_RESOURCES} allows: {@code entity-type} holding Hive's types
+         * only ({@link #ATLAS_ENTITY_TYPES}), {@code entity-classification} and {@code entity} holding {@code *}, and at
+         * most one of {@code classification} or {@code entity-label}, holding {@code *}. Nothing recursive, no token.
+         */
+        private boolean atlasResourcesAllowed(String at, Map<String, Object> declared) {
+            String expected = "entity-type among " + new java.util.TreeSet<>(ATLAS_ENTITY_TYPES)
+                    + ", entity-classification and entity with the value *, and at most one of classification or"
+                    + " entity-label with the value *";
+            Set<String> kinds = new LinkedHashSet<>();
+            for (Object k : declared.keySet()) kinds.add(String.valueOf(k));
+            String extra = atlasExtra(kinds);
+            if (extra == null) {
+                plan.refusals.add(at + ": an Atlas policy names " + expected + ".");
+                return false;
+            }
+            for (Map.Entry<String, Object> e : declared.entrySet()) {
+                Object r = e.getValue();
+                Object values = r instanceof Map<?, ?> m ? ((Map<?, ?>) m).get("values") : r;
+                boolean recursive = r instanceof Map<?, ?> m && Boolean.TRUE.equals(((Map<?, ?>) m).get("isRecursive"));
+                List<String> held = entriesOf(values);
+                boolean ok = "entity-type".equals(e.getKey())
+                        ? !held.isEmpty() && ATLAS_ENTITY_TYPES.containsAll(held) : held.equals(List.of("*"));
+                if (recursive || !ok) {
+                    plan.refusals.add(at + ": an Atlas policy names " + expected + ".");
+                    return false;
+                }
+            }
+            return true;
+        }
+
         private boolean trinoResourcesAllowed(String at, Map<String, Object> declared) {
             String expected = "one of " + new java.util.TreeSet<>(TRINO_RESOURCES.keySet()) + " alone, with the value "
                     + TRINO_ANY;
@@ -1326,7 +1457,22 @@ public final class PlatformGrants {
 
     /** The context field naming the Ranger service of a type. */
     public static String contextServiceField(String type) {
+        if ("atlas".equals(type)) return "atlas.atlasRangerServiceName";
         return "hdfs".equals(type) ? "hadoop.hdfsRangerServiceName" : type + ".rangerServiceName";
+    }
+
+    /**
+     * The one resource an Atlas policy names beside the entities ({@code ""} when none), or null when its resources
+     * are not exactly {@code entity-type}, {@code entity-classification}, {@code entity} and at most one of
+     * {@link #ATLAS_RESOURCES}' others.
+     */
+    static String atlasExtra(Set<String> kinds) {
+        Set<String> rest = new LinkedHashSet<>(kinds);
+        if (!rest.remove("entity-type") | !rest.remove("entity-classification") | !rest.remove("entity")) return null;
+        if (rest.isEmpty()) return "";
+        if (rest.size() != 1) return null;
+        String extra = rest.iterator().next();
+        return ATLAS_RESOURCES.containsKey(extra) && !extra.isEmpty() ? extra : null;
     }
 
     private static List<String> entriesOf(Object o) {

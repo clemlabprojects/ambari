@@ -37,6 +37,9 @@ const blank = (v: unknown) => v === undefined || v === null || (typeof v === 'st
 /** Upgrade/Config: each group field left blank shows the groups the last deploy chose (input -> groups). */
 export function seedPlatformGrantGroups(def: any, form: any, recorded: Record<string, string[]> | undefined): void {
   for (const { input, field } of platformGrantGroupFields(def)) {
+    // A field the definition fills from the release's values (`seed: false`) is never refilled from the record:
+    // emptied there, it would come back.
+    if (def?.platformGrants?.groups?.[input]?.seed === false) continue;
     const groups = recorded?.[input];
     if (blank(getAtStr(form, field)) && Array.isArray(groups) && groups.length > 0) {
       setAtStr(form, field, groups.join(', '));
