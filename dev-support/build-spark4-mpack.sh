@@ -67,6 +67,15 @@ tar -C "${SERVICE_SRC}" -cf - . | tar -C "${STAGE_DIR}/common-services/SPARK4/${
 find "${STAGE_DIR}/common-services/SPARK4/${SERVICE_VERSION}" \
   \( -name '__pycache__' -o -name '*.pyc' -o -name '*.pyo' -o -name 'archive.zip' -o -name '.hash' \) -prune -exec rm -rf {} +
 
+# The mpack registers SPARK4 as a common service (the addon metainfo below extends
+# common-services/SPARK4/<version>): the agent resolves a relative alert path under cache/stacks and
+# then cache/common-services (ambari_agent/alerts/script_alert.py), so the script alerts must point
+# at the common-services path here. The definition in the stack keeps the stack path
+# (ODP/<stack_series>/services/SPARK4/...), which is what an Ambari server that ships SPARK4 from
+# its stack resources resolves.
+sed -i "s#\"path\": \"ODP/${STACK_SERIES}/services/SPARK4/#\"path\": \"SPARK4/${SERVICE_VERSION}/#" \
+  "${STAGE_DIR}/common-services/SPARK4/${SERVICE_VERSION}/alerts.json"
+
 # the addon points the stack at the service definition
 cat > "${STAGE_DIR}/addon-services/SPARK4/${SERVICE_VERSION}/metainfo.xml" <<EOF
 <?xml version="1.0"?>

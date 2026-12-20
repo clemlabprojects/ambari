@@ -45,8 +45,13 @@ SERVICE_NAME = 'SPARK4'
 FORBIDDEN_MPACK_ENTRIES = ('__pycache__', '.pyc', '.pyo', 'archive.zip')
 
 
-def check_service_tree(svc_dir, errors, notes):
-    '''Checks the service definition itself. Returns the declared config types and components.'''
+def check_service_tree(svc_dir, errors, notes, layout='stack'):
+    '''Checks the service definition itself. Returns the declared config types and components.
+
+    layout is the directory the definition is installed under on the agent: 'stack' for the stack
+    resource of an Ambari server that ships SPARK4 (stacks/ODP/1.3/services/SPARK4), or
+    'common-services' for the copy an mpack installs (common-services/SPARK4/<version>).
+    '''
     meta = ET.parse(os.path.join(svc_dir, 'metainfo.xml')).getroot()
     service = meta.find('.//service')
     name = service.findtext('name')
@@ -121,19 +126,19 @@ def check_service_tree(svc_dir, errors, notes):
             if not path:
                 continue
             # the agent resolves a relative alert path under cache/stacks and then
-            # cache/common-services (ambari_agent/alerts/script_alert.py): accept the stack form
-            # (ODP/1.3/services/SPARK4/...) and the common-services form (SPARK4/<version>/...) that
-            # the mpack installs next to the other common services
-            tail = None
-            for prefix in ('ODP/%s/services/%s/' % (STACK_SERIES, SERVICE_NAME),
-                           '%s/%s/' % (SERVICE_NAME, service.findtext('version'))):
-                if path.startswith(prefix):
-                    tail = path[len(prefix):]
-                    break
-            if tail is None:
-                errors.append('alert %s -> path %s is neither a stack nor a common-services path'
-                              % (alert['name'], path))
-            elif not os.path.exists(os.path.join(svc_dir, tail)):
+            # cache/common-services (ambari_agent/alerts/script_alert.py): a stack definition must
+            # use the stack path (ODP/1.3/services/SPARK4/...), the mpack copy the common-services
+            # path (SPARK4/<version>/...), which build-spark4-mpack.sh rewrites
+            if layout == 'common-services':
+                prefix = '%s/%s/' % (SERVICE_NAME, service.findtext('version'))
+            else:
+                prefix = 'ODP/%s/services/%s/' % (STACK_SERIES, SERVICE_NAME)
+            if not path.startswith(prefix):
+                errors.append('alert %s -> path %s must start with %s for the %s layout'
+                              % (alert['name'], path, prefix, layout))
+                continue
+            tail = path[len(prefix):]
+            if not os.path.exists(os.path.join(svc_dir, tail)):
                 errors.append('alert %s -> missing script %s' % (alert['name'], tail))
 
     kerberos = json.load(open(os.path.join(svc_dir, 'kerberos.json')))['services'][0]
@@ -309,8 +314,9 @@ def check_mpack(tarball, errors, notes):
         if not os.path.exists(os.path.join(addon, 'metainfo.xml')):
             errors.append('addon-services/%s/%s has no metainfo.xml' % (SERVICE_NAME, service_version))
         if os.path.isdir(common):
-            # the packaged copy must be as valid as the stack one
-            check_service_tree(common, errors, notes)
+            # the packaged copy must be as valid as the stack one, with the alert paths the agent
+            # resolves under cache/common-services
+            check_service_tree(common, errors, notes, layout='common-services')
 
 
 def main():
