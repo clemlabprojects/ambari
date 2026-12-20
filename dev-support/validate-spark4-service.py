@@ -120,8 +120,20 @@ def check_service_tree(svc_dir, errors, notes):
             path = alert['source'].get('path')
             if not path:
                 continue
-            tail = path.split('services/%s/' % SERVICE_NAME, 1)[-1]
-            if not os.path.exists(os.path.join(svc_dir, tail)):
+            # the agent resolves a relative alert path under cache/stacks and then
+            # cache/common-services (ambari_agent/alerts/script_alert.py): accept the stack form
+            # (ODP/1.3/services/SPARK4/...) and the common-services form (SPARK4/<version>/...) that
+            # the mpack installs next to the other common services
+            tail = None
+            for prefix in ('ODP/%s/services/%s/' % (STACK_SERIES, SERVICE_NAME),
+                           '%s/%s/' % (SERVICE_NAME, service.findtext('version'))):
+                if path.startswith(prefix):
+                    tail = path[len(prefix):]
+                    break
+            if tail is None:
+                errors.append('alert %s -> path %s is neither a stack nor a common-services path'
+                              % (alert['name'], path))
+            elif not os.path.exists(os.path.join(svc_dir, tail)):
                 errors.append('alert %s -> missing script %s' % (alert['name'], tail))
 
     kerberos = json.load(open(os.path.join(svc_dir, 'kerberos.json')))['services'][0]

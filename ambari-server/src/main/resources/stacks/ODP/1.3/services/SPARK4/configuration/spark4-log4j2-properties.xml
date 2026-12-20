@@ -79,12 +79,18 @@ logger.parquet.level = error
 logger.parquet2.name = parquet.CorruptStatistics
 logger.parquet2.level = error
     
-# ODP: file appender so the daemon log has a normalized name (service-component-user-host) via ${sys:odp.log.file}
+# ODP: file appender so the daemon log has a normalized name (service-component-user-host) via
+# ${sys:odp.log.file}. The daemons (history server, thrift server) pass spark.log.dir and
+# odp.log.file. A client command (spark-submit, spark-sql, spark-shell) run by any other user falls
+# back to its own file under ${java.io.tmpdir}/${user.name}: /var/log/spark4 belongs to the spark
+# service user and is not writable by the users submitting jobs, and log4j2 reports an ERROR
+# ("RollingFileManager ... Permission denied" / "Unable to locate appender") for every client run
+# when it cannot open the file.
 rootLogger.appenderRef.file.ref = file
 appender.file.type = RollingFile
 appender.file.name = file
-appender.file.fileName = ${sys:spark.log.dir:-/var/log/spark4}/${sys:odp.log.file:-spark.log}
-appender.file.filePattern = ${sys:spark.log.dir:-/var/log/spark4}/${sys:odp.log.file:-spark.log}.%i
+appender.file.fileName = ${sys:spark.log.dir:-${sys:java.io.tmpdir}/${sys:user.name}}/${sys:odp.log.file:-spark.log}
+appender.file.filePattern = ${sys:spark.log.dir:-${sys:java.io.tmpdir}/${sys:user.name}}/${sys:odp.log.file:-spark.log}.%i
 appender.file.layout.type = PatternLayout
 appender.file.layout.pattern = %d{yy/MM/dd HH:mm:ss} %p %c{1}: %m%n%ex
 appender.file.policies.type = Policies

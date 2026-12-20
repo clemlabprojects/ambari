@@ -72,6 +72,9 @@ sudo = AMBARI_SUDO_BINARY
 # against a params namespace that has no cluster_name binding and silently writes
 # an empty value — breaking Spark Atlas lineage capture.
 cluster_name = config['clusterName']
+# Host name of this node: the daemon log files are named spark-<component>-<hostname>.log, the same
+# way ${HOSTNAME} names the history server log in spark-env.sh
+hostname = socket.getfqdn()
 
 stack_name = status_params.stack_name
 stack_root = Script.get_stack_root()
@@ -278,6 +281,15 @@ if not ranger_yarn_repo_name or ranger_yarn_repo_name == "{{repo_name}}":
 if has_spark_thriftserver and 'spark4-thrift-sparkconf' in config['configurations']:
   spark_thrift_sparkconf = config['configurations']['spark4-thrift-sparkconf']
   spark_thrift_cmd_opts_properties = config['configurations']['spark4-env']['spark_thrift_cmd_opts']
+  # The thrift server is started by spark-submit in client deploy mode: give its driver JVM the
+  # same normalized log4j2 file name as the history server (spark-spark-historyserver-<host>.log).
+  # Without it, the thrift server writes to the default spark.log of the log directory, next to the
+  # files of the other daemons. An operator passing --driver-java-options through
+  # spark_thrift_cmd_opts keeps the last word: the option is then not added.
+  if '--driver-java-options' not in (spark_thrift_cmd_opts_properties or ''):
+    spark_thrift_log_opts = format('--driver-java-options "-Dspark.log.dir={spark_log_dir} '
+                                   '-Dodp.log.file=spark-spark-thriftserver-{hostname}.log"')
+    spark_thrift_cmd_opts_properties = (spark_thrift_cmd_opts_properties + ' ' + spark_thrift_log_opts).strip()
 
   if 'spark4-thrift-fairscheduler' in config['configurations'] and 'fairscheduler_content' in config['configurations']['spark4-thrift-fairscheduler']:
     spark_thrift_fairscheduler_content = config['configurations']['spark4-thrift-fairscheduler']['fairscheduler_content']
