@@ -21,7 +21,9 @@ limitations under the License.
 '''
 Validates the ODP SPARK4 service definition (stacks/ODP/1.3/services/SPARK4), the stack plumbing it
 depends on (stack_packages.json, role_command_order.json, the YARN spark4_shuffle aux-service and
-copy_tarball.py) and, optionally, an mpack tarball built from it by build-spark4-mpack.sh.
+copy_tarball.py), the ambari-server assembly (which must not ship the definition: ODP 1.3.2.0
+delivers SPARK4 through the mpack addon) and, optionally, an mpack tarball built from it by
+build-spark4-mpack.sh.
 
 Usage:
   dev-support/validate-spark4-service.py [--repo-root DIR] [--mpack TARBALL]
@@ -231,6 +233,32 @@ def check_stack_plumbing(repo_root, stack_dir, components, errors, notes):
     if 'spark4_shuffle' not in open(os.path.join(yarn_service, 'service_advisor.py')).read():
         errors.append('YARN service_advisor does not manage spark4_shuffle')
     notes.append('YARN spark4_shuffle wiring present')
+
+    # ODP 1.3.2.0 delivers SPARK4 through the mpack addon, not through the stack: ambari-server's
+    # packages (deb and rpm, both assembled from server.xml) must not ship the service directory,
+    # otherwise the addon symlink that ambari-server install-mpack creates at
+    # stacks/ODP/1.3/services/SPARK4 collides with a real directory. The definition stays in the
+    # tree as the source of build-spark4-mpack.sh; remove the exclude when the stack ships SPARK4
+    # itself (ODP 1.3.3.0 / Ambari 3.x).
+    assembly = os.path.join(repo_root, 'ambari-server/src/main/assemblies/server.xml')
+    if not os.path.exists(assembly):
+        errors.append('cannot locate the ambari-server assembly at %s' % assembly)
+    else:
+        exclude = '/%s/services/%s' % (STACK_SERIES, SERVICE_NAME)
+        found = False
+        for file_set in ET.parse(assembly).getroot().findall('fileSets/fileSet'):
+            output = file_set.findtext('outputDirectory') or ''
+            if not output.endswith('/resources/stacks/${stack.distribution}'):
+                continue
+            excludes = [(item.text or '').strip() for item in file_set.findall('excludes/exclude')]
+            if exclude in excludes and exclude + '/**' in excludes:
+                found = True
+        if found:
+            notes.append('ambari-server packages exclude %s (SPARK4 delivered by the mpack)' % exclude)
+        else:
+            errors.append('the ambari-server assembly ships %s: the stacks fileSet must exclude %s '
+                          'and %s/**, ODP %s delivers SPARK4 through the mpack addon'
+                          % (exclude, exclude, exclude, STACK_SERIES))
 
     # copy_tarball.py lives in ambari-common (ambari-server's python tree is assembled at build time)
     copy_tarball = os.path.join(
