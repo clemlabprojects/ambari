@@ -53,6 +53,12 @@ public class OidcConfig {
      * given (OpenMetadata).
      */
     public String discoveryUri;
+    /**
+     * External source only: where the sign-in of a web application that offers both runs (OpenMetadata).
+     * {@code public} (blank means it): in the browser, which needs a provider that allows cross-origin calls and a client
+     * without a secret. {@code confidential}: on the application's server, with the client ID and secret.
+     */
+    public String clientType;
     public String scopes;
     public String redirectUri;
     public String userClaim;

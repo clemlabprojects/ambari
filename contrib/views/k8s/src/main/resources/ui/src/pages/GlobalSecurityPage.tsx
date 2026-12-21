@@ -568,7 +568,7 @@ const GlobalSecurityPage: React.FC = () => {
                   // Hide clientId/clientSecret/audience for internal source (Ambari auto-registers, and sets the audience)
                   // and the endpoints of a provider that is not Keycloak
                   const isExternalOnly = ['oidc.clientId', 'oidc.clientSecret', 'oidc.audience', 'oidc.jwksUri',
-                    'oidc.authorizationUrl', 'oidc.tokenUrl', 'oidc.discoveryUri'].includes(prop.name);
+                    'oidc.authorizationUrl', 'oidc.tokenUrl', 'oidc.discoveryUri', 'oidc.clientType'].includes(prop.name);
                   if (isExternalOnly) return (oidcSource ?? 'internal') === 'external';
                   return true;
                 })

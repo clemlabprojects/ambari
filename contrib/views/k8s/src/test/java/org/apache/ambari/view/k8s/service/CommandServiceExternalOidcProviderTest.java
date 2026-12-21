@@ -72,7 +72,8 @@ class CommandServiceExternalOidcProviderTest {
     void aKeycloakStyleProviderLeavesThemAllEmpty() {
         Map<String, String> values = CommandService.externalOidcProviderValues(profile("external"));
 
-        assertEquals(5, values.size());
+        assertEquals(6, values.size());
+        assertEquals("public", values.remove("global.security.auth.oidc.clientType"));
         assertTrue(values.values().stream().allMatch(String::isEmpty), values.toString());
     }
 
@@ -84,7 +85,8 @@ class CommandServiceExternalOidcProviderTest {
 
         Map<String, String> values = CommandService.externalOidcProviderValues(cfg);
 
-        assertEquals(5, values.size());
+        assertEquals(6, values.size());
+        assertEquals("public", values.remove("global.security.auth.oidc.clientType"));
         assertTrue(values.values().stream().allMatch(String::isEmpty), values.toString());
     }
 
@@ -119,5 +121,32 @@ class CommandServiceExternalOidcProviderTest {
         SecurityConfigDTO withoutKeys = oracleAccessManager();
         withoutKeys.oidc.jwksUri = null;
         assertThrows(IllegalArgumentException.class, () -> CommandService.externalOidcProviderValues(withoutKeys));
+    }
+
+    @Test
+    void theSignInOfAWebApplicationRunsInTheBrowserUnlessTheProfileSaysOnTheServer() {
+        assertEquals("public", CommandService.externalOidcProviderValues(oracleAccessManager())
+                .get("global.security.auth.oidc.clientType"));
+        SecurityConfigDTO onTheServer = oracleAccessManager();
+        onTheServer.oidc.clientType = " Confidential ";
+        assertEquals("confidential", CommandService.externalOidcProviderValues(onTheServer)
+                .get("global.security.auth.oidc.clientType"));
+    }
+
+    @Test
+    void aKeycloakThatKdpsRegistersClientsInKeepsTheBrowserSignIn() {
+        SecurityConfigDTO internal = profile("internal");
+        internal.oidc.clientType = "confidential";   // left over from the profile's time as an external one
+        assertEquals("public", CommandService.externalOidcProviderValues(internal)
+                .get("global.security.auth.oidc.clientType"));
+    }
+
+    @Test
+    void anUnknownSignInModeIsRefusedByName() {
+        SecurityConfigDTO cfg = oracleAccessManager();
+        cfg.oidc.clientType = "hybrid";
+        IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                () -> CommandService.externalOidcProviderValues(cfg));
+        assertTrue(refused.getMessage().contains("Web Sign-in Runs"), refused.getMessage());
     }
 }

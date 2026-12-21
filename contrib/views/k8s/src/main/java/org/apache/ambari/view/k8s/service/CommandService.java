@@ -24465,6 +24465,12 @@ public class CommandService {
         values.put("global.security.auth.oidc.tokenUrl", token);
         values.put("global.security.auth.oidc.discoveryUri", given.apply(cfg.oidc.discoveryUri));
         values.put("global.security.auth.oidc.audience", given.apply(cfg.oidc.audience));
+        String clientType = given.apply(cfg.oidc.clientType).toLowerCase(java.util.Locale.ROOT);
+        if (!clientType.isEmpty() && !"public".equals(clientType) && !"confidential".equals(clientType)) {
+            throw new IllegalArgumentException("The security profile's 'Web Sign-in Runs' is '" + clientType
+                    + "': public (in the browser) or confidential (on the server).");
+        }
+        values.put("global.security.auth.oidc.clientType", "confidential".equals(clientType) ? clientType : "public");
         return values;
     }
 

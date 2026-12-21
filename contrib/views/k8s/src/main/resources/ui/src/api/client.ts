@@ -278,6 +278,8 @@ export interface SecurityConfig {
     authorizationUrl?: string;
     tokenUrl?: string;
     discoveryUri?: string;
+    /** External source only: 'public' (the browser signs in) or 'confidential' (the application's server does). */
+    clientType?: string;
     /** On a read: whether a client secret is stored (the secret itself comes masked). */
     clientSecretSet?: boolean;
     scopes?: string;
