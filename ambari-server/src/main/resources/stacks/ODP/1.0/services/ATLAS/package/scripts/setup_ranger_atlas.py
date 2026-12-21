@@ -73,6 +73,9 @@ def setup_ranger_atlas(upgrade_type=None):
       for ranger_policy in params.ranger_atlas_kafka_policies:
         Logger.info("Creating Ranger Policy: {0}".format(ranger_policy["name"]))
         ranger_admin_v2_obj.create_policy_urllib2(ranger_policy, params.ranger_admin_username, params.ranger_admin_password)
+        # A policy an earlier install created is not replaced: it is given the accounts and rights it lacks (a hook
+        # installed since, or one the earlier scripts left out), and nothing of it is taken away.
+        ranger_admin_v2_obj.add_missing_policy_items_urllib2(ranger_policy, params.ranger_admin_username, params.ranger_admin_password)
 
     # cred_lib_path_override  = format('{params.stack_root}/{params.stack_version}/ranger-atlas-plugin/libext/li/*')
     setup_ranger_plugin('atlas-server', 'atlas',None,

@@ -832,6 +832,8 @@ if ranger_kafka_plugin_enabled:
       "delegateAdmin": "false"
     }]
   })
+  # Hive's account is known only when Hive Server is installed: the policy then names Atlas alone.
+  cluster_acl_users = ([hive_user] if has_hive_server else []) + [metadata_user]
   ranger_atlas_kafka_policies.append({
     "isEnabled": "true",
     "service": cluster_name + "_kafka",
@@ -885,11 +887,25 @@ if ranger_kafka_plugin_enabled:
             "isAllowed": True
           }
         ],
-        "users": [
-          hive_user, metadata_user
-        ],
+        "users": cluster_acl_users,
         "delegateAdmin": False
       }
     ],
   })
+  # The other hooks that publish to ATLAS_HOOK (hbase, nifi, impala) sign up as idempotent Kafka producers too, which
+  # Kafka authorizes on the cluster: without it the client is answered "Cluster authorization failed" and retries
+  # without end (an HBase Master wrote 65 GB of it in a day). They get that right alone, in an item of their own:
+  # Ranger takes one policy per resource, so it cannot be a policy apart. Hive and Atlas keep the item above.
+  other_hook_publishers = [u for u in atlas_hook_publishers if u not in cluster_acl_users]
+  if other_hook_publishers:
+    ranger_atlas_kafka_policies[-1]["policyItems"].append({
+      "accesses": [
+        {
+          "type": "idempotent_write",
+          "isAllowed": True
+        }
+      ],
+      "users": other_hook_publishers,
+      "delegateAdmin": False
+    })
 kafka_client_tools_log_level = default("/configurations/atlas-env/atlas.kafka.client.log.level", "WARN")

@@ -35,6 +35,39 @@ from resource_management.libraries.functions.format import format
 from resource_management.libraries.functions.curl_krb_request import curl_krb_request
 from resource_management.core.environment import Environment
 
+def missing_policy_items(existing_items, wanted_items):
+  """
+  What a policy that already exists lacks of the items wanted: for each user and each group of a wanted item, the
+  allowed accesses none of the policy's items gives it yet, as new items to add (users or groups lacking the same
+  accesses share one). Nothing is removed and no existing item is changed: what an operator edited stays.
+  """
+  def allowed(item):
+    return set(a.get('type') for a in (item.get('accesses') or []) if a.get('isAllowed', True) is not False and a.get('type'))
+
+  def held(kind, name):
+    out = set()
+    for item in existing_items or []:
+      if name in (item.get(kind) or []):
+        out |= allowed(item)
+    return out
+
+  added = []
+  for wanted in wanted_items or []:
+    for kind in ('users', 'groups'):
+      lacking = {}
+      for name in wanted.get(kind) or []:
+        missing = tuple(sorted(allowed(wanted) - held(kind, name)))
+        if missing:
+          lacking.setdefault(missing, []).append(name)
+      for missing, names in sorted(lacking.items()):
+        added.append({
+          'accesses': [{'type': access, 'isAllowed': True} for access in missing],
+          kind: names,
+          'delegateAdmin': False
+        })
+  return added
+
+
 class RangeradminV2:
   sInstance = None
 
@@ -278,6 +311,50 @@ class RangeradminV2:
           raise Fail("Error creating policy. Http status code - {0}. \n {1}".format(e.code, return_message))
       else:
         raise Fail("Error creating policy. Reason - {0}.".format(e.reason))
+    except http.client.BadStatusLine:
+      raise Fail("Ranger Admin service is not reachable, please restart the service and then try again")
+    except TimeoutError:
+      raise Fail("Connection to Ranger Admin failed. Reason - timeout")
+
+  def add_missing_policy_items_urllib2(self, data, ambari_ranger_admin, ambari_ranger_password):
+    """
+    For a policy create_policy_urllib2 found already there: gives the users and groups of `data` the accesses they
+    lack in it (missing_policy_items), and leaves everything else of the policy as it is. A policy created by an
+    earlier version of a service's scripts thus gets the accounts a later version names.
+    :return: the items added (empty when the policy lacked nothing or is not there)
+    """
+    ambari_username_password_for_ranger = f'{ambari_ranger_admin}:{ambari_ranger_password}'
+    base_64_string = base64.b64encode(ambari_username_password_for_ranger.encode()).decode().replace('\n', '')
+    headers = {
+        'Accept': 'application/json',
+        "Content-Type": "application/json",
+        "Authorization": "Basic {0}".format(base_64_string)
+    }
+    policy_url = self.url_policies_get.format(servicename=urllib.parse.quote(str(data['service']), safe='')) \
+        + '/' + urllib.parse.quote(str(data['name']), safe='')
+    try:
+      try:
+        result = urllib.request.urlopen(urllib.request.Request(policy_url, None, headers), timeout=20)
+      except urllib.error.HTTPError as e:
+        if e.code == 404:
+          Logger.info('Policy {0} is not there: nothing to add'.format(data['name']))
+          return []
+        raise
+      policy = json.loads(result.read().decode('utf-8'))
+      added = missing_policy_items(policy.get('policyItems'), data.get('policyItems'))
+      if not added:
+        Logger.info('Policy {0} lacks nothing'.format(data['name']))
+        return []
+      policy['policyItems'] = (policy.get('policyItems') or []) + added
+      update = urllib.request.Request(self.url_policies + '/' + str(policy['id']), json.dumps(policy).encode('utf-8'), headers)
+      update.get_method = lambda: 'PUT'
+      urllib.request.urlopen(update, timeout=20)
+      Logger.info('Policy {0}: added {1}'.format(data['name'], json.dumps(added)))
+      return added
+    except urllib.error.URLError as e:
+      if isinstance(e, urllib.error.HTTPError):
+        raise Fail("Error updating policy {0}. Http status code - {1}. \n {2}".format(data['name'], e.code, e.read().decode()))
+      raise Fail("Error updating policy {0}. Reason - {1}.".format(data['name'], e.reason))
     except http.client.BadStatusLine:
       raise Fail("Ranger Admin service is not reachable, please restart the service and then try again")
     except TimeoutError:
