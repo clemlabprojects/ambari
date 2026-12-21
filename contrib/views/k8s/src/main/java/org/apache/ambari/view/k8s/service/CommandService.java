@@ -24423,6 +24423,8 @@ public class CommandService {
             CommandUtils.addOverride(params, helmPath, HelmSetValues.textIfSecret(fromPath, strVal));
         }
 
+        externalOidcProviderValues(cfg).forEach((helmPath, value) -> CommandUtils.addOverride(params, helmPath, value));
+
         if (cfg.extraProperties != null && !cfg.extraProperties.isEmpty()) {
             for (Map.Entry<String, Object> entry : cfg.extraProperties.entrySet()) {
                 if (entry.getKey() == null || entry.getKey().isBlank()) {
@@ -24432,6 +24434,38 @@ public class CommandService {
                 CommandUtils.addOverride(params, entry.getKey(), value);
             }
         }
+    }
+
+    /**
+     * The chart values of an OIDC profile that describe a provider which is not Keycloak (Oracle Access Manager, say):
+     * its signing keys, its endpoints given explicitly, its discovery document and the audience of its access tokens.
+     * Only an external source has them. Every one is written at each deploy, empty when the profile gives none or the
+     * source is Keycloak, so that a release moved to another provider does not keep the endpoints of the last one.
+     *
+     * @param cfg the security profile; may be null
+     * @return Helm path to value; empty unless the profile signs in with OIDC
+     * @throws IllegalArgumentException when only one of the authorization and token endpoints is given, or they are
+     *         given without the signing keys: Trino needs the three together
+     */
+    static Map<String, String> externalOidcProviderValues(SecurityConfigDTO cfg) {
+        Map<String, String> values = new LinkedHashMap<>();
+        if (cfg == null || cfg.oidc == null || !"oidc".equalsIgnoreCase(cfg.mode)) return values;
+        boolean external = "external".equalsIgnoreCase(cfg.oidc.source);
+        java.util.function.Function<String, String> given = v -> external && v != null ? v.trim() : "";
+        String jwks = given.apply(cfg.oidc.jwksUri);
+        String authorization = given.apply(cfg.oidc.authorizationUrl);
+        String token = given.apply(cfg.oidc.tokenUrl);
+        if (authorization.isEmpty() != token.isEmpty() || (!authorization.isEmpty() && jwks.isEmpty())) {
+            throw new IllegalArgumentException("The security profile gives the identity provider's endpoints only in"
+                    + " part: 'Authorization Endpoint', 'Token Endpoint' and 'Signing Keys URL (JWKS)' go together."
+                    + " Fill the three (from the provider's discovery document), or leave the two endpoints blank.");
+        }
+        values.put("global.security.auth.oidc.jwksUri", jwks);
+        values.put("global.security.auth.oidc.authorizationUrl", authorization);
+        values.put("global.security.auth.oidc.tokenUrl", token);
+        values.put("global.security.auth.oidc.discoveryUri", given.apply(cfg.oidc.discoveryUri));
+        values.put("global.security.auth.oidc.audience", given.apply(cfg.oidc.audience));
+        return values;
     }
 
     /**

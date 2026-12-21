@@ -272,6 +272,12 @@ export interface SecurityConfig {
     clientSecret?: string;
     /** External source only: the audience the provider puts in its access tokens (blank = the client id). */
     audience?: string;
+    /** External source only, for a provider that is not Keycloak: its signing keys, its endpoints when Trino cannot
+     *  read its discovery document, and that document's address when it is not under the issuer. */
+    jwksUri?: string;
+    authorizationUrl?: string;
+    tokenUrl?: string;
+    discoveryUri?: string;
     /** On a read: whether a client secret is stored (the secret itself comes masked). */
     clientSecretSet?: boolean;
     scopes?: string;

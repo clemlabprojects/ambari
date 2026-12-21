@@ -35,6 +35,24 @@ public class OidcConfig {
      * for a provider that issues another audience, such as an application ID URI ({@code api://...}).
      */
     public String audience;
+    /**
+     * External source only, for a provider that is not Keycloak (Oracle Access Manager, say): where it publishes its
+     * signing keys ({@code jwks_uri} of its discovery document). Blank means Keycloak's address under the issuer.
+     */
+    public String jwksUri;
+    /**
+     * External source only: the provider's authorization and token endpoints, given with {@link #jwksUri} when its
+     * discovery document is not served under its issuer or names another issuer (Oracle Access Manager serves it at
+     * the host's root for an issuer ending in {@code /oauth2}); Trino then reads no discovery document. Both, or none.
+     */
+    public String authorizationUrl;
+    public String tokenUrl;
+    /**
+     * External source only: the address of the provider's discovery document when it is not
+     * {@code <issuerUrl>/.well-known/openid-configuration}, for the services that read one from an address they are
+     * given (OpenMetadata).
+     */
+    public String discoveryUri;
     public String scopes;
     public String redirectUri;
     public String userClaim;
