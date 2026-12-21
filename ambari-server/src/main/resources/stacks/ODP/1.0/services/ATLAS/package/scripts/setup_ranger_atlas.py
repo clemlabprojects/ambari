@@ -96,5 +96,12 @@ def setup_ranger_atlas(upgrade_type=None):
                         is_stack_supports_ranger_kerberos = params.stack_supports_ranger_kerberos,
                         component_user_principal=params.atlas_jaas_principal if params.security_enabled else None,
                         component_user_keytab=params.atlas_keytab_path if params.security_enabled else None)
+
+    # Once Atlas's service is in Ranger: the rule that lets the hive account run Atlas's import of Hive's tables.
+    # Created when absent; one that is there keeps everything it has and gets only what it lacks.
+    for ranger_policy in params.ranger_atlas_hive_import_policies:
+      Logger.info("Creating Ranger Policy: {0}".format(ranger_policy["name"]))
+      ranger_admin_v2_obj.create_policy_urllib2(ranger_policy, params.ranger_admin_username, params.ranger_admin_password)
+      ranger_admin_v2_obj.add_missing_policy_items_urllib2(ranger_policy, params.ranger_admin_username, params.ranger_admin_password)
   else:
     Logger.info('Ranger Atlas plugin is not enabled')

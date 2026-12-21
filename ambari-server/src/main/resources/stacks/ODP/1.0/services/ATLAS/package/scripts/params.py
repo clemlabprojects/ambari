@@ -908,4 +908,51 @@ if ranger_kafka_plugin_enabled:
       "users": other_hook_publishers,
       "delegateAdmin": False
     })
+# Atlas's own import of Hive's tables (hook-bin/import-hive.sh) reads the Hive metastore and writes the entities to
+# Atlas under ONE account. With Ranger on both, none could: Hive's rules let the hive account read every table, and
+# Atlas's rules name only atlas and its administrators (hive reaches Atlas through Kafka otherwise). The hive account
+# gets what the import writes, and nothing else: reading, creating and updating the entities of Hive's own types and of
+# the storage places a table points at. No deletion, no classification, no type.
+ranger_atlas_hive_import_policies = []
+if stack_supports_atlas_ranger_plugin and enable_ranger_atlas and has_hive_server:
+  if security_enabled:
+    hive_import_user = config['configurations']['hive-site']['hive.server2.authentication.kerberos.principal'].split('/')[0]
+  else:
+    hive_import_user = config['configurations']['hive-env']['hive_user']
+  ranger_atlas_hive_import_policies.append({
+    "isEnabled": "true",
+    "service": repo_name,
+    "name": "Hive imports its tables",
+    "description": "The hive account writes to Atlas what import-hive.sh reads of Hive: its databases, tables, columns and their storage.",
+    "resources": {
+      "entity-type": {
+        # Hive's types (hive_db, hive_table, hive_column, hive_storagedesc, hive_process), ODP's Iceberg ones, and the
+        # storage places the import records for a table's location (AtlasPathExtractorUtil's types).
+        "values": ["hive_*", "iceberg_*", "hdfs_path", "aws_s3_*", "ozone_*", "adls_gen2_*", "gcp_storage_*"],
+        "isExcludes": False,
+        "isRecursive": False
+      },
+      "entity-classification": {
+        "values": ["*"],
+        "isExcludes": False,
+        "isRecursive": False
+      },
+      "entity": {
+        "values": ["*"],
+        "isExcludes": False,
+        "isRecursive": False
+      }
+    },
+    "policyItems": [
+      {
+        "accesses": [
+          {"type": "entity-read", "isAllowed": True},
+          {"type": "entity-create", "isAllowed": True},
+          {"type": "entity-update", "isAllowed": True}
+        ],
+        "users": [hive_import_user],
+        "delegateAdmin": False
+      }
+    ]
+  })
 kafka_client_tools_log_level = default("/configurations/atlas-env/atlas.kafka.client.log.level", "WARN")
