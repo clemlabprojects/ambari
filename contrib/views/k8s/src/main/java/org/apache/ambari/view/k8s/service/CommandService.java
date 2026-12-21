@@ -21718,9 +21718,16 @@ public class CommandService {
                 : new StackDefinitionService(ctx).getServiceDefinition(request.getServiceKey());
         if (def == null || def.platformGrants == null) return answer;
         Map<String, String> authHeaders = AmbariActionClient.toAuthHeaders(callerHeaders);
-        String cluster = commandUtils.resolveClusterName(baseUri.toString(), authHeaders);
+        // An Ambari that runs KDPS only manages no cluster: the deploy itself goes on without one (see submitDeploy),
+        // so the preview does too. There is then no cluster setting to change, only what the platform context holds.
+        String cluster = null;
+        try {
+            cluster = commandUtils.resolveClusterName(baseUri.toString(), authHeaders);
+        } catch (CommandUtils.NoAmbariClusterException noCluster) {
+            LOG.info("Platform grants preview of {}: this Ambari manages no cluster", request.getReleaseName());
+        }
         Map<String, Object> params = new LinkedHashMap<>();
-        params.put("_cluster", cluster);
+        if (cluster != null) params.put("_cluster", cluster);
         params.put("_baseUri", baseUri.toString());
         params.put("_callerHeaders", callerHeaders);
         Map<String, Object> formValues = request.getFormValues() == null ? Map.of() : request.getFormValues();

@@ -147,4 +147,29 @@ class CommandServicePlatformGrantsGlueTest {
         assertNull(fixture.service.ledgerRefusal(DeployPlanningFixture.NS, "assistant", new PlatformGrants.Plan(),
                 Map.of()));
     }
+
+    /** Ambari runs KDPS only (OpenShift, say): it manages no cluster. The deploy goes on without one, so must the preview. */
+    @Test
+    void thePreviewOfADeployOnAnAmbariThatManagesNoClusterIsNotARefusal() throws Exception {
+        java.lang.reflect.Field f = CommandService.class.getDeclaredField("commandUtils");
+        f.setAccessible(true);
+        org.apache.ambari.view.k8s.utils.CommandUtils commandUtils = (org.apache.ambari.view.k8s.utils.CommandUtils) f.get(fixture.service);
+        org.mockito.Mockito.doThrow(new org.apache.ambari.view.k8s.utils.CommandUtils.NoAmbariClusterException())
+                .when(commandUtils).resolveClusterName(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+
+        for (String context : new String[] {"none", null}) {
+            org.apache.ambari.view.k8s.requests.HelmDeployRequest request = new org.apache.ambari.view.k8s.requests.HelmDeployRequest();
+            request.setServiceKey("TRINO");
+            request.setReleaseName("sales");
+            request.setNamespace(DeployPlanningFixture.NS);
+            Map<String, Object> form = new LinkedHashMap<>();
+            if (context != null) form.put("platformContextId", context);
+            request.setFormValues(form);
+
+            Map<String, Object> answer = fixture.service.previewPlatformGrants(request,
+                    DeployPlanningFixture.adminHeaders(), java.net.URI.create(fixture.ambari.baseUri()));
+            assertNull(answer.get("refusal"), "context " + context + ": " + answer.get("refusal"));
+            assertEquals(List.of(), answer.get("services"));
+        }
+    }
 }
