@@ -1565,6 +1565,8 @@ export interface KubernetesCluster {
   authMode?: string;
   /** KDPS connects without verifying the API server's certificate (kubeconfig or OpenShift login set so). */
   insecure?: boolean;
+  /** The address of the API server KDPS connects to. Given to administrators only; never a credential. */
+  apiServer?: string | null;
 }
 
 /** The clusters KDPS knows, the default one first. */

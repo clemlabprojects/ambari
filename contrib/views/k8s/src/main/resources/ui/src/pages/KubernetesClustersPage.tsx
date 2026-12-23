@@ -74,6 +74,9 @@ const ConnectionModal: React.FC<{ cluster: KubernetesCluster | null; onClose: (s
     setContexts([]);
     setLoginError(null);
     form.resetFields();
+    // The address of the saved connection, so that editing starts from what it is. Never the user or the password:
+    // the server does not give them back.
+    if (cluster.apiServer) form.setFieldsValue({ apiUrl: cluster.apiServer, insecure: !!cluster.insecure });
   }, [cluster, form]);
 
   if (!cluster) return null;
@@ -134,6 +137,11 @@ const ConnectionModal: React.FC<{ cluster: KubernetesCluster | null; onClose: (s
   return (
     <Modal open title={`Connection of ${cluster.name}`} width={640} onCancel={() => onClose(false)} footer={null} destroyOnHidden>
       <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        {cluster.configured && cluster.apiServer && (
+          <Text type="secondary">
+            Connected to <Text code>{cluster.apiServer}</Text> ({connectionLabel(cluster)}). Saving below replaces this connection.
+          </Text>
+        )}
         <Radio.Group value={mode} onChange={(e) => setMode(e.target.value)} optionType="button">
           <Radio value="kubeconfig">Kubeconfig</Radio>
           <Radio value="openshift-login">OpenShift login</Radio>
@@ -334,13 +342,16 @@ const KubernetesClustersPage: React.FC = () => {
       title: 'Connection',
       key: 'connection',
       render: (_: unknown, c: KubernetesCluster) => (
-        <Space size={6}>
-          <Text type={c.configured ? undefined : 'secondary'}>{connectionLabel(c)}</Text>
-          {c.insecure && (
-            <Tooltip title="KDPS does not verify this cluster's API server certificate: anyone on the path could impersonate it.">
-              <Tag color="red" style={{ margin: 0 }}>TLS not verified</Tag>
-            </Tooltip>
-          )}
+        <Space direction="vertical" size={0}>
+          <Space size={6}>
+            <Text type={c.configured ? undefined : 'secondary'}>{connectionLabel(c)}</Text>
+            {c.insecure && (
+              <Tooltip title="KDPS does not verify this cluster's API server certificate: anyone on the path could impersonate it.">
+                <Tag color="red" style={{ margin: 0 }}>TLS not verified</Tag>
+              </Tooltip>
+            )}
+          </Space>
+          {c.apiServer && <Text type="secondary" style={{ fontSize: 12 }}>{c.apiServer}</Text>}
         </Space>
       ),
     },

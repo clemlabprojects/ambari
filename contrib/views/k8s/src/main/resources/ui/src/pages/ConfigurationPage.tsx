@@ -25,7 +25,7 @@ import { useClusterStatus } from '../context/ClusterStatusContext';
 import { useNavigate } from 'react-router-dom';
 import './Page.css';
 import type { UploadRequestOption as RcCustomRequestOptions } from 'rc-upload/lib/interface';
-import { installMonitoring, resetMonitoringCache, getHelmRepos, getViewSettings, saveViewSettings, saveHelmRepo, loginHelmRepo, API_BASE_URL, getKubeconfigContexts, selectKubeconfigContext, saveOpenShiftLogin, testOpenShiftLogin, getProxySettings, saveProxySettings, getPreflight, getMasterKeyStatus, type PreflightCheck, type KubeconfigContext, type MasterKeyStatus } from '../api/client';
+import { installMonitoring, resetMonitoringCache, getHelmRepos, getViewSettings, saveViewSettings, saveHelmRepo, loginHelmRepo, API_BASE_URL, getKubeconfigContexts, selectKubeconfigContext, saveOpenShiftLogin, testOpenShiftLogin, getProxySettings, saveProxySettings, getPreflight, getMasterKeyStatus, listKubernetesClusters, type PreflightCheck, type KubeconfigContext, type MasterKeyStatus } from '../api/client';
 import { required, url, slug, trim } from "../utils/formRules";
 import InClusterServiceAccountSection from '../components/common/InClusterServiceAccountSection';
 import { MASKED_SECRET, SECRET_SET_PLACEHOLDER } from './globalSecurityFields';
@@ -142,6 +142,19 @@ const ConfigurationPage: React.FC = () => {
             .catch(() => { /* an older server: the saves themselves say what is missing */ });
     }, []);
     const noMasterKey = masterKey !== null && !masterKey.available;
+
+    // The OpenShift login form starts from the address of the saved connection, when that is how the default cluster
+    // connects, instead of empty. The user and the password are never given back by the server.
+    React.useEffect(() => {
+        listKubernetesClusters()
+            .then((clusters) => {
+                const current = clusters.find((c) => c.default);
+                if (current?.authMode === 'openshift-login' && current.apiServer && !osForm.getFieldValue('apiUrl')) {
+                    osForm.setFieldsValue({ apiUrl: current.apiServer, insecure: !!current.insecure });
+                }
+            })
+            .catch(() => { /* the form stays empty, as before */ });
+    }, [osForm]);
 
     // View-wide outbound proxy (for internet Helm/Git repos). Loaded once; password never returned.
     const [proxyForm] = Form.useForm();

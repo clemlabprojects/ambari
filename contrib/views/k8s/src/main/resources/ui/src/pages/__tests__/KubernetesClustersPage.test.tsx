@@ -165,6 +165,23 @@ describe('KubernetesClustersPage', () => {
       'https://api.dev.example.com:6443', username: 'kdps-deployer', password: 's3cret', caData: undefined, insecure: true }));
   });
 
+  it('shows the API server of a connection and starts its form from it, never from a user or a password', async () => {
+    (getNamedClusterLiveness as jest.Mock).mockResolvedValue({ state: 'CONNECTED', message: '' });
+    (listKubernetesClusters as jest.Mock).mockResolvedValue(clusters.map((c) => (c.id === 'prod'
+      ? { ...c, apiServer: 'https://api.prod.example.com:6443' } : c)));
+    page(true);
+
+    const production = await row('Production');
+    expect(within(production).getByText('https://api.prod.example.com:6443')).toBeTruthy();
+
+    await user.click(within(production).getByRole('button', { name: 'Connection' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Connection of Production' });
+    expect(within(dialog).getByText(/Saving below replaces this connection/)).toBeTruthy();
+    expect((within(dialog).getByLabelText('API server') as HTMLInputElement).value).toBe('https://api.prod.example.com:6443');
+    expect((within(dialog).getByLabelText('User') as HTMLInputElement).value).toBe('');
+    expect((within(dialog).getByLabelText('Password') as HTMLInputElement).value).toBe('');
+  });
+
   it('names the connection and takes only usable identifiers', () => {
     expect(connectionLabel({ configured: false, authMode: 'kubeconfig' })).toBe('No connection yet');
     expect(connectionLabel({ configured: true, authMode: 'in-cluster' })).toBe("Ambari pod's ServiceAccount");

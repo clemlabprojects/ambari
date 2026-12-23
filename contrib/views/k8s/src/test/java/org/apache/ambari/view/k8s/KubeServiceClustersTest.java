@@ -159,14 +159,22 @@ class KubeServiceClustersTest {
       List<Map<String, Object>> clusters = (List<Map<String, Object>>) r.getEntity();
       assertEquals(List.of("default", "prod"), clusters.stream().map(c -> c.get("id")).toList());
       Map<String, Object> prod = clusters.get(1);
-      assertEquals(Set.of("id", "name", "description", "protected", "default", "configured", "authMode", "insecure"),
+      // The address of the API server is for administrators, who save the connection and must see what it is.
+      boolean administrator = "lead".equals(user);
+      assertEquals(administrator
+              ? Set.of("id", "name", "description", "protected", "default", "configured", "authMode", "insecure", "apiServer")
+              : Set.of("id", "name", "description", "protected", "default", "configured", "authMode", "insecure"),
           prod.keySet());
+      if (administrator) {
+        assertEquals("https://prod-oc:6443", prod.get("apiServer"));
+        assertNull(clusters.get(0).get("apiServer"), "the default cluster has no connection yet");
+      }
       assertEquals(true, prod.get("configured"));
       assertEquals(false, prod.get("insecure"), "its API server's certificate is verified");
       assertEquals(true, prod.get("protected"));
       assertEquals(false, clusters.get(0).get("configured"), "the default cluster has no connection yet");
       assertFalse(String.valueOf(clusters).contains("prod-secret-token"));
-      assertFalse(String.valueOf(clusters).contains("prod-oc"));
+      if (!administrator) assertFalse(String.valueOf(clusters).contains("prod-oc"));
     }
   }
 

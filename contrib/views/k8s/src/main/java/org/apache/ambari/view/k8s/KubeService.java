@@ -943,15 +943,17 @@ public class KubeService {
 
     /**
      * The clusters KDPS knows, the default one first, each with how it connects and whether a connection was saved for
-     * it; never a credential. Every user of the view may read them.
+     * it; never a credential. Every user of the view may read them; the address of a cluster's API server is given
+     * to administrators only, who are the ones to save its connection.
      */
     @GET
     @Path("/clusters")
     @Produces(MediaType.APPLICATION_JSON)
     public Response listClusters() {
         List<Map<String, Object>> out = new java.util.ArrayList<>();
+        boolean administrator = new AuthHelper(viewContext).canConfigure();
         for (KubernetesCluster cluster : clusterRegistry().list()) {
-            out.add(clusterView(cluster));
+            out.add(clusterView(cluster, administrator));
         }
         return Response.ok(out).build();
     }
@@ -976,7 +978,7 @@ public class KubeService {
                     body.get("description") == null ? null : String.valueOf(body.get("description")),
                     Boolean.parseBoolean(String.valueOf(body.get("protected")))));
             LOG.info("/clusters: cluster '{}' saved as '{}'", saved.id(), saved.name());
-            return Response.ok(clusterView(saved)).build();
+            return Response.ok(clusterView(saved, true)).build();
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(Collections.singletonMap("error", e.getMessage())).build();
@@ -1016,8 +1018,12 @@ public class KubeService {
         return Response.ok(Collections.singletonMap("message", "The cluster '" + id + "' was removed.")).build();
     }
 
-    /** A cluster as the API shows it: its description, how it connects and whether a connection was saved. */
-    private Map<String, Object> clusterView(KubernetesCluster cluster) {
+    /**
+     * A cluster as the API shows it: its description, how it connects and whether a connection was saved.
+     *
+     * @param withApiServer adds the address of its API server ({@code apiServer}), for an administrator
+     */
+    private Map<String, Object> clusterView(KubernetesCluster cluster, boolean withApiServer) {
         Map<String, Object> view = new java.util.LinkedHashMap<>();
         view.put("id", cluster.id());
         view.put("name", cluster.name());
@@ -1030,11 +1036,45 @@ public class KubeService {
             view.put("authMode", configuration.getAuthMode());
             // Shown on the cluster: its API server's certificate is not verified.
             view.put("insecure", configuration.isConfigured() && configuration.skipsTlsVerification());
+            // The address KDPS connects to, so that a connection can be told from another and edited from what it
+            // is; never a credential.
+            if (withApiServer) {
+                view.put("apiServer", configuration.isConfigured() ? apiServerOf(cluster.ref(), configuration) : null);
+            }
         } catch (RuntimeException e) {
             LOG.warn("/clusters: the connection of cluster '{}' cannot be read: {}", cluster.id(), e.toString());
             view.put("configured", false);
         }
         return view;
+    }
+
+    /**
+     * The API server address of a cluster's saved connection: the one of its OpenShift login, of the Ambari pod, or of
+     * the kubeconfig context KDPS connects with (the selected one, else the file's current context). Null when it
+     * cannot be read, which must not hide the cluster from the list.
+     */
+    private String apiServerOf(ClusterRef cluster, ViewConfigurationService configuration) {
+        try {
+            if (configuration.isOpenShiftLogin()) return blankToNull(configuration.getOpenShiftApiUrl());
+            if (configuration.isInClusterServiceAccount()) {
+                return blankToNull(configuration.getInClusterServiceAccount().apiServerUrl());
+            }
+            String selected = null;
+            String current = null;
+            for (Map<String, Object> context : kubernetesService(cluster).listAvailableContexts()) {
+                String server = context.get("server") == null ? null : String.valueOf(context.get("server"));
+                if (Boolean.TRUE.equals(context.get("selected"))) selected = server;
+                if (Boolean.TRUE.equals(context.get("current"))) current = server;
+            }
+            return blankToNull(selected != null ? selected : current);
+        } catch (RuntimeException e) {
+            LOG.debug("/clusters: the API server of cluster '{}' cannot be read: {}", cluster.id(), e.toString());
+            return null;
+        }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     @POST
