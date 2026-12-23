@@ -150,4 +150,26 @@ class TrinoCatalogRuntimeServiceAvailabilityTest {
         assertTrue(refused.getMessage().contains("needs 'Let KDPS manage catalogs'"), refused.getMessage());
         verify(k8s, never()).getClient();
     }
+
+    /** Without values every option reads as off: the reason must be the missing release, not internal HTTPS. */
+    @Test
+    void aReleaseWithNoHelmRecordIsReportedAsNotFoundAndNotAsRunningWithoutInternalHttps() {
+        when(k8s.getHelmReleaseValues(NS, RELEASE)).thenReturn(new LinkedHashMap<>());
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> new TrinoCatalogRuntimeService(context()).resolve(NS, RELEASE));
+
+        assertTrue(refused.getMessage().startsWith("KDPS found no Helm record of Trino release analytics/trino in the"
+                + " default cluster"), refused.getMessage());
+        assertFalse(refused.getMessage().contains("internal HTTPS"), refused.getMessage());
+        verify(k8s, never()).getClient();
+    }
+
+    @Test
+    void theClusterThatWasReadIsNamedWhenItIsNotTheDefaultOne() {
+        String message = TrinoCatalogRuntimeService.releaseNotFound(NS + "/" + RELEASE,
+                org.apache.ambari.view.k8s.service.cluster.ClusterRef.of("client-ocp"));
+
+        assertTrue(message.contains("in cluster 'client-ocp'"), message);
+    }
 }

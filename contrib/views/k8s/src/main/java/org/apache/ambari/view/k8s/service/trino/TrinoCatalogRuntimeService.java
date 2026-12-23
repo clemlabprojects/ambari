@@ -163,6 +163,7 @@ public class TrinoCatalogRuntimeService {
         t.namespace = namespace; t.release = release;
         t.values = kubernetesService.getHelmReleaseValues(namespace, release);
         if (t.values == null) t.values = Collections.emptyMap();
+        if (t.values.isEmpty()) throw new IllegalStateException(releaseNotFound(namespace + "/" + release, cluster));
         t.metadata = new ReleaseMetadataService(ctx, cluster).find(namespace, release);
         String unavailable = serviceUserUnavailable(t.values, "Catalog management", namespace + "/" + release);
         if (unavailable != null) throw new IllegalStateException(unavailable);
@@ -252,6 +253,20 @@ public class TrinoCatalogRuntimeService {
                     + " later).";
         }
         return null;
+    }
+
+    /**
+     * Why a Trino release cannot be used when KDPS reads no values for it: there is no Helm record of it in the
+     * cluster that was read. Said on its own, since without values every option reads as off and the reason given
+     * would be 'internal HTTPS off', whatever the release runs with.
+     *
+     * @param release the release, as {@code namespace/name}
+     * @param cluster the cluster that was read
+     */
+    static String releaseNotFound(String release, ClusterRef cluster) {
+        String where = cluster == null || cluster.isDefault() ? "the default cluster" : "cluster '" + cluster.id() + "'";
+        return "KDPS found no Helm record of Trino release " + release + " in " + where + ", so it cannot read how the"
+                + " release is configured. Check that the release exists there and that its last deploy finished.";
     }
 
     private static boolean isOn(Map<String, Object> values, String path) {

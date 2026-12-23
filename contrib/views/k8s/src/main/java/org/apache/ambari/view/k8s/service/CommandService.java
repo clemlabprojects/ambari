@@ -17747,7 +17747,10 @@ public class CommandService {
             trinoNs = ref[0]; trinoRelease = ref[1];
         }
         org.apache.ambari.view.k8s.service.trino.TrinoCatalogRuntimeService.Target target =
-                new org.apache.ambari.view.k8s.service.trino.TrinoCatalogRuntimeService(ctx).resolve(trinoNs, trinoRelease);
+                // The cluster of this deploy, where the Trino release was found at submit: the one-argument
+                // constructor reads the default cluster, where a release of an additional cluster does not exist.
+                new org.apache.ambari.view.k8s.service.trino.TrinoCatalogRuntimeService(ctx, kubernetesService.cluster(), null)
+                        .resolve(trinoNs, trinoRelease);
         // host = the coordinator Service's cluster DNS name; port = the HTTPS port (password auth is HTTPS-only).
         String host = trinoHost;
         int colon = host.lastIndexOf(':');
