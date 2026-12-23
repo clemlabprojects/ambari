@@ -206,6 +206,8 @@ export interface StackServiceDef {
   replayableActions?: ReplayableAction[];
   /** Values an earlier version of the definition wrote, left out of what an upgrade sends (see removeRetiredValues). */
   retiredValues?: Record<string, unknown>;
+  /** Further hostnames that share the certificate of the main Ingress (see extraIngressHosts.ts). */
+  extraIngressHosts?: Array<Record<string, unknown>>;
 }
 
 export interface StackConfig {

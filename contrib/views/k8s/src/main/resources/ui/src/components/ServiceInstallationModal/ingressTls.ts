@@ -163,8 +163,12 @@ export interface IngressTlsPayload {
  * "Upload cert + key" with nothing pasted sends nothing either, so on an upgrade it keeps the uploaded certificate.
  * Nor does an Ingress that is off: the TLS mode is hidden then, and still on its default ("Sign with Ambari Internal
  * CA") on an upgrade, which would otherwise re-mint the Secret the release kept from when its Ingress was on.
+ *
+ * `extraHosts` are further hostnames served with the same certificate (see sharedCertificateHosts). A certificate KDPS
+ * signs or cert-manager issues also names them; a certificate the operator provides (upload, own Secret, external
+ * store) has to name them already.
  */
-export function buildIngressTlsPayload(form: any): IngressTlsPayload {
+export function buildIngressTlsPayload(form: any, extraHosts: string[] = []): IngressTlsPayload {
   if (form?.ingress?.enabled !== true) return {};
   const tlsMode = tlsModeOf(form);
   const releaseName = form?.releaseName;
@@ -190,6 +194,11 @@ export function buildIngressTlsPayload(form: any): IngressTlsPayload {
         ingressHost,
         validityDays: Number.isFinite(validityDays) ? validityDays : 90,
         ...(tlsMode === 'signedByCompanyCA' ? { caName: selfSign.caName } : {}),
+        // A list of names replaces the server's own (the release's Service names), so those are repeated here.
+        ...(extraHosts.length ? {
+          extraSans: [`${releaseName}.${form?.namespace}.svc`, `${releaseName}.${form?.namespace}.svc.cluster.local`,
+            ...extraHosts],
+        } : {}),
       },
     };
   }
@@ -215,6 +224,7 @@ export function buildIngressTlsPayload(form: any): IngressTlsPayload {
         organizations: csv(cm.organization),
         organizationalUnits: csv(cm.organizationalUnit),
         literalSubject: trim(cm.literalSubject),
+        ...(extraHosts.length ? { extraSans: extraHosts } : {}),
       },
     };
   }
@@ -381,6 +391,30 @@ export function keptCertificateHostProblem(form: any, current?: CurrentIngressTl
   const names = current.sans?.length ? `: it is for ${current.sans.join(', ')}` : '';
   return `The current certificate${secret} is not valid for ${host}${names}. Kept as it is, clients of ${host} would `
     + `get the ingress controller's default certificate and fail to connect. ${choose}`;
+}
+
+/**
+ * Upgrade/Config keeping the certificate while a further hostname shares it (see sharedCertificateHosts), e.g. the
+ * Airflow UI turned on for a release whose certificate was issued for OpenMetadata alone. Says which hostname the kept
+ * certificate is not valid for and what to do, or null when it covers them all, when the certificate changes anyway,
+ * when the release serves plain HTTP, or when the certificate could not be read (nothing to compare with).
+ *
+ * @param form       the wizard's form values
+ * @param current    the certificate the release serves now, when known
+ * @param extraHosts the hostnames sharing the certificate
+ */
+export function keptCertificateExtraHostProblem(form: any, current: CurrentIngressTls | null | undefined,
+                                                extraHosts: Array<{ label: string; host: string }>): string | null {
+  if (form?.ingress?.enabled !== true || !extraHosts.length || ingressTlsChange(form, current)) return null;
+  if (!carriesIngressTls(form) || !current?.sans?.length) return null;
+  const missing = extraHosts.filter((h) => !current.sans!.some((name) => dnsNameCovers(name, h.host)));
+  if (!missing.length) return null;
+  const ns = text(form?.namespace);
+  const secret = current.secretName ? ` (Secret ${ns ? `${ns}/` : ''}${current.secretName})` : '';
+  const what = missing.map((h) => `${h.host} (${h.label})`).join(', ');
+  return `The current certificate${secret} is not valid for ${what}: it is for ${current.sans.join(', ')}. `
+    + `Choose a TLS mode that issues one for every hostname, such as ${reissueHint(current, missing[0].host)}, `
+    + `or give ${missing.map((h) => h.label).join(', ')} a TLS Secret of its own.`;
 }
 
 /** What the new certificate is, for the confirmation. */

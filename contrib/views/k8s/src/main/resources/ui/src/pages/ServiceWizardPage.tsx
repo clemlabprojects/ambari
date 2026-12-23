@@ -51,13 +51,14 @@ import { resourceCheckErrors } from '../components/ServiceInstallationModal/reso
 import { needsOneOfErrors, requiredFieldErrors, requiredUnlessAnyErrors } from '../components/ServiceInstallationModal/requiredUnless';
 import { followReleaseName, keytabSecretName, tlsSecretName } from '../components/ServiceInstallationModal/derivedSecretNames';
 import { buildTlsPayload } from '../components/ServiceInstallationModal/tlsPayload';
-import { buildIngressTlsPayload, describeCurrentIngressTls, describeExistingSecretReplacement, describeIngressTlsChange, ingressTlsChange, ingressTlsNotice, keptCertificateHostProblem, KEEP_CURRENT_TLS, offersKeepCurrentTls, securityProfileIngress, seedKeepCurrentTls, unconfirmedTlsReplacement, upgradeChartFormValues, type CurrentIngressTls } from '../components/ServiceInstallationModal/ingressTls';
+import { buildIngressTlsPayload, describeCurrentIngressTls, describeExistingSecretReplacement, describeIngressTlsChange, ingressTlsChange, ingressTlsNotice, keptCertificateExtraHostProblem, keptCertificateHostProblem, KEEP_CURRENT_TLS, offersKeepCurrentTls, securityProfileIngress, seedKeepCurrentTls, unconfirmedTlsReplacement, upgradeChartFormValues, type CurrentIngressTls } from '../components/ServiceInstallationModal/ingressTls';
 import { unauthenticatedExposure } from '../components/ServiceInstallationModal/unauthenticatedExposure';
 import { deployFormValues } from './deployFormValues';
 import { askOutdatedServiceRestarts } from '../components/common/outdatedServices';
 import { isSharedTruststore, normalizeTruststoreRefs, selectableTruststores, truststoreRef } from './truststoreRefs';
 import SizingCard from '../components/wizard/SizingCard';
 import { formWithout, sizingOf } from '../components/wizard/sizing';
+import { sharedCertificateHosts } from '../components/ServiceInstallationModal/extraIngressHosts';
 import { formWithoutStorageStep } from '../components/wizard/storageStep';
 import { contextChoiceNeeded } from './contextChoice';
 import { federationManualGrantNotice, federationMayTurnOnFileAuth, federationRefusalNotice, federationWritesAtlasUserStore } from './atlasFederationAuth';
@@ -611,6 +612,10 @@ const ServiceWizardPage: React.FC = () => {
     // Keeping the certificate while the hostname changes: the certificate must be valid for the new hostname too.
     const hostProblem = upgradesIngressTls ? keptCertificateHostProblem(installValues, currentIngressTls) : null;
     if (hostProblem) return hostProblem;
+    // Keeping it while a further hostname (the Airflow UI) starts sharing it: it must name that one as well.
+    const extraHostProblem = upgradesIngressTls ? keptCertificateExtraHostProblem(installValues, currentIngressTls,
+      sharedCertificateHosts((def as any)?.extraIngressHosts, installValues)) : null;
+    if (extraHostProblem) return extraHostProblem;
     if (tlsMode === KEEP_CURRENT_TLS) return null;
     if (tlsMode === 'signedByClusterIssuer') {
       const issuerName = (installValues as any)?.ingress?.certManager?.issuerName;
@@ -981,7 +986,8 @@ const ServiceWizardPage: React.FC = () => {
         kerberos: (installValues as any)?.kerberos || undefined,
         // The ingress certificate (see buildIngressTlsPayload): nothing for "Keep current certificate",
         // so the deployed ingress.tls stays as it is.
-        ...buildIngressTlsPayload(installValues),
+        ...buildIngressTlsPayload(installValues,
+          sharedCertificateHosts((def as any)?.extraIngressHosts, installValues).map((h) => h.host)),
         ...(replaceExistingTls ? { replaceExistingTls: true } : {}),
         // Only send securityProfile if user explicitly picked one.
         securityProfile: (installValues as any)?.securityProfile || undefined,

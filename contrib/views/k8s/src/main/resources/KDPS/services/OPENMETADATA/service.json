@@ -2,7 +2,7 @@
   "label": "OpenMetadata",
   "chart": "openmetadata",
   "secretName": "registry-credentials",
-  "version": "1.13.54",
+  "version": "1.13.55",
   "description": "Open-source metadata management platform. Centralise data discovery, lineage, data quality and governance across your Hadoop and cloud-native data stack.",
   "requiresContext": [
     { "capability": "atlas",
@@ -288,6 +288,55 @@
       "from": {
         "type": "form",
         "field": "ingress.route.ipWhitelist"
+      }
+    },
+    {
+      "name": "airflowRouteIpWhitelist",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.route.ipWhitelist"
+      }
+    },
+    {
+      "name": "airflowIngressProxyBufferSize",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyBufferSize"
+      }
+    },
+    {
+      "name": "airflowIngressProxyBuffersNumber",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyBuffersNumber"
+      }
+    },
+    {
+      "name": "airflowIngressProxyBusyBuffersSize",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyBusyBuffersSize"
+      }
+    },
+    {
+      "name": "airflowIngressProxyBodySize",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyBodySize"
+      }
+    },
+    {
+      "name": "airflowIngressProxyReadTimeout",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyReadTimeout"
+      }
+    },
+    {
+      "name": "airflowIngressProxyConnectTimeout",
+      "from": {
+        "type": "form",
+        "field": "airflowIngress.tuning.proxyConnectTimeout"
       }
     },
     {
@@ -1390,14 +1439,70 @@
       ]
     },
     {
-      "name": "om-airflow-ingress-toggle",
-      "skipIfVarEmpty": "dependenciesEnabled",
+      "name": "om-airflow-ingress-annotations",
+      "_description": "Annotations of the Airflow UI's Ingress or Route (chart value airflowIngress.annotations), from the fields shown under the Airflow exposure switch. The templates are quoted so that a value such as 600 stays a string, which an annotation must be.",
       "targets": [
         {
-          "path": "dependencies.airflow.ingress.enabled",
+          "path": "airflowIngress.annotations.haproxy\\.router\\.openshift\\.io/ip_whitelist",
+          "skipIfVarEmpty": "airflowRouteIpWhitelist",
+          "op": "set",
           "from": {
-            "type": "form",
-            "field": "dependencies.airflow.ingress.enabled"
+            "type": "template",
+            "template": "\"${airflowRouteIpWhitelist}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-buffer-size",
+          "skipIfVarEmpty": "airflowIngressProxyBufferSize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyBufferSize}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-buffers-number",
+          "skipIfVarEmpty": "airflowIngressProxyBuffersNumber",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyBuffersNumber}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-busy-buffers-size",
+          "skipIfVarEmpty": "airflowIngressProxyBusyBuffersSize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyBusyBuffersSize}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-body-size",
+          "skipIfVarEmpty": "airflowIngressProxyBodySize",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyBodySize}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-read-timeout",
+          "skipIfVarEmpty": "airflowIngressProxyReadTimeout",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyReadTimeout}\""
+          }
+        },
+        {
+          "path": "airflowIngress.annotations.nginx\\.ingress\\.kubernetes\\.io/proxy-connect-timeout",
+          "skipIfVarEmpty": "airflowIngressProxyConnectTimeout",
+          "op": "set",
+          "from": {
+            "type": "template",
+            "template": "\"${airflowIngressProxyConnectTimeout}\""
           }
         }
       ]
@@ -1625,15 +1730,114 @@
           }
         },
         {
-          "name": "dependencies.airflow.ingress.enabled",
-          "label": "Expose Airflow UI via ingress",
+          "name": "airflowIngress.enabled",
+          "label": "Expose Airflow UI (Ingress / Route)",
           "type": "boolean",
           "defaultValue": false,
-          "help": "Expose the Airflow UI to browse pipeline runs.", "helpMore": "Its host is the OpenMetadata host with an -airflow suffix. Off, Airflow is reachable from OpenMetadata only.",
+          "help": "Expose the Airflow UI on its own hostname, to browse pipeline runs.",
+          "helpMore": "An Ingress, or a Route on OpenShift. Off, Airflow is reachable from OpenMetadata only. Airflow has its own sign-in (the Airflow admin account); the security profile does not apply to it.",
           "condition": {
             "field": "dependencies.enabled",
             "value": true
           }
+        },
+        {
+          "name": "airflowIngressConfig",
+          "label": "Airflow ingress / route",
+          "type": "group",
+          "condition": {
+            "field": "airflowIngress.enabled",
+            "value": true
+          },
+          "help": "Same exposure as the OpenMetadata server, on a second hostname.",
+          "fields": [
+            {
+              "name": "airflowIngress.host",
+              "label": "Hostname (DNS)",
+              "type": "string",
+              "omitWhenBlank": true,
+              "help": "Public DNS name of the Airflow UI. Blank: the OpenMetadata hostname with -airflow added to its first label.",
+              "helpMore": "e.g. om.apps.example.com gives om-airflow.apps.example.com. The name must resolve to the ingress controller or the OpenShift router, like the OpenMetadata hostname."
+            },
+            {
+              "name": "airflowIngress.className",
+              "label": "Ingress class",
+              "type": "string",
+              "omitWhenBlank": true,
+              "capability": "kubernetes",
+              "help": "Blank: the ingress class of the OpenMetadata server.",
+              "helpMore": "Hidden on OpenShift, where Routes handle the traffic."
+            },
+            {
+              "name": "airflowIngress.tlsSecret",
+              "label": "Separate TLS Secret (optional)",
+              "type": "string",
+              "omitWhenBlank": true,
+              "help": "Blank: Airflow uses the certificate of the OpenMetadata ingress, chosen with its TLS mode.",
+              "helpMore": "A certificate KDPS or cert-manager issues (Ambari CA, Company CA, cert-manager) then names both hostnames.\nA certificate you provide (upload, your own Secret, external store) must name both hostnames or be a wildcard.\nTo serve Airflow with a certificate of its own, name a kubernetes.io/tls Secret already present in the release namespace.\nWith TLS mode 'None' and no Secret here, an Ingress serves plain HTTP and an OpenShift Route uses the router's default certificate."
+            },
+            {
+              "name": "airflowIngress.route.ipWhitelist",
+              "label": "Allowed source IPs (OpenShift Route)",
+              "type": "string",
+              "excludeFromValues": true,
+              "help": "Source IPs or CIDRs allowed to reach the Route, space separated. Blank: all.",
+              "helpMore": "OpenShift only, e.g. 10.0.0.0/8 172.16.20.0/24. Set it when the cluster requires the haproxy.router.openshift.io/ip_whitelist annotation on every Route."
+            },
+            {
+              "name": "airflowIngressTuning",
+              "label": "Ingress tuning (nginx)",
+              "type": "group",
+              "capability": "kubernetes",
+              "fields": [
+                {
+                  "name": "airflowIngress.tuning.proxyBufferSize",
+                  "label": "proxy-buffer-size",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx proxy-buffer-size. Blank: nginx's default."
+                },
+                {
+                  "name": "airflowIngress.tuning.proxyBuffersNumber",
+                  "label": "proxy-buffers-number",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx.ingress.kubernetes.io/proxy-buffers-number. Total response buffers = number × size."
+                },
+                {
+                  "name": "airflowIngress.tuning.proxyBusyBuffersSize",
+                  "label": "proxy-busy-buffers-size",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx.ingress.kubernetes.io/proxy-busy-buffers-size. Should be ≥ proxy-buffer-size and ≤ total buffer capacity."
+                },
+                {
+                  "name": "airflowIngress.tuning.proxyBodySize",
+                  "label": "proxy-body-size",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx.ingress.kubernetes.io/proxy-body-size. Maximum request body the proxy accepts (e.g. '64m'). Bump for large uploads / file imports."
+                },
+                {
+                  "name": "airflowIngress.tuning.proxyReadTimeout",
+                  "label": "proxy-read-timeout (seconds)",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx.ingress.kubernetes.io/proxy-read-timeout. Bump for long-running queries (Trino, Superset). Default 60."
+                },
+                {
+                  "name": "airflowIngress.tuning.proxyConnectTimeout",
+                  "label": "proxy-connect-timeout (seconds)",
+                  "type": "string",
+                  "excludeFromValues": true,
+                  "help": "nginx.ingress.kubernetes.io/proxy-connect-timeout. Time the proxy waits when opening a connection to the backend pod."
+                }
+              ],
+              "collapsed": true,
+              "help": "Advanced nginx settings: usually leave blank.",
+              "helpMore": "Override them for large OAuth headers, long-running queries or big uploads."
+            }
+          ]
         },
         {
           "name": "dependencies.airflow.logs.persistence.enabled",
@@ -2915,8 +3119,21 @@
     "_comment": "Values an earlier version of this definition wrote, removed from the values of every deploy.",
     "openmetadata-env/OPENMETADATA_ADMIN_USERNAME": "The wizard no longer asks for the administrator, which the chart never read.",
     "openmetadata-env/OPENMETADATA_ADMIN_PASSWORD": "The wizard no longer asks for an administrator password, which the chart never read: KDPS generates it into the Secret <release>-openmetadata-admin.",
-    "openmetadata-env/OPENMETADATA_DB_PASSWORD": "The wizard no longer asks for a database password, which the chart never read: KDPS generates it into the Secret <release>-openmetadata-db."
+    "openmetadata-env/OPENMETADATA_DB_PASSWORD": "The wizard no longer asks for a database password, which the chart never read: KDPS generates it into the Secret <release>-openmetadata-db.",
+    "dependencies.airflow.ingress.enabled": "The Airflow UI is exposed by the OpenMetadata chart itself (airflowIngress), with a hostname, a class, TLS and a Route on OpenShift; the Airflow chart's own Ingress had none of them."
   },
+  "extraIngressHosts": [
+    {
+      "label": "Airflow UI",
+      "enabledFields": [
+        "dependencies.enabled",
+        "airflowIngress.enabled"
+      ],
+      "hostField": "airflowIngress.host",
+      "tlsSecretField": "airflowIngress.tlsSecret",
+      "defaultHostSuffix": "-airflow"
+    }
+  ],
   "valueAliases": {
     "ingress.ingressClassName": "ingress.className"
   },

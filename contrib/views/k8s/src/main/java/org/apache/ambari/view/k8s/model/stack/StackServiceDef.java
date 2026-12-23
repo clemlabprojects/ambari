@@ -186,6 +186,16 @@ public class StackServiceDef {
     public Map<String, Object> retiredValues;
 
     /**
+     * Further hostnames the release exposes next to its main Ingress, e.g. the Airflow UI of OpenMetadata:
+     * {@code [{label, enabledFields, hostField, tlsSecretField, defaultHostSuffix}]}. While every one of
+     * {@code enabledFields} is on and {@code tlsSecretField} is blank, the hostname shares the certificate of the main
+     * Ingress: the wizard adds it to the names of the certificate KDPS or cert-manager issues. A blank
+     * {@code hostField} stands for the main hostname with {@code defaultHostSuffix} added to its first label, which is
+     * also what the chart falls back to.
+     */
+    public List<Map<String, Object>> extraIngressHosts;
+
+    /**
      * Sizes the deploy wizard offers at its chart step: {@code {default, fields, presets: [{key, label, summary,
      * values}]}}. A size fills the listed form fields with its values; the fields are edited in the wizard's sizing
      * dialog instead of the form. Read by the UI only.
