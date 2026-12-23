@@ -2,7 +2,7 @@
   "label": "OpenMetadata",
   "chart": "openmetadata",
   "secretName": "registry-credentials",
-  "version": "1.13.53",
+  "version": "1.13.54",
   "description": "Open-source metadata management platform. Centralise data discovery, lineage, data quality and governance across your Hadoop and cloud-native data stack.",
   "requiresContext": [
     { "capability": "atlas",
@@ -2318,11 +2318,95 @@
           "defaultValue": "4Gi"
         },
         {
+          "name": "jvm.maxHeapSize",
+          "label": "Java heap size (optional)",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "half of the memory limit",
+          "omitWhenBlank": true,
+          "help": "Leave blank: half of the memory limit, following it.",
+          "helpMore": "To set it, use the Java format (2G, 2048M) and keep it well under the memory limit: Java needs memory outside the heap, and the pod is killed when it goes over the limit."
+        },
+        {
           "name": "replicaCount",
           "label": "Replicas",
           "type": "number",
           "defaultValue": 1,
           "help": "Scale to ≥ 2 with sticky sessions enabled on the Ingress for HA."
+        }
+      ]
+    },
+    {
+      "name": "opensearchResources",
+      "label": "OpenSearch Resources",
+      "type": "group",
+      "help": "CPU and memory of the bundled OpenSearch, which grows with the catalogue (tables, columns, lineage).",
+      "fields": [
+        {
+          "name": "opensearch.resources.requests.cpu",
+          "label": "CPU Request",
+          "type": "string",
+          "defaultValue": "500m"
+        },
+        {
+          "name": "opensearch.resources.requests.memory",
+          "label": "Memory Request",
+          "type": "string",
+          "defaultValue": "2Gi"
+        },
+        {
+          "name": "opensearch.resources.limits.cpu",
+          "label": "CPU Limit",
+          "type": "string",
+          "defaultValue": "2"
+        },
+        {
+          "name": "opensearch.resources.limits.memory",
+          "label": "Memory Limit",
+          "type": "string",
+          "defaultValue": "4Gi"
+        },
+        {
+          "name": "opensearch.jvmHeap.maxHeapSize",
+          "label": "Java heap size (optional)",
+          "type": "string",
+          "defaultValue": "",
+          "placeholder": "half of the memory limit",
+          "omitWhenBlank": true,
+          "help": "Leave blank: half of the memory limit, following it.",
+          "helpMore": "To set it, use the Java format (2G, 2048M) and keep it well under the memory limit: OpenSearch uses the rest of the pod's memory as its file cache."
+        }
+      ]
+    },
+    {
+      "name": "databaseResources",
+      "label": "Database Resources",
+      "type": "group",
+      "help": "CPU and memory of OpenMetadata's bundled PostgreSQL.",
+      "fields": [
+        {
+          "name": "postgresql.primary.resources.requests.cpu",
+          "label": "CPU Request",
+          "type": "string",
+          "defaultValue": "500m"
+        },
+        {
+          "name": "postgresql.primary.resources.requests.memory",
+          "label": "Memory Request",
+          "type": "string",
+          "defaultValue": "1Gi"
+        },
+        {
+          "name": "postgresql.primary.resources.limits.cpu",
+          "label": "CPU Limit",
+          "type": "string",
+          "defaultValue": "2"
+        },
+        {
+          "name": "postgresql.primary.resources.limits.memory",
+          "label": "Memory Limit",
+          "type": "string",
+          "defaultValue": "4Gi"
         }
       ]
     },
@@ -3005,58 +3089,100 @@
     }
   ],
   "sizing": {
-    "_comment": "Sizes offered at step 3 of the wizard. A size fills the listed form fields; M is the fields' defaults. The fields are edited in the sizing dialog instead of the form.",
+    "_comment": "Sizes offered at step 3 of the wizard. A size fills the listed form fields; M is the fields' defaults. The fields are edited in the sizing dialog instead of the form. The Java heaps are not part of a size: left blank, they follow the memory limits.",
     "default": "M",
     "fields": [
       "resources.requests.cpu",
       "resources.requests.memory",
       "resources.limits.cpu",
       "resources.limits.memory",
-      "replicaCount"
+      "jvm.maxHeapSize",
+      "replicaCount",
+      "opensearch.resources.requests.cpu",
+      "opensearch.resources.requests.memory",
+      "opensearch.resources.limits.cpu",
+      "opensearch.resources.limits.memory",
+      "opensearch.jvmHeap.maxHeapSize",
+      "postgresql.primary.resources.requests.cpu",
+      "postgresql.primary.resources.requests.memory",
+      "postgresql.primary.resources.limits.cpu",
+      "postgresql.primary.resources.limits.memory"
     ],
     "presets": [
       {
         "key": "S",
         "label": "Small",
-        "summary": "Server 250m-1 CPU / 1-2 GiB",
+        "summary": "Server, OpenSearch and database: up to 1 CPU / 2 GiB each",
         "values": {
           "resources.requests.cpu": "250m",
           "resources.requests.memory": "1Gi",
           "resources.limits.cpu": "1",
-          "resources.limits.memory": "2Gi"
+          "resources.limits.memory": "2Gi",
+          "opensearch.resources.requests.cpu": "250m",
+          "opensearch.resources.requests.memory": "1Gi",
+          "opensearch.resources.limits.cpu": "1",
+          "opensearch.resources.limits.memory": "2Gi",
+          "postgresql.primary.resources.requests.cpu": "250m",
+          "postgresql.primary.resources.requests.memory": "512Mi",
+          "postgresql.primary.resources.limits.cpu": "1",
+          "postgresql.primary.resources.limits.memory": "2Gi"
         }
       },
       {
         "key": "M",
         "label": "Medium",
-        "summary": "Server 500m-2 CPU / 2-4 GiB",
+        "summary": "Server, OpenSearch and database: up to 2 CPU / 4 GiB each",
         "values": {
           "resources.requests.cpu": "500m",
           "resources.requests.memory": "2Gi",
           "resources.limits.cpu": "2",
-          "resources.limits.memory": "4Gi"
+          "resources.limits.memory": "4Gi",
+          "opensearch.resources.requests.cpu": "500m",
+          "opensearch.resources.requests.memory": "2Gi",
+          "opensearch.resources.limits.cpu": "2",
+          "opensearch.resources.limits.memory": "4Gi",
+          "postgresql.primary.resources.requests.cpu": "500m",
+          "postgresql.primary.resources.requests.memory": "1Gi",
+          "postgresql.primary.resources.limits.cpu": "2",
+          "postgresql.primary.resources.limits.memory": "4Gi"
         }
       },
       {
         "key": "L",
         "label": "Large",
-        "summary": "Server 1-4 CPU / 4-8 GiB",
+        "summary": "Server, OpenSearch and database: up to 4 CPU / 8 GiB each",
         "values": {
           "resources.requests.cpu": "1",
           "resources.requests.memory": "4Gi",
           "resources.limits.cpu": "4",
-          "resources.limits.memory": "8Gi"
+          "resources.limits.memory": "8Gi",
+          "opensearch.resources.requests.cpu": "1",
+          "opensearch.resources.requests.memory": "4Gi",
+          "opensearch.resources.limits.cpu": "4",
+          "opensearch.resources.limits.memory": "8Gi",
+          "postgresql.primary.resources.requests.cpu": "1",
+          "postgresql.primary.resources.requests.memory": "2Gi",
+          "postgresql.primary.resources.limits.cpu": "4",
+          "postgresql.primary.resources.limits.memory": "8Gi"
         }
       },
       {
         "key": "XL",
         "label": "Extra large",
-        "summary": "Server 2-8 CPU / 8-16 GiB",
+        "summary": "Server, OpenSearch and database: up to 8 CPU / 16 GiB each",
         "values": {
           "resources.requests.cpu": "2",
           "resources.requests.memory": "8Gi",
           "resources.limits.cpu": "8",
-          "resources.limits.memory": "16Gi"
+          "resources.limits.memory": "16Gi",
+          "opensearch.resources.requests.cpu": "2",
+          "opensearch.resources.requests.memory": "8Gi",
+          "opensearch.resources.limits.cpu": "8",
+          "opensearch.resources.limits.memory": "16Gi",
+          "postgresql.primary.resources.requests.cpu": "2",
+          "postgresql.primary.resources.requests.memory": "4Gi",
+          "postgresql.primary.resources.limits.cpu": "8",
+          "postgresql.primary.resources.limits.memory": "16Gi"
         }
       }
     ]
