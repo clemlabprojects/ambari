@@ -28,6 +28,7 @@ import { namespaceRules, releaseNameRules } from '../../utils/nameRules';
 import GitSshFields from '../common/GitSshFields';
 import { savedRepoGitFields } from '../../utils/gitSsh';
 import { listGitOpsProfiles, type GitOpsProfile, type KubernetesCluster } from '../../api/client';
+import { formatStorage, storageStepForm, storageTotals } from './storageStep';
 import { useTargetCluster } from '../../context/TargetClusterContext';
 import { DEPLOYMENT_MODE_LABELS, DIRECT_HELM, GITOPS_FLUX, GITOPS_LAYOUT, savedGitRepos, writesToGit } from '../../utils/deploymentModes';
 
@@ -288,6 +289,8 @@ const InstallStep: React.FC<InstallStepProps> = ({
 
   const chartFields = (definition?.form || []).filter((f: any) => !['releaseName', 'namespace'].includes(f.name));
   const mountSpecs = Array.isArray(definition?.mounts) ? definition.mounts : [];
+  const volumeGroups = mode === 'storage' ? storageStepForm(definition?.form) : [];
+  const volumeTotals = storageTotals(definition?.form, data);
 
   // Resolve the Step 1 → Step 3 auth cascade for this service. When active:
   //  - apply disabled state to the target field (via applyAuthCascadeToFields)
@@ -321,11 +324,30 @@ const InstallStep: React.FC<InstallStepProps> = ({
         {mode === 'storage' ? (
           <>
             <Typography.Title level={4}>Storage / Mounts</Typography.Title>
+            {/* The volumes the release claims (form groups marked wizardStep "storage"), with what they add up to:
+                a namespace quota on storage refuses the claim that goes over it, and the pod then never starts. */}
+            {volumeGroups.map((f: any) => (
+              <DynamicFormField key={f.name} field={f} />
+            ))}
+            {volumeGroups.length > 0 && (
+              <Alert
+                type={volumeTotals.unreadable.length ? 'warning' : 'info'}
+                showIcon
+                style={{ marginBottom: 16 }}
+                message={`Volumes requested: ${formatStorage(volumeTotals.always)}`
+                  + (volumeTotals.optional > 0
+                    ? `, and ${formatStorage(volumeTotals.always + volumeTotals.optional)} with the optional parts` : '')}
+                description={volumeTotals.unreadable.length
+                  ? `Not counted, not a size such as 20Gi: ${volumeTotals.unreadable.join(', ')}.`
+                  : 'Compare it with the storage quota of the namespace, if it has one. A volume that already exists '
+                    + 'keeps its size: a new size only applies to a volume that is created.'}
+              />
+            )}
             {mountSpecs.length > 0 ? (
               <VolumeEditor specs={mountSpecs} />
-            ) : (
+            ) : volumeGroups.length === 0 ? (
               <Typography.Text type="secondary">No mount specifications defined.</Typography.Text>
-            )}
+            ) : null}
           </>
         ) : (
           <>

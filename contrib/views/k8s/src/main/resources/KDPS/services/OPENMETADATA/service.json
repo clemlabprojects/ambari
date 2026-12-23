@@ -2047,36 +2047,92 @@
     },
     {
       "name": "storageConfig",
-      "label": "Storage",
+      "label": "Volumes",
       "type": "group",
+      "wizardStep": "storage",
+      "help": "The volumes the release claims. A volume that already exists keeps its size and class.",
       "fields": [
         {
           "name": "postgresql.storage.size",
-          "label": "PostgreSQL — PVC Size",
+          "label": "OpenMetadata database: size",
           "type": "string",
           "defaultValue": "50Gi",
-          "help": "Persistent volume size for the PostgreSQL database. Increase for large metadata graphs."
+          "storageSize": true,
+          "help": "PostgreSQL holding the catalogue. Claim data-<release>-postgresql-0."
         },
         {
           "name": "postgresql.storage.storageClass",
-          "label": "PostgreSQL — StorageClass",
+          "label": "OpenMetadata database: storage class",
           "type": "string",
           "defaultValue": "",
-          "help": "Leave empty to use the cluster default StorageClass."
+          "help": "Leave empty to use the cluster's default storage class."
         },
         {
           "name": "opensearch.storage.size",
-          "label": "OpenSearch — PVC Size",
+          "label": "OpenSearch: size",
           "type": "string",
           "defaultValue": "30Gi",
-          "help": "Persistent volume size for the OpenSearch index."
+          "storageSize": true,
+          "help": "The search index. Claim openmetadata-master-openmetadata-master-0."
         },
         {
           "name": "opensearch.storage.storageClass",
-          "label": "OpenSearch — StorageClass",
+          "label": "OpenSearch: storage class",
           "type": "string",
           "defaultValue": "",
-          "help": "Leave empty to use the cluster default StorageClass."
+          "help": "Leave empty to use the cluster's default storage class."
+        },
+        {
+          "name": "dependencies.airflow.postgresql.primary.persistence.size",
+          "label": "Airflow database: size",
+          "type": "string",
+          "defaultValue": "10Gi",
+          "storageSize": true,
+          "storageOptional": true,
+          "help": "Only with the bundled Airflow. Claim data-openmetadata-airflow-postgresql-0."
+        },
+        {
+          "name": "dependencies.airflow.postgresql.primary.persistence.storageClass",
+          "label": "Airflow database: storage class",
+          "type": "string",
+          "defaultValue": "",
+          "omitWhenBlank": true,
+          "help": "Leave empty to use the cluster's default storage class."
+        },
+        {
+          "name": "dependencies.airflow.dags.persistence.size",
+          "label": "Airflow DAGs: size",
+          "type": "string",
+          "defaultValue": "1Gi",
+          "storageSize": true,
+          "storageOptional": true,
+          "help": "Only with the bundled Airflow. Claim <release>-dags, mounted by the four Airflow pods."
+        },
+        {
+          "name": "dependencies.airflow.dags.persistence.storageClassName",
+          "label": "Airflow DAGs: storage class",
+          "type": "string",
+          "defaultValue": "",
+          "omitWhenBlank": true,
+          "help": "Leave empty to use the cluster's default storage class.",
+          "helpMore": "The four Airflow pods mount this volume. When they can run on different nodes, give a class that several nodes can mount at once (file storage) and choose ReadWriteMany below."
+        },
+        {
+          "name": "dependencies.airflow.dags.persistence.accessMode",
+          "label": "Airflow DAGs: access mode",
+          "type": "select",
+          "defaultValue": "ReadWriteOnce",
+          "options": [
+            {
+              "label": "ReadWriteOnce (one node)",
+              "value": "ReadWriteOnce"
+            },
+            {
+              "label": "ReadWriteMany (several nodes)",
+              "value": "ReadWriteMany"
+            }
+          ],
+          "help": "ReadWriteMany needs a storage class that supports it."
         }
       ]
     },

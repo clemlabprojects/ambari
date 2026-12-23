@@ -58,6 +58,7 @@ import { askOutdatedServiceRestarts } from '../components/common/outdatedService
 import { isSharedTruststore, normalizeTruststoreRefs, selectableTruststores, truststoreRef } from './truststoreRefs';
 import SizingCard from '../components/wizard/SizingCard';
 import { formWithout, sizingOf } from '../components/wizard/sizing';
+import { formWithoutStorageStep } from '../components/wizard/storageStep';
 import { contextChoiceNeeded } from './contextChoice';
 import { federationManualGrantNotice, federationMayTurnOnFileAuth, federationRefusalNotice, federationWritesAtlasUserStore } from './atlasFederationAuth';
 import BackgroundOperationsModal from '../components/common/BackgroundOperationsModal';
@@ -1271,7 +1272,9 @@ const ServiceWizardPage: React.FC = () => {
   const chosenProfile = chosenProfileName ? (securityProfiles?.profiles as any)?.[chosenProfileName] : undefined;
   const chartStepDefinition = React.useMemo(() => {
     if (!def) return def;
-    const base: any = sizingOf(def) ? { ...def, form: formWithout((def as any)?.form, sizingOf(def)!.fields) } : def;
+    // The volume groups are at the Storage step, the sizes' fields in the Sizing card: neither is repeated here.
+    const chartForm = formWithoutStorageStep((def as any)?.form);
+    const base: any = { ...def, form: sizingOf(def) ? formWithout(chartForm, sizingOf(def)!.fields) : chartForm };
     const locked = withFieldWarnings(withFieldErrors(withLockedOnLocks(withApplicabilityLocks(
       withConfigurationRightLocks(base?.form, {
         canConfigure: !!permissions?.canConfigure, rangerAdminStored: !!resolvedSel?.rangerAdminStored }),
