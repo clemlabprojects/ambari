@@ -2,7 +2,7 @@
   "label": "OpenMetadata",
   "chart": "openmetadata",
   "secretName": "registry-credentials",
-  "version": "1.13.52",
+  "version": "1.13.53",
   "description": "Open-source metadata management platform. Centralise data discovery, lineage, data quality and governance across your Hadoop and cloud-native data stack.",
   "requiresContext": [
     { "capability": "atlas",
@@ -1187,6 +1187,41 @@
       ]
     },
     {
+      "name": "om-airflow-jobs-resources",
+      "_description": "The 'Install jobs' resources are given at the migration job's value paths; the user creation job takes the same.",
+      "skipIfVarEmpty": "dependenciesEnabled",
+      "targets": [
+        {
+          "path": "dependencies.airflow.createUserJob.resources.requests.cpu",
+          "from": {
+            "type": "form",
+            "field": "dependencies.airflow.migrateDatabaseJob.resources.requests.cpu"
+          }
+        },
+        {
+          "path": "dependencies.airflow.createUserJob.resources.requests.memory",
+          "from": {
+            "type": "form",
+            "field": "dependencies.airflow.migrateDatabaseJob.resources.requests.memory"
+          }
+        },
+        {
+          "path": "dependencies.airflow.createUserJob.resources.limits.cpu",
+          "from": {
+            "type": "form",
+            "field": "dependencies.airflow.migrateDatabaseJob.resources.limits.cpu"
+          }
+        },
+        {
+          "path": "dependencies.airflow.createUserJob.resources.limits.memory",
+          "from": {
+            "type": "form",
+            "field": "dependencies.airflow.migrateDatabaseJob.resources.limits.memory"
+          }
+        }
+      ]
+    },
+    {
       "name": "om-dependencies-replicas",
       "skipIfVarEmpty": "dependenciesEnabled",
       "targets": [
@@ -2042,6 +2077,214 @@
           "type": "string",
           "defaultValue": "",
           "help": "Leave empty to use the cluster default StorageClass."
+        }
+      ]
+    },
+    {
+      "name": "airflowResources",
+      "label": "Airflow Resources",
+      "type": "group",
+      "collapsed": true,
+      "condition": {
+        "field": "dependencies.enabled",
+        "value": true
+      },
+      "help": "CPU and memory of the bundled Airflow's pods.",
+      "helpMore": "Every container states its memory, so a namespace's default limit (LimitRange) does not apply to them. A limit must stay under the namespace's maximum per container.",
+      "fields": [
+        {
+          "name": "airflowSchedulerResources",
+          "label": "Scheduler",
+          "type": "group",
+          "collapsed": true,
+          "fields": [
+            {
+              "name": "dependencies.airflow.scheduler.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.scheduler.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            },
+            {
+              "name": "dependencies.airflow.scheduler.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.scheduler.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1500Mi"
+            }
+          ]
+        },
+        {
+          "name": "airflowApiServerResources",
+          "label": "API server",
+          "type": "group",
+          "collapsed": true,
+          "fields": [
+            {
+              "name": "dependencies.airflow.apiServer.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.apiServer.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "500Mi"
+            },
+            {
+              "name": "dependencies.airflow.apiServer.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.apiServer.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            }
+          ]
+        },
+        {
+          "name": "airflowDagProcessorResources",
+          "label": "DAG processor",
+          "type": "group",
+          "collapsed": true,
+          "fields": [
+            {
+              "name": "dependencies.airflow.dagProcessor.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.dagProcessor.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "500Mi"
+            },
+            {
+              "name": "dependencies.airflow.dagProcessor.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.dagProcessor.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            }
+          ]
+        },
+        {
+          "name": "airflowTriggererResources",
+          "label": "Triggerer",
+          "type": "group",
+          "collapsed": true,
+          "fields": [
+            {
+              "name": "dependencies.airflow.triggerer.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.triggerer.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "500Mi"
+            },
+            {
+              "name": "dependencies.airflow.triggerer.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.triggerer.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            }
+          ]
+        },
+        {
+          "name": "airflowJobsResources",
+          "label": "Install jobs",
+          "type": "group",
+          "collapsed": true,
+          "help": "The database migration and user creation jobs, which run at each install and upgrade.",
+          "fields": [
+            {
+              "name": "dependencies.airflow.migrateDatabaseJob.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.migrateDatabaseJob.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "500Mi"
+            },
+            {
+              "name": "dependencies.airflow.migrateDatabaseJob.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.migrateDatabaseJob.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            }
+          ]
+        },
+        {
+          "name": "airflowTaskResources",
+          "label": "Ingestion task pods",
+          "type": "group",
+          "collapsed": true,
+          "help": "The pods Airflow starts for each ingestion run.",
+          "fields": [
+            {
+              "name": "dependencies.airflow.workers.resources.requests.cpu",
+              "label": "CPU Request",
+              "type": "string",
+              "defaultValue": "100m"
+            },
+            {
+              "name": "dependencies.airflow.workers.resources.requests.memory",
+              "label": "Memory Request",
+              "type": "string",
+              "defaultValue": "500Mi"
+            },
+            {
+              "name": "dependencies.airflow.workers.resources.limits.cpu",
+              "label": "CPU Limit",
+              "type": "string",
+              "defaultValue": "1"
+            },
+            {
+              "name": "dependencies.airflow.workers.resources.limits.memory",
+              "label": "Memory Limit",
+              "type": "string",
+              "defaultValue": "1000Mi"
+            }
+          ]
         }
       ]
     },
