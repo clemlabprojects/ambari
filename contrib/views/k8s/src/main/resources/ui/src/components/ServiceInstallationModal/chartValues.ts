@@ -163,6 +163,19 @@ export function seedFieldsFromValues(fields: FormFieldDef[] | undefined, target:
   }
 }
 
+/**
+ * Fills (in place) the hostname and HTTP path fields of an upgrade from the first `ingress.hosts` entry of the release,
+ * where the chart values keep them: both fields are left out of the values. The path is read back too because the
+ * entry is written again from these fields, and the default "/" would otherwise replace the deployed path.
+ */
+export function seedIngressHostFields(target: any, deployed: any): void {
+  const entry = deployed?.ingress?.hosts?.[0];
+  const host = entry?.host;
+  const path = entry?.paths?.[0]?.path;
+  if (host && isBlank(target?.ingress?.host)) setAtStr(target, 'ingress.host', host);
+  if (typeof path === 'string' && !isBlank(path) && isBlank(deployed?.ingress?.path)) setAtStr(target, 'ingress.path', path);
+}
+
 /** The field capabilities that depend on the platform alone, the only part of the cluster probe known here. */
 const PLATFORM_CAPABILITIES = ['kubernetes', 'openshift'];
 

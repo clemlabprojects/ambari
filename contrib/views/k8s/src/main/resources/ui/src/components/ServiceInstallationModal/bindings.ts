@@ -491,7 +491,9 @@ export const makeTargetsPatch = (
         } else {
           // Generic Value in Array (e.g. ingress hosts)
           const val = valueFrom(t);
-          if (val !== undefined) pushUniqueValues(arr, val);
+          if (val === undefined) continue;
+          if (t.op === 'replace') arr.length = 0;
+          pushUniqueValues(arr, val);
         }
         continue;
       }
@@ -561,7 +563,9 @@ export function applyBindingTargets(
           pushUniqueBy(arr, (x: any) => `${x?.name}@@${x?.mountPath}`, entry);
         } else {
           const val = valueFromTargetSource(t, mounts, formValues, varCtx);
-          if (val !== undefined) pushUniqueValues(arr, val);
+          if (val === undefined) continue;
+          if (t.op === 'replace') arr.length = 0;
+          pushUniqueValues(arr, val);
         }
         continue;
       }

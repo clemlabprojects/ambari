@@ -46,7 +46,7 @@ import { gitOptionsToSubmit } from '../utils/gitOpsBranches';
 import { deploySubmittedMessage } from '../components/common/operationOutcome';
 import { showRefusal } from '../components/common/refusalDialog';
 import { useClusterCapabilities, fieldCapabilityAvailable } from '../components/ServiceInstallationModal/capabilities';
-import { applyFormDefaults, buildChartValues, seedFieldsFromValues } from '../components/ServiceInstallationModal/chartValues';
+import { applyFormDefaults, buildChartValues, seedFieldsFromValues, seedIngressHostFields } from '../components/ServiceInstallationModal/chartValues';
 import { resourceCheckErrors } from '../components/ServiceInstallationModal/resourceChecks';
 import { needsOneOfErrors, requiredFieldErrors, requiredUnlessAnyErrors } from '../components/ServiceInstallationModal/requiredUnless';
 import { followReleaseName, keytabSecretName, tlsSecretName } from '../components/ServiceInstallationModal/derivedSecretNames';
@@ -357,13 +357,9 @@ const ServiceWizardPage: React.FC = () => {
                   deepMerge(initial, deployed); // deployed values win over defaults
                   // Fields kept out of the values (the Superset SECRET_KEY) come back from where the release keeps them.
                   if (Array.isArray(svcDef?.form)) seedFieldsFromValues(svcDef.form, initial);
-                  // The Hostname (DNS) form field is scalar `ingress.host`, but charts store the host
-                  // under the `ingress.hosts[]` array — back-map so the field reflects the deployed host.
-                  const deployedHost = initial?.ingress?.hosts?.[0]?.host;
-                  if (deployedHost && !initial?.ingress?.host) {
-                    initial.ingress = initial.ingress || {};
-                    initial.ingress.host = deployedHost;
-                  }
+                  // The Hostname (DNS) and HTTP path fields are scalars, but charts store them under the
+                  // `ingress.hosts[]` array — back-map so the fields reflect what is deployed.
+                  seedIngressHostFields(initial, deployed);
                   // Form-only fields standing for a chart value (e.g. 'Enable Ranger TagSync') start
                   // from the deployed value, not their default. After the host back-map: a seed may
                   // compare against the address derived from it.

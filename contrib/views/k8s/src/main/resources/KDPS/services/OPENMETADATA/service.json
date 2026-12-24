@@ -696,7 +696,7 @@
       "targets": [
         {
           "path": "ingress.hosts[]",
-          "op": "set",
+          "op": "replace",
           "from": {
             "type": "template",
             "template": {
